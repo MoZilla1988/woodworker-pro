@@ -26,6 +26,7 @@ import {
   materialFor,
   worldSize,
   type Board,
+  type Cut,
   type FaceRef,
   type ProfilePoint,
   type Project,
@@ -60,7 +61,11 @@ export interface SketchState {
   draft?: LinesDraft;
   /** Copies of the shape in a row or grid. */
   repeat?: Repeat;
+  /** Set when editing an existing cut or extrude instead of making a new one. */
+  edit?: SketchEdit;
 }
+
+export type SketchEdit = { kind: 'cut'; cut: Cut } | { kind: 'extrude'; group: string; distance: number };
 
 interface Props {
   project: Project;
@@ -81,6 +86,16 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, dispatc
   useEffect(() => {
     if (!picking) setHover(null);
   }, [picking]);
+
+  // While editing, hide what is being edited so its new sketch shows clearly.
+  const edit = sketch?.edit;
+  const shown = project.boards
+    .filter((b) => !(edit?.kind === 'extrude' && b.source?.group === edit.group))
+    .map((b) =>
+      edit?.kind === 'cut' && b.id === sketch?.boardId
+        ? { ...b, cuts: (b.cuts ?? []).filter((c) => c.id !== edit.cut.id) }
+        : b,
+    );
 
   return (
     <Canvas
@@ -105,7 +120,7 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, dispatc
         infiniteGrid
       />
 
-      {project.boards.map((b) => (
+      {shown.map((b) => (
         <BoardMesh
           key={b.id}
           board={b}

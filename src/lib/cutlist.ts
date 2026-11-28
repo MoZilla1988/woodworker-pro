@@ -41,7 +41,8 @@ function cutKey(b: Board): string {
           ? [s.u, s.v, s.d]
           : s.points.flatMap((p) => [p.u, p.v, (p.bulge ?? 0) * 1000]);
     const depth = c.depth === null ? 'thru' : key(c.depth);
-    return [c.face.axis, c.face.side, depth, s.kind, ...dims.map(key)].join(',');
+    const r = c.repeat ? [c.repeat.countU, key(c.repeat.stepU), c.repeat.countV, key(c.repeat.stepV)] : [];
+    return [c.face.axis, c.face.side, depth, s.kind, ...dims.map(key), ...r].join(',');
   });
   const shape = b.profile
     ? `P${b.profile.axis}:` + b.profile.points.map((p) => [p.u, p.v, (p.bulge ?? 0) * 1000].map(key).join(',')).join('/')

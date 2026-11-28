@@ -25,6 +25,10 @@ export type Action =
   | { type: 'addBoards'; boards: Board[] }
   | { type: 'addCuts'; id: string; cuts: Cut[] }
   | { type: 'deleteCut'; id: string; cutId: string }
+  | { type: 'updateCut'; id: string; cut: Cut }
+  /** Replace the boards of an extrude group (after editing it). */
+  | { type: 'setGroup'; group: string; boards: Board[] }
+  | { type: 'deleteGroup'; group: string }
   | { type: 'update'; id: string; patch: Partial<Board> }
   | { type: 'delete'; id: string }
   | { type: 'duplicate'; id: string }
@@ -92,6 +96,24 @@ export function reducer(state: AppState, action: Action): AppState {
       );
       return commit(state, withBoards(state, next));
     }
+    case 'updateCut': {
+      const next = boards.map((b) =>
+        b.id === action.id ? { ...b, cuts: (b.cuts ?? []).map((c) => (c.id === action.cut.id ? action.cut : c)) } : b,
+      );
+      return commit(state, withBoards(state, next), action.id);
+    }
+    case 'setGroup': {
+      const byId = new Map(action.boards.map((b) => [b.id, b]));
+      const kept = boards
+        .filter((b) => b.source?.group !== action.group || byId.has(b.id))
+        .map((b) => byId.get(b.id) ?? b);
+      const added = action.boards.filter((b) => !boards.some((o) => o.id === b.id));
+      return commit(state, withBoards(state, [...kept, ...added]), action.boards[0]?.id ?? null);
+    }
+    case 'deleteGroup': {
+      const next = boards.filter((b) => b.source?.group !== action.group);
+      return commit(state, withBoards(state, next), null);
+    }
     case 'update': {
       const next = boards.map((b) => (b.id === action.id ? { ...b, ...action.patch } : b));
       return commit(state, withBoards(state, next));
@@ -109,6 +131,8 @@ export function reducer(state: AppState, action: Action): AppState {
         position: [nextFreeX(boards), src.position[1], src.position[2]],
         cuts: (src.cuts ?? []).map((c) => ({ ...c, id: newId() })),
       };
+      // A copy is its own part, not one of the extrude's copies.
+      delete copy.source;
       return commit(state, withBoards(state, [...boards, copy]), copy.id);
     }
     case 'turn': {

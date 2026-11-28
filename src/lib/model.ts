@@ -48,6 +48,19 @@ export interface Profile {
   points: ProfilePoint[];
 }
 
+/**
+ * Copies of a sketch shape on the same face: a row along the face's u
+ * direction, and rows of those along v. Steps are mm from one copy to the next.
+ */
+export interface Repeat {
+  /** Copies along u (1 = just the shape). */
+  countU: number;
+  stepU: number;
+  /** Rows along v (1 = one row). */
+  countV: number;
+  stepV: number;
+}
+
 /** Material removed from a board: a sketch cut into a face. */
 export interface Cut {
   id: string;
@@ -55,6 +68,23 @@ export interface Cut {
   shape: SketchShape;
   /** Depth into the face in mm, or null for all the way through. */
   depth: number | null;
+  /** Copies of the shape, all cut the same way. */
+  repeat?: Repeat;
+}
+
+/**
+ * How a board was made by extruding a sketch out of another board's face, so
+ * the sketch and distance can be edited later. Boards made together from
+ * copies share a `group`; `index` is the copy this board came from.
+ */
+export interface ExtrudeSource {
+  boardId: string;
+  face: FaceRef;
+  shape: SketchShape;
+  distance: number;
+  repeat?: Repeat;
+  group: string;
+  index: number;
 }
 
 export interface Board {
@@ -71,6 +101,8 @@ export interface Board {
   cuts?: Cut[];
   /** Outline for a shaped (non-rectangular) board; its box is the rough stock. */
   profile?: Profile;
+  /** Set when the board was extruded from a sketch on another board. */
+  source?: ExtrudeSource;
 }
 
 export interface Project {

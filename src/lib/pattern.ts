@@ -2,19 +2,10 @@
 // u direction, and rows of those along v. Spacing is from one copy to the next
 // (the same point on each copy), in mm.
 
-import type { SketchShape } from './model';
+import type { Repeat, SketchShape } from './model';
 import { profileBounds, shapeToProfile } from './profile';
 
-export interface Repeat {
-  /** Copies along u (1 = just the shape). */
-  countU: number;
-  /** Distance from one copy to the next along u. */
-  stepU: number;
-  /** Rows along v (1 = one row). */
-  countV: number;
-  /** Distance from one row to the next along v. */
-  stepV: number;
-}
+export type { Repeat };
 
 export const MAX_COPIES = 200;
 
