@@ -1,0 +1,134 @@
+import { useEffect, useRef } from 'react';
+import { CutList } from './components/CutList';
+import { Inspector } from './components/Inspector';
+import { Viewport } from './components/Viewport';
+import { buildCutList, cutListCsv } from './lib/cutlist';
+import { isProject, newProject } from './lib/model';
+import { useAppState } from './lib/store';
+
+const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
+const MOD = isMac ? '⌘' : 'Ctrl+';
+
+function download(filename: string, text: string, type: string) {
+  const url = URL.createObjectURL(new Blob([text], { type }));
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+const safeName = (name: string) => name.replace(/[^\w\- ]+/g, '').trim() || 'project';
+
+export default function App() {
+  const [state, dispatch] = useAppState();
+  const { project, selectedId, unit } = state;
+  const fileInput = useRef<HTMLInputElement>(null);
+  const selected = project.boards.find((b) => b.id === selectedId) ?? null;
+
+  // Keyboard shortcuts: Cmd on Mac, Ctrl on Windows.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement;
+      if (target.closest('input, select, textarea')) return;
+      const mod = isMac ? e.metaKey : e.ctrlKey;
+      const k = e.key.toLowerCase();
+      if (mod && k === 'z') {
+        e.preventDefault();
+        dispatch({ type: e.shiftKey ? 'redo' : 'undo' });
+      } else if (mod && k === 'y') {
+        e.preventDefault();
+        dispatch({ type: 'redo' });
+      } else if (mod && k === 'd' && selectedId) {
+        e.preventDefault();
+        dispatch({ type: 'duplicate', id: selectedId });
+      } else if ((k === 'delete' || k === 'backspace') && selectedId) {
+        e.preventDefault();
+        dispatch({ type: 'delete', id: selectedId });
+      } else if (k === 'escape') {
+        dispatch({ type: 'select', id: null });
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [dispatch, selectedId]);
+
+  const openFile = async (file: File) => {
+    try {
+      const data = JSON.parse(await file.text());
+      if (!isProject(data)) throw new Error('not a project');
+      dispatch({ type: 'load', project: data });
+    } catch {
+      alert('That file is not a Woodworker Pro project.');
+    }
+  };
+
+  return (
+    <div className="app">
+      <header className="toolbar">
+        <div className="brand">Woodworker Pro</div>
+        <input
+          className="project-name"
+          key={project.name}
+          defaultValue={project.name}
+          aria-label="Project name"
+          onBlur={(e) => e.target.value.trim() && e.target.value !== project.name && dispatch({ type: 'rename', name: e.target.value.trim() })}
+          onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+        />
+        <button className="primary" onClick={() => dispatch({ type: 'add' })}>
+          + Add board
+        </button>
+        <button onClick={() => dispatch({ type: 'undo' })} disabled={!state.past.length} title={`Undo (${MOD}Z)`}>
+          Undo
+        </button>
+        <button onClick={() => dispatch({ type: 'redo' })} disabled={!state.future.length} title={`Redo (${MOD}Shift+Z)`}>
+          Redo
+        </button>
+        <span className="spacer" />
+        <div className="segmented" role="group" aria-label="Units">
+          <button className={unit === 'in' ? 'active' : ''} onClick={() => dispatch({ type: 'unit', unit: 'in' })}>
+            Inches
+          </button>
+          <button className={unit === 'mm' ? 'active' : ''} onClick={() => dispatch({ type: 'unit', unit: 'mm' })}>
+            mm
+          </button>
+        </div>
+        <button
+          onClick={() => {
+            if (project.boards.length === 0 || confirm('Start a new project? Save this one first if you want to keep it.')) {
+              dispatch({ type: 'load', project: newProject() });
+            }
+          }}
+        >
+          New
+        </button>
+        <button onClick={() => fileInput.current?.click()}>Open…</button>
+        <button onClick={() => download(`${safeName(project.name)}.wwp.json`, JSON.stringify(project, null, 2), 'application/json')}>
+          Save
+        </button>
+        <button
+          disabled={!project.boards.length}
+          onClick={() => download(`${safeName(project.name)} cut list.csv`, cutListCsv(buildCutList(project), unit), 'text/csv')}
+        >
+          Export CSV
+        </button>
+        <input
+          ref={fileInput}
+          type="file"
+          accept=".json,application/json"
+          hidden
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            if (f) openFile(f);
+            e.target.value = '';
+          }}
+        />
+      </header>
+      <main className="workspace">
+        <Viewport project={project} selectedId={selectedId} dispatch={dispatch} />
+        <Inspector project={project} board={selected} unit={unit} dispatch={dispatch} />
+      </main>
+      <CutList project={project} unit={unit} />
+    </div>
+  );
+}

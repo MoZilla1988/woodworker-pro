@@ -1,0 +1,101 @@
+// All lengths are stored in millimetres. These helpers parse what a woodworker
+// types and format lengths for display in either inches (fractions) or mm.
+
+export type UnitSystem = 'in' | 'mm';
+
+export const MM_PER_INCH = 25.4;
+
+/**
+ * Parse a length typed by the user. Returns millimetres, or null if the text
+ * is not a valid length.
+ *
+ * Accepted forms:
+ *   metric:  "19mm", "1.9 cm", "0.6m"
+ *   inches:  "3/4", "23 1/2", "23-1/2", "23.5", "3/4\"", "2in"
+ *   feet:    "2'", "1' 6\"", "1'-6 3/8\""
+ * A plain number with no unit uses `defaultUnit`.
+ */
+export function parseLength(text: string, defaultUnit: UnitSystem): number | null {
+  const s = text.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (!s) return null;
+
+  const metric = s.match(/^(\d+(?:\.\d+)?|\.\d+)\s*(mm|cm|m)$/);
+  if (metric) {
+    const n = parseFloat(metric[1]);
+    const factor = metric[2] === 'mm' ? 1 : metric[2] === 'cm' ? 10 : 1000;
+    return n * factor;
+  }
+
+  const hasInchMark = /("|in|inch|inches|')$/.test(s) || s.includes("'");
+  let rest = s.replace(/(inches|inch|in|")$/, '').trim();
+
+  let feet = 0;
+  const feetMatch = rest.match(/^(\d+(?:\.\d+)?)\s*'\s*-?\s*(.*)$/);
+  if (feetMatch) {
+    feet = parseFloat(feetMatch[1]);
+    rest = feetMatch[2].trim();
+  }
+
+  const inches = rest === '' ? 0 : parseInches(rest);
+  if (inches === null) return null;
+  const totalInches = feet * 12 + inches;
+
+  if (!hasInchMark && defaultUnit === 'mm') {
+    // A plain number while working in mm means millimetres.
+    // Fractions only make sense as inches, so treat them as inches.
+    return rest.includes('/') ? totalInches * MM_PER_INCH : totalInches;
+  }
+  return totalInches * MM_PER_INCH;
+}
+
+/** "23", "23.5", "3/4", "23 1/2", "23-1/2" -> number, else null. */
+function parseInches(s: string): number | null {
+  let m = s.match(/^(\d+(?:\.\d+)?|\.\d+)$/);
+  if (m) return parseFloat(m[1]);
+  m = s.match(/^(\d+)\/(\d+)$/);
+  if (m) return fraction(m[1], m[2]);
+  m = s.match(/^(\d+)[ -](\d+)\/(\d+)$/);
+  if (m) {
+    const f = fraction(m[2], m[3]);
+    return f === null ? null : parseInt(m[1], 10) + f;
+  }
+  return null;
+}
+
+function fraction(num: string, den: string): number | null {
+  const d = parseInt(den, 10);
+  if (d === 0) return null;
+  return parseInt(num, 10) / d;
+}
+
+/**
+ * Format millimetres for display.
+ * Inches are rounded to the nearest 1/`denominator` and shown as a reduced
+ * fraction, e.g. 23 1/2". Millimetres are rounded to 0.1 mm.
+ */
+export function formatLength(mm: number, unit: UnitSystem, denominator = 32): string {
+  if (unit === 'mm') {
+    const r = Math.round(mm * 10) / 10;
+    return `${Number.isInteger(r) ? r.toFixed(0) : r.toFixed(1)} mm`;
+  }
+  const inches = mm / MM_PER_INCH;
+  const negative = inches < 0;
+  let ticks = Math.round(Math.abs(inches) * denominator);
+  const whole = Math.floor(ticks / denominator);
+  ticks -= whole * denominator;
+  let num = ticks;
+  let den = denominator;
+  while (num > 0 && num % 2 === 0 && den % 2 === 0) {
+    num /= 2;
+    den /= 2;
+  }
+  const sign = negative && (whole > 0 || num > 0) ? '-' : '';
+  if (num === 0) return `${sign}${whole}"`;
+  if (whole === 0) return `${sign}${num}/${den}"`;
+  return `${sign}${whole} ${num}/${den}"`;
+}
+
+/** Plain value for an editable text box (no unit mark for the active unit). */
+export function formatForInput(mm: number, unit: UnitSystem): string {
+  return formatLength(mm, unit).replace(/ mm$/, '').replace(/"$/, '');
+}

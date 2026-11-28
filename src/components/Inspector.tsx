@@ -1,0 +1,110 @@
+import { ORIENTATIONS, type Board, type Project } from '../lib/model';
+import type { Action } from '../lib/store';
+import type { UnitSystem } from '../lib/units';
+import { LengthInput } from './LengthInput';
+
+interface Props {
+  project: Project;
+  board: Board | null;
+  unit: UnitSystem;
+  dispatch: (a: Action) => void;
+}
+
+const ORIENTATION_LABELS: Record<string, string> = {
+  flat: 'Lay flat',
+  side: 'Side panel',
+  back: 'Back / apron',
+  leg: 'Upright',
+};
+
+export function Inspector({ project, board, unit, dispatch }: Props) {
+  if (!board) {
+    return (
+      <aside className="inspector empty">
+        <h2>Part</h2>
+        <p>Select a board to edit it, or click <strong>Add board</strong>.</p>
+        <p className="hint">
+          Drag the arrows to move a board. It snaps to the faces of nearby boards and to the floor.
+          Orbit with the left mouse button or one-finger trackpad drag, pan with right-drag or two
+          fingers, zoom with the wheel or pinch.
+        </p>
+      </aside>
+    );
+  }
+
+  const update = (patch: Partial<Board>) => dispatch({ type: 'update', id: board.id, patch });
+  const setPos = (axis: 0 | 1 | 2, mm: number) => {
+    const p: [number, number, number] = [...board.position];
+    p[axis] = mm;
+    update({ position: p });
+  };
+  const currentOrientation = Object.entries(ORIENTATIONS).find(
+    ([, o]) =>
+      o.length === board.orientation.length &&
+      o.width === board.orientation.width &&
+      o.thickness === board.orientation.thickness,
+  )?.[0];
+
+  return (
+    <aside className="inspector">
+      <h2>Part</h2>
+      <label className="field">
+        <span>Name</span>
+        <input
+          key={board.id}
+          defaultValue={board.name}
+          onBlur={(e) => e.target.value.trim() && e.target.value !== board.name && update({ name: e.target.value.trim() })}
+          onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
+        />
+      </label>
+      <label className="field">
+        <span>Material</span>
+        <select value={board.material} onChange={(e) => update({ material: e.target.value })}>
+          <optgroup label="Sheet goods">
+            {project.materials.filter((m) => m.kind === 'sheet').map((m) => (
+              <option key={m.name}>{m.name}</option>
+            ))}
+          </optgroup>
+          <optgroup label="Solid wood">
+            {project.materials.filter((m) => m.kind === 'solid').map((m) => (
+              <option key={m.name}>{m.name}</option>
+            ))}
+          </optgroup>
+        </select>
+      </label>
+
+      <h3>Size</h3>
+      <p className="hint">Length always runs with the grain.</p>
+      <LengthInput label="Length" valueMm={board.length} unit={unit} min={0.1} onCommit={(v) => update({ length: v })} />
+      <LengthInput label="Width" valueMm={board.width} unit={unit} min={0.1} onCommit={(v) => update({ width: v })} />
+      <LengthInput label="Thickness" valueMm={board.thickness} unit={unit} min={0.1} onCommit={(v) => update({ thickness: v })} />
+
+      <h3>Orientation</h3>
+      <div className="button-grid">
+        {Object.entries(ORIENTATIONS).map(([key, o]) => (
+          <button
+            key={key}
+            className={currentOrientation === key ? 'active' : ''}
+            onClick={() => update({ orientation: o })}
+          >
+            {ORIENTATION_LABELS[key]}
+          </button>
+        ))}
+        <button onClick={() => dispatch({ type: 'turn', id: board.id })}>Turn 90°</button>
+      </div>
+
+      <h3>Position</h3>
+      <p className="hint">Left, bottom and back corner of the board.</p>
+      <LengthInput label="X (right)" valueMm={board.position[0]} unit={unit} onCommit={(v) => setPos(0, v)} />
+      <LengthInput label="Y (up)" valueMm={board.position[1]} unit={unit} onCommit={(v) => setPos(1, v)} />
+      <LengthInput label="Z (toward you)" valueMm={board.position[2]} unit={unit} onCommit={(v) => setPos(2, v)} />
+
+      <div className="row-actions">
+        <button onClick={() => dispatch({ type: 'duplicate', id: board.id })}>Duplicate</button>
+        <button className="danger" onClick={() => dispatch({ type: 'delete', id: board.id })}>
+          Delete
+        </button>
+      </div>
+    </aside>
+  );
+}
