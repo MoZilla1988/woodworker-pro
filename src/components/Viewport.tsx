@@ -35,6 +35,7 @@ import {
 import { repeatShape, type Repeat } from '../lib/pattern';
 import { arcRadius, bulgeThrough, sampleProfile, shapeToProfile, type P2 } from '../lib/profile';
 import { snapPosition } from '../lib/snap';
+import { PushPull } from './PushPull';
 import type { Action } from '../lib/store';
 import { formatLength, type UnitSystem } from '../lib/units';
 
@@ -63,6 +64,8 @@ export interface SketchState {
   repeat?: Repeat;
   /** Set when editing an existing cut or extrude instead of making a new one. */
   edit?: SketchEdit;
+  /** Push/pull amount being dragged or typed: + out of the face (extrude), - into it (cut). mm. */
+  pull?: number;
 }
 
 export type SketchEdit = { kind: 'cut'; cut: Cut } | { kind: 'extrude'; group: string; distance: number };
@@ -99,6 +102,8 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, dispatc
 
   return (
     <Canvas
+      // Lets the browser tests find things in the 3D scene.
+      onCreated={(s) => ((window as unknown as { __r3f: unknown }).__r3f = s)}
       className={`viewport${picking ? ' picking' : ''}`}
       camera={{ position: [1400, 1100, 1600], fov: 40, near: 5, far: 50000 }}
       onPointerMissed={(e) => {
@@ -157,7 +162,7 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, dispatc
       )}
 
       {sketchBoard && sketch?.face && (
-        <SketchLayer board={sketchBoard} sketch={sketch} unit={unit} setSketch={setSketch} />
+        <SketchLayer board={sketchBoard} sketch={sketch} unit={unit} setSketch={setSketch} project={project} dispatch={dispatch} />
       )}
 
       {!sketch && selected && selectedGroup && (
@@ -378,11 +383,15 @@ function SketchLayer({
   sketch,
   unit,
   setSketch,
+  project,
+  dispatch,
 }: {
   board: Board;
   sketch: SketchState;
   unit: UnitSystem;
   setSketch: (s: SketchState | null) => void;
+  project: Project;
+  dispatch: (a: Action) => void;
 }) {
   const face = sketch.face!;
   const plane = useMemo(() => faceQuad(board, face, 600, 0.5), [board, face]);
@@ -418,7 +427,7 @@ function SketchLayer({
       setSketch({ ...sketch, draft: undefined, shape: { kind: 'profile', points } });
 
     if (pts.length === 0) {
-      setSketch({ ...sketch, shape: null, draft: { ...d, points: [{ u: p[0], v: p[1] }] } });
+      setSketch({ ...sketch, shape: null, pull: undefined, draft: { ...d, points: [{ u: p[0], v: p[1] }] } });
       return;
     }
     const last = pts.at(-1)!;
@@ -491,7 +500,7 @@ function SketchLayer({
           }
           (e.target as Element).setPointerCapture?.(e.pointerId);
           start.current = uv;
-          setSketch({ ...sketch, shape: shapeFrom(uv, uv) });
+          setSketch({ ...sketch, shape: shapeFrom(uv, uv), pull: undefined });
         }}
         onPointerMove={(e) => {
           if (sketch.tool === 'lines') {
@@ -526,7 +535,8 @@ function SketchLayer({
           .map((c, i) => (
             <Line key={i} points={toWorld(board, face, sampleProfile(shapeToProfile(c)))} color="#4a7fd4" lineWidth={2} dashed dashSize={6} gapSize={3} />
           ))}
-      {s && labelAt && (
+      {s && !draft && !start.current && <PushPull project={project} board={board} sketch={sketch} unit={unit} setSketch={setSketch} dispatch={dispatch} />}
+      {s && labelAt && !sketch.pull && !sketch.edit && (
         <Html position={labelAt} center style={{ pointerEvents: 'none' }}>
           <div className="dim-tag">
             {s.kind === 'rect' ? `${f(s.w)} × ${f(s.h)}` : s.kind === 'circle' ? `⌀ ${f(s.d)}` : ''}

@@ -4,16 +4,16 @@ import {
   faceAxes,
   faceLabel,
   faceSize,
-  newCut,
   normalizeShape,
 } from '../lib/faces';
-import { buildExtrude, extrudeGroup } from '../lib/features';
+import { extrudeGroup } from '../lib/features';
 import type { Board, ProfilePoint, Project, SketchShape } from '../lib/model';
 import { clampRepeat, copiesOverlap, defaultRepeat, evenStep, repeatFits, repeatShape, shapeBounds, type Repeat } from '../lib/pattern';
 import { arcRadius, bulgeForRadius } from '../lib/profile';
 import type { Action } from '../lib/store';
 import { formatLength, type UnitSystem } from '../lib/units';
 import { LengthInput } from './LengthInput';
+import { applyCut, applyExtrude } from './sketchActions';
 import type { SketchState, SketchTool } from './Viewport';
 
 interface Props {
@@ -236,6 +236,11 @@ export function SketchPanel({ board, project, sketch, unit, setSketch, dispatch 
             onChange={(repeat) => setSketch({ ...sketch, repeat })}
           />
           <h3>4. {edit?.kind === 'cut' ? 'Cut it in' : edit?.kind === 'extrude' ? 'Extrude it out' : 'Cut it in or extrude it out'}</h3>
+          <p className="hint pull-hint">
+            <strong>Quickest:</strong> drag the ↕ arrow on the sketch.{' '}
+            {edit?.kind === 'cut' ? 'Drag to change the depth.' : edit?.kind === 'extrude' ? 'Drag to change the distance.' : 'Up pulls it out as a new part, down cuts it in.'}{' '}
+            Then type an exact length and press Enter. Or use the boxes below.
+          </p>
           {edit?.kind !== 'extrude' && (
             <CutForm
               key={`cut-${shape.kind}`}
@@ -245,16 +250,7 @@ export function SketchPanel({ board, project, sketch, unit, setSketch, dispatch 
               maxDepth={[board.length, board.width, board.thickness][face.axis]}
               initialDepth={edit?.kind === 'cut' ? edit.cut.depth : undefined}
               updating={edit?.kind === 'cut'}
-              onCut={(depth) => {
-                const cut = newCut(face, shape, depth, sketch.repeat);
-                if (edit?.kind === 'cut') {
-                  dispatch({ type: 'updateCut', id: board.id, cut: { ...cut, id: edit.cut.id } });
-                  setSketch(null);
-                } else {
-                  dispatch({ type: 'addCuts', id: board.id, cuts: [cut] });
-                  setSketch({ ...sketch, shape: null, repeat: undefined });
-                }
-              }}
+              onCut={(depth) => applyCut({ project, board, sketch, dispatch, setSketch }, depth)}
             />
           )}
           {edit?.kind !== 'cut' && (
@@ -263,16 +259,7 @@ export function SketchPanel({ board, project, sketch, unit, setSketch, dispatch 
               defaultMm={edit?.kind === 'extrude' ? edit.distance : board.thickness}
               copies={copies.length}
               updating={edit?.kind === 'extrude'}
-              onExtrude={(distance) => {
-                const spec = { parent: board, face, shape, distance, repeat: sketch.repeat };
-                if (edit?.kind === 'extrude') {
-                  const boards = buildExtrude(spec, boardCount + 1, extrudeGroup(project, edit.group));
-                  dispatch({ type: 'setGroup', group: edit.group, boards });
-                } else {
-                  dispatch({ type: 'addBoards', boards: buildExtrude(spec, boardCount + 1) });
-                }
-                setSketch(null);
-              }}
+              onExtrude={(distance) => applyExtrude({ project, board, sketch, dispatch, setSketch }, distance)}
             />
           )}
         </>
