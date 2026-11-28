@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { cutSummary, newCut } from './faces';
-import { buildExtrude, cutTitle, extrudeGroup, featureTree } from './features';
-import { ORIENTATIONS, newProject, type Board } from './model';
+import { buildExtrude, cutSketch, cutTitle, deleteSketch, extrudeGroup, extrudeSketch, featureTree, nextSketchName, saveSketch, sketchUses, upgradeProject } from './features';
+import { ORIENTATIONS, newProject, type Board, type Project, type Sketch, type SketchShape } from './model';
 import { reducer, type AppState } from './store';
 
 const top: Board = {
@@ -48,14 +48,17 @@ describe('extrudes remember how they were made', () => {
     expect(again[0].source!.group).toBe(first[0].source!.group);
   });
 
-  it('replaces the group in the model as one undo step', () => {
+  it('replaces the group in the model as one undo step when its sketch changes', () => {
     let s: AppState = { project: { ...newProject(), boards: [top] }, past: [], future: [], selectedId: null, unit: 'in' };
-    const first = buildExtrude({ ...spec, repeat: { countU: 3, stepU: 75, countV: 1, stepV: 0 } }, 2);
-    s = reducer(s, { type: 'addBoards', boards: first });
-    const group = first[0].source!.group;
-    const edited = buildExtrude({ ...spec, repeat: { countU: 2, stepU: 75, countV: 1, stepV: 0 } }, 5, extrudeGroup(s.project, group));
-    s = reducer(s, { type: 'setGroup', group, boards: edited });
+    const sketch: Sketch = { id: 'sk', name: 'Sketch 1', face: topFace, shape: spec.shape, repeat: { countU: 3, stepU: 75, countV: 1, stepV: 0 } };
+    s = reducer(s, { type: 'extrudeSketch', id: 'top', sketch, distance: 50 });
+    expect(s.project.boards.map((b) => b.name)).toEqual(['Top', 'Part 2', 'Part 3', 'Part 4']);
+    expect(s.selectedId).toBe(s.project.boards[1].id);
+    const group = s.project.boards[1].source!.group;
+    expect(extrudeGroup(s.project, group)).toHaveLength(3);
+    s = reducer(s, { type: 'saveSketch', id: 'top', sketch: { ...sketch, repeat: { countU: 2, stepU: 75, countV: 1, stepV: 0 } } });
     expect(s.project.boards.map((b) => b.name)).toEqual(['Top', 'Part 2', 'Part 3']);
+    expect(s.project.boards[1].source!.sketchId).toBe('sk');
     s = reducer(s, { type: 'undo' });
     expect(s.project.boards).toHaveLength(4);
   });
@@ -69,12 +72,107 @@ describe('extrudes remember how they were made', () => {
   });
 });
 
+describe('sketches', () => {
+  const base = (): Project => ({ ...newProject(), boards: [top] });
+  const rect: SketchShape = { kind: 'rect', u: 10, v: 10, w: 50, h: 20 };
+  const sketch = (shape: SketchShape | null = rect): Sketch => ({ id: 'sk1', name: 'Sketch 1', face: topFace, shape });
+
+  it('numbers new sketches across the whole project', () => {
+    expect(nextSketchName(base())).toBe('Sketch 1');
+    const p = saveSketch(base(), 'top', { ...sketch(), name: 'Sketch 7' });
+    expect(nextSketchName(p)).toBe('Sketch 8');
+  });
+
+  it('keeps a sketch with nothing made from it', () => {
+    const p = saveSketch(base(), 'top', sketch());
+    expect(p.boards[0].sketches).toHaveLength(1);
+    expect(p.boards[0].cuts ?? []).toHaveLength(0);
+    expect(sketchUses(p, 'top', 'sk1')).toEqual({ cut: undefined, extruded: [] });
+  });
+
+  it('cuts a sketch and updates the cut when the sketch is edited', () => {
+    let p = cutSketch(base(), 'top', sketch(), 6);
+    const cut = p.boards[0].cuts![0];
+    expect(cut).toMatchObject({ sketchId: 'sk1', depth: 6, shape: rect });
+    p = saveSketch(p, 'top', sketch({ ...rect, w: 80 }));
+    expect(p.boards[0].cuts).toHaveLength(1);
+    expect(p.boards[0].cuts![0]).toMatchObject({ id: cut.id, depth: 6, shape: { w: 80 } });
+    // Cutting again from the same sketch changes the depth instead of adding a cut.
+    p = cutSketch(p, 'top', sketch(), null);
+    expect(p.boards[0].cuts).toHaveLength(1);
+    expect(p.boards[0].cuts![0].depth).toBeNull();
+  });
+
+  it('extrudes a sketch and rebuilds the parts when the sketch is edited', () => {
+    let p = extrudeSketch(base(), 'top', sketch(), 40);
+    expect(p.boards.map((b) => b.name)).toEqual(['Top', 'Part 2']);
+    const id = p.boards[1].id;
+    expect(p.boards[1].source).toMatchObject({ boardId: 'top', sketchId: 'sk1', distance: 40 });
+    p = saveSketch(p, 'top', sketch({ ...rect, h: 100 }));
+    expect(p.boards[1].id).toBe(id);
+    expect(p.boards[1].length).toBe(100);
+    expect(p.boards[1].source!.distance).toBe(40);
+    p = extrudeSketch(p, 'top', sketch({ ...rect, h: 100 }), 70);
+    expect(p.boards).toHaveLength(2);
+    expect(p.boards[1].width).toBe(70);
+  });
+
+  it('a sketch with no shape loses what was made from it', () => {
+    let p = cutSketch(base(), 'top', sketch(), 6);
+    p = saveSketch(p, 'top', sketch(null));
+    expect(p.boards[0].cuts).toHaveLength(0);
+    expect(p.boards[0].sketches![0].shape).toBeNull();
+  });
+
+  it('deleting a sketch removes its cut or its parts', () => {
+    let p = cutSketch(base(), 'top', sketch(), 6);
+    p = extrudeSketch(p, 'top', { ...sketch(), id: 'sk2', name: 'Sketch 2' }, 40);
+    expect(p.boards).toHaveLength(2);
+    p = deleteSketch(p, 'top', 'sk2');
+    expect(p.boards).toHaveLength(1);
+    expect(p.boards[0].sketches!.map((s) => s.id)).toEqual(['sk1']);
+    p = deleteSketch(p, 'top', 'sk1');
+    expect(p.boards[0].cuts).toHaveLength(0);
+    expect(p.boards[0].sketches).toHaveLength(0);
+  });
+
+  it('a duplicated part copies its sketches with their cuts still linked', () => {
+    let s: AppState = { project: cutSketch(base(), 'top', sketch(), 6), past: [], future: [], selectedId: null, unit: 'in' };
+    s = reducer(s, { type: 'duplicate', id: 'top' });
+    const copy = s.project.boards[1];
+    expect(copy.sketches).toHaveLength(1);
+    expect(copy.sketches![0].id).not.toBe('sk1');
+    expect(copy.cuts![0].sketchId).toBe(copy.sketches![0].id);
+  });
+
+  it('upgrades older projects so every cut and extrude has a sketch', () => {
+    const cut = newCut(topFace, rect, 6);
+    const [a, b] = buildExtrude({ parent: top, face: topFace, shape: rect, distance: 50, repeat: { countU: 2, stepU: 75, countV: 1, stepV: 0 } }, 2);
+    const orphan = buildExtrude({ parent: { ...top, id: 'gone' }, face: topFace, shape: rect, distance: 50 }, 4)[0];
+    const old: Project = { ...newProject(), boards: [{ ...top, cuts: [cut] }, a, b, orphan] };
+    const p = upgradeProject(old);
+    const sketches = p.boards[0].sketches!;
+    expect(sketches.map((s) => s.name)).toEqual(['Sketch 1', 'Sketch 2']);
+    expect(p.boards[0].cuts![0].sketchId).toBe(sketches[0].id);
+    expect(p.boards[1].source!.sketchId).toBe(sketches[1].id);
+    expect(p.boards[2].source!.sketchId).toBe(sketches[1].id);
+    expect(p.boards[3].source!.sketchId).toBeUndefined();
+    expect(upgradeProject(p)).toBe(p);
+  });
+});
+
 describe('featureTree', () => {
-  it('lists each part with how it was made, then its cuts', () => {
-    const [slat] = buildExtrude({ parent: top, face: topFace, shape: { kind: 'rect', u: 0, v: 0, w: 25, h: 100 }, distance: 50 }, 2);
-    const cut = newCut(topFace, { kind: 'rect', u: 10, v: 10, w: 50, h: 20 }, 6);
-    const tree = featureTree({ ...newProject(), boards: [{ ...top, cuts: [cut] }, slat] }, fmt);
-    expect(tree[0].features.map((f) => f.label)).toEqual(['Board 600 × 300 × 19', 'Pocket (Top face)']);
-    expect(tree[1].features[0]).toMatchObject({ kind: 'extrude', label: 'Extrude 50 from Top', parentMissing: false });
+  it('lists each part with the board it starts from, then each sketch and what was made from it', () => {
+    let p: Project = { ...newProject(), boards: [top] };
+    p = cutSketch(p, 'top', { id: 'sk1', name: 'Sketch 1', face: topFace, shape: { kind: 'rect', u: 10, v: 10, w: 50, h: 20 } }, 6);
+    p = extrudeSketch(p, 'top', { id: 'sk2', name: 'Sketch 2', face: topFace, shape: { kind: 'rect', u: 0, v: 0, w: 25, h: 100 } }, 50);
+    p = saveSketch(p, 'top', { id: 'sk3', name: 'Sketch 3', face: { axis: 1, side: 1 }, shape: null });
+    const tree = featureTree(p, fmt);
+    expect(tree[0].features.map((f) => f.label)).toEqual(['Board 600 × 300 × 19', 'Sketch 1 (Top face)', 'Sketch 2 (Top face)', 'Sketch 3 (Front edge)']);
+    const [, s1, s2, s3] = tree[0].features;
+    expect(s1).toMatchObject({ kind: 'sketch', note: null, children: [{ kind: 'cut', label: 'Pocket, 6 deep' }] });
+    expect(s2).toMatchObject({ kind: 'sketch', children: [{ kind: 'extrude', label: 'Extrude 50 → Part 2' }] });
+    expect(s3).toMatchObject({ kind: 'sketch', note: 'empty', children: [] });
+    expect(tree[1].features[0]).toMatchObject({ kind: 'made', label: 'Extruded 50 from Sketch 2 on Top', sketch: { boardId: 'top', sketchId: 'sk2' } });
   });
 });

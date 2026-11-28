@@ -1,4 +1,5 @@
 import { useEffect, useReducer } from 'react';
+import { cutSketch, deleteSketch, extrudeSketch, saveSketch, sketchResultId, upgradeProject } from './features';
 import {
   ORIENTATIONS,
   boardBox,
@@ -7,8 +8,8 @@ import {
   newProject,
   turnedOrientation,
   type Board,
-  type Cut,
   type Project,
+  type Sketch,
 } from './model';
 import type { UnitSystem } from './units';
 
@@ -23,11 +24,15 @@ export interface AppState {
 export type Action =
   | { type: 'add' }
   | { type: 'addBoards'; boards: Board[] }
-  | { type: 'addCuts'; id: string; cuts: Cut[] }
+  /** Keep a sketch (new or edited) on a board; whatever was made from it rebuilds. */
+  | { type: 'saveSketch'; id: string; sketch: Sketch }
+  /** Keep the sketch and cut it into its board (depth in mm, null = through). Updates an existing cut. */
+  | { type: 'cutSketch'; id: string; sketch: Sketch; depth: number | null }
+  /** Keep the sketch and extrude it out as new parts. Rebuilds parts already made from it. */
+  | { type: 'extrudeSketch'; id: string; sketch: Sketch; distance: number }
+  /** Remove a sketch and the cut or parts made from it. */
+  | { type: 'deleteSketch'; id: string; sketchId: string }
   | { type: 'deleteCut'; id: string; cutId: string }
-  | { type: 'updateCut'; id: string; cut: Cut }
-  /** Replace the boards of an extrude group (after editing it). */
-  | { type: 'setGroup'; group: string; boards: Board[] }
   | { type: 'deleteGroup'; group: string }
   | { type: 'update'; id: string; patch: Partial<Board> }
   | { type: 'delete'; id: string }
@@ -84,31 +89,21 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'addBoards':
       if (action.boards.length === 0) return state;
       return commit(state, withBoards(state, [...boards, ...action.boards]), action.boards[0].id);
-    case 'addCuts': {
-      const next = boards.map((b) =>
-        b.id === action.id ? { ...b, cuts: [...(b.cuts ?? []), ...action.cuts] } : b,
-      );
-      return commit(state, withBoards(state, next), action.id);
+    case 'saveSketch':
+      return commit(state, saveSketch(state.project, action.id, action.sketch), action.id);
+    case 'cutSketch':
+      return commit(state, cutSketch(state.project, action.id, action.sketch, action.depth), action.id);
+    case 'extrudeSketch': {
+      const next = extrudeSketch(state.project, action.id, action.sketch, action.distance);
+      return commit(state, next, sketchResultId(next, action.id, action.sketch.id));
     }
+    case 'deleteSketch':
+      return commit(state, deleteSketch(state.project, action.id, action.sketchId), action.id);
     case 'deleteCut': {
       const next = boards.map((b) =>
         b.id === action.id ? { ...b, cuts: (b.cuts ?? []).filter((c) => c.id !== action.cutId) } : b,
       );
       return commit(state, withBoards(state, next));
-    }
-    case 'updateCut': {
-      const next = boards.map((b) =>
-        b.id === action.id ? { ...b, cuts: (b.cuts ?? []).map((c) => (c.id === action.cut.id ? action.cut : c)) } : b,
-      );
-      return commit(state, withBoards(state, next), action.id);
-    }
-    case 'setGroup': {
-      const byId = new Map(action.boards.map((b) => [b.id, b]));
-      const kept = boards
-        .filter((b) => b.source?.group !== action.group || byId.has(b.id))
-        .map((b) => byId.get(b.id) ?? b);
-      const added = action.boards.filter((b) => !boards.some((o) => o.id === b.id));
-      return commit(state, withBoards(state, [...kept, ...added]), action.boards[0]?.id ?? null);
     }
     case 'deleteGroup': {
       const next = boards.filter((b) => b.source?.group !== action.group);
@@ -129,10 +124,21 @@ export function reducer(state: AppState, action: Action): AppState {
         ...src,
         id: newId(),
         position: [nextFreeX(boards), src.position[1], src.position[2]],
-        cuts: (src.cuts ?? []).map((c) => ({ ...c, id: newId() })),
+        cuts: [],
+        sketches: [],
       };
-      // A copy is its own part, not one of the extrude's copies.
+      // A copy is its own part, not one of the extrude's copies. Its sketches
+      // and cuts are copied with fresh ids, keeping each cut tied to its sketch.
       delete copy.source;
+      for (const sk of src.sketches ?? []) {
+        const id = newId();
+        copy.sketches!.push({ ...sk, id });
+        const cut = (src.cuts ?? []).find((c) => c.sketchId === sk.id);
+        if (cut) copy.cuts!.push({ ...cut, id: newId(), sketchId: id });
+      }
+      for (const c of src.cuts ?? []) {
+        if (!(src.sketches ?? []).some((sk) => sk.id === c.sketchId)) copy.cuts!.push({ ...c, id: newId() });
+      }
       return commit(state, withBoards(state, [...boards, copy]), copy.id);
     }
     case 'turn': {
@@ -166,7 +172,7 @@ export function reducer(state: AppState, action: Action): AppState {
       };
     }
     case 'load':
-      return { project: action.project, past: [], future: [], selectedId: null, unit: state.unit };
+      return { project: upgradeProject(action.project), past: [], future: [], selectedId: null, unit: state.unit };
     case 'rename':
       return commit(state, { ...state.project, name: action.name });
     case 'unit':
@@ -179,7 +185,7 @@ function initialState(): AppState {
   let unit: UnitSystem = 'in';
   try {
     const saved = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? 'null');
-    if (isProject(saved)) project = saved;
+    if (isProject(saved)) project = upgradeProject(saved);
     if (localStorage.getItem(UNIT_KEY) === 'mm') unit = 'mm';
   } catch {
     // Storage unavailable or corrupt: start fresh.

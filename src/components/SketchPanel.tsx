@@ -6,14 +6,13 @@ import {
   faceSize,
   normalizeShape,
 } from '../lib/faces';
-import { extrudeGroup } from '../lib/features';
 import type { Board, ProfilePoint, Project, SketchShape } from '../lib/model';
 import { clampRepeat, copiesOverlap, defaultRepeat, evenStep, repeatFits, repeatShape, shapeBounds, type Repeat } from '../lib/pattern';
 import { arcRadius, bulgeForRadius } from '../lib/profile';
 import type { Action } from '../lib/store';
 import { formatLength, type UnitSystem } from '../lib/units';
 import { LengthInput } from './LengthInput';
-import { applyCut, applyExtrude } from './sketchActions';
+import { applyCut, applyDone, applyExtrude, isSaved, usesOf } from './sketchActions';
 import type { SketchState, SketchTool } from './Viewport';
 
 interface Props {
@@ -36,7 +35,10 @@ const TOOLS: { tool: SketchTool; label: string; title: string }[] = [
 
 export function SketchPanel({ board, project, sketch, unit, setSketch, dispatch }: Props) {
   const boardCount = project.boards.length;
-  const edit = sketch.edit;
+  const saved = !!board && isSaved(board, sketch);
+  const uses = usesOf(project, sketch);
+  const cutOnly = !!uses.cut;
+  const extrudeOnly = uses.extruded.length > 0;
   // Keyboard help for the lines-and-arcs tool: A = arc, L = line,
   // Enter = close the shape, Backspace = remove the last point.
   useEffect(() => {
@@ -71,7 +73,7 @@ export function SketchPanel({ board, project, sketch, unit, setSketch, dispatch 
   };
 
   const cancel = (
-    <button onClick={() => setSketch(null)} title="Esc">
+    <button onClick={() => setSketch(null)} title={saved ? 'Esc. Leaves the sketch as it was' : 'Esc. Throws this sketch away'}>
       Cancel
     </button>
   );
@@ -98,16 +100,18 @@ export function SketchPanel({ board, project, sketch, unit, setSketch, dispatch 
   const draft = sketch.draft;
   const copies = shape ? repeatShape(shape, sketch.repeat) : [];
 
-  const editing = edit?.kind === 'cut' ? 'Edit cut' : edit?.kind === 'extrude' ? 'Edit extrude' : null;
+  const editing = saved;
 
   return (
     <aside className="inspector sketch-panel">
-      <h2>{editing ?? 'Sketch'}</h2>
-      {editing && (
+      <h2>{editing ? `Edit ${sketch.name}` : sketch.name ?? 'Sketch'}</h2>
+      {editing && (cutOnly || extrudeOnly) && (
         <p className="edit-note">
-          Change the sketch, copies or {edit!.kind === 'cut' ? 'depth' : 'distance'}, then click <strong>Update</strong>. The part
-          rebuilds.
+          Change the sketch, copies or {cutOnly ? 'depth' : 'distance'}, then click <strong>Update</strong>. The part rebuilds.
         </p>
+      )}
+      {editing && !cutOnly && !extrudeOnly && (
+        <p className="edit-note">This sketch is not used yet. Change it, then cut it in, extrude it out, or click <strong>Done</strong> to keep it.</p>
       )}
       <p className="hint">
         On <strong>{board.name}</strong>, {faceLabel(face).toLowerCase()} ({formatLength(fu, unit)} ×{' '}
@@ -170,14 +174,17 @@ export function SketchPanel({ board, project, sketch, unit, setSketch, dispatch 
               Close shape
             </button>
           </div>
-          <p className="hint">Keys: L line, A arc, Enter close, Backspace undo point. Snaps to {unit === 'in' ? '1/16"' : '1 mm'}.</p>
+          <p className="hint">
+            Keys: L line, A arc, Enter close, Backspace undo point. Snaps to corners, edges, midpoints, other sketches and crossing lines,
+            otherwise to {unit === 'in' ? '1/16"' : '1 mm'}.
+          </p>
         </>
       )}
       {!shape && sketch.tool !== 'lines' && (
         <p className="hint">
           Drag on the blue face to draw a {sketch.tool === 'rect' ? 'rectangle corner to corner' : 'circle from its center'}.
-          It snaps to {unit === 'in' ? '1/16"' : '1 mm'}. You can type exact sizes next.
-          Right-drag to pan, scroll to zoom.
+          It snaps to corners, edges, midpoints, other sketches and crossing lines, otherwise to {unit === 'in' ? '1/16"' : '1 mm'}.
+          You can type exact sizes next. Right-drag to pan, scroll to zoom.
         </p>
       )}
       {shape && (
@@ -235,49 +242,58 @@ export function SketchPanel({ board, project, sketch, unit, setSketch, dispatch 
             unit={unit}
             onChange={(repeat) => setSketch({ ...sketch, repeat })}
           />
-          <h3>4. {edit?.kind === 'cut' ? 'Cut it in' : edit?.kind === 'extrude' ? 'Extrude it out' : 'Cut it in or extrude it out'}</h3>
+          <h3>4. {cutOnly ? 'Cut it in' : extrudeOnly ? 'Extrude it out' : 'Cut it in or extrude it out'}</h3>
           <p className="hint pull-hint">
             <strong>Quickest:</strong> drag the ↕ arrow on the sketch.{' '}
-            {edit?.kind === 'cut' ? 'Drag to change the depth.' : edit?.kind === 'extrude' ? 'Drag to change the distance.' : 'Up pulls it out as a new part, down cuts it in.'}{' '}
+            {cutOnly ? 'Drag to change the depth.' : extrudeOnly ? 'Drag to change the distance.' : 'Up pulls it out as a new part, down cuts it in.'}{' '}
             Then type an exact length and press Enter. Or use the boxes below.
           </p>
-          {edit?.kind !== 'extrude' && (
+          {!extrudeOnly && (
             <CutForm
               key={`cut-${shape.kind}`}
               shapeKind={shape.kind}
               copies={copies.length}
               unit={unit}
               maxDepth={[board.length, board.width, board.thickness][face.axis]}
-              initialDepth={edit?.kind === 'cut' ? edit.cut.depth : undefined}
-              updating={edit?.kind === 'cut'}
+              initialDepth={uses.cut ? uses.cut.depth : undefined}
+              updating={cutOnly}
               onCut={(depth) => applyCut({ project, board, sketch, dispatch, setSketch }, depth)}
             />
           )}
-          {edit?.kind !== 'cut' && (
+          {!cutOnly && (
             <ExtrudeForm
               unit={unit}
-              defaultMm={edit?.kind === 'extrude' ? edit.distance : board.thickness}
+              defaultMm={extrudeOnly ? uses.extruded[0].source!.distance : board.thickness}
               copies={copies.length}
-              updating={edit?.kind === 'extrude'}
+              updating={extrudeOnly}
               onExtrude={(distance) => applyExtrude({ project, board, sketch, dispatch, setSketch }, distance)}
             />
           )}
         </>
       )}
-      {edit && (
+      {editing && (
         <button
           className="danger wide"
           onClick={() => {
-            if (edit.kind === 'cut') dispatch({ type: 'deleteCut', id: board.id, cutId: edit.cut.id });
-            else dispatch({ type: 'deleteGroup', group: edit.group });
+            dispatch({ type: 'deleteSketch', id: board.id, sketchId: sketch.sketchId! });
             setSketch(null);
           }}
         >
-          {edit.kind === 'cut' ? 'Delete this cut' : `Delete ${extrudeGroup(project, edit.group).length > 1 ? 'these parts' : 'this part'}`}
+          {cutOnly ? 'Delete sketch and its cut' : extrudeOnly ? `Delete sketch and ${uses.extruded.length > 1 ? 'its parts' : 'its part'}` : 'Delete sketch'}
         </button>
       )}
 
-      <div className="row-actions">{cancel}</div>
+      <div className="row-actions">
+        <button
+          className={shape ? 'primary' : ''}
+          disabled={!shape}
+          title={shape ? (editing ? 'Keep the changes without cutting or extruding' : 'Keep the sketch for later without cutting or extruding') : 'Draw a shape first'}
+          onClick={() => applyDone({ project, board, sketch, dispatch, setSketch })}
+        >
+          Done
+        </button>
+        {cancel}
+      </div>
     </aside>
   );
 }

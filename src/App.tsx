@@ -5,6 +5,7 @@ import { Inspector } from './components/Inspector';
 import { SketchPanel } from './components/SketchPanel';
 import { Viewport, type SketchState } from './components/Viewport';
 import { buildCutList, cutListCsv } from './lib/cutlist';
+import { findSketch } from './lib/features';
 import { isProject, newProject, type SketchShape } from './lib/model';
 import { useAppState } from './lib/store';
 
@@ -33,25 +34,21 @@ export default function App() {
   const sketchBoard = sketch?.boardId ? project.boards.find((b) => b.id === sketch.boardId) ?? null : null;
   const startSketch = () => setSketch({ boardId: null, face: null, tool: 'rect', shape: null });
 
-  // Open a cut's sketch for editing.
+  // Reopen a saved sketch for editing. Its cut or extruded parts rebuild on Update.
+  const editSketch = (boardId: string, sketchId: string) => {
+    const sk = findSketch(project, boardId, sketchId);
+    if (!sk) return;
+    dispatch({ type: 'select', id: boardId });
+    setSketch({ boardId, face: sk.face, tool: sk.shape ? toolFor(sk.shape) : 'rect', shape: sk.shape, repeat: sk.repeat, sketchId: sk.id, name: sk.name });
+  };
   const editCut = (boardId: string, cutId: string) => {
     const cut = project.boards.find((b) => b.id === boardId)?.cuts?.find((c) => c.id === cutId);
-    if (!cut) return;
-    dispatch({ type: 'select', id: boardId });
-    setSketch({ boardId, face: cut.face, tool: toolFor(cut.shape), shape: cut.shape, repeat: cut.repeat, edit: { kind: 'cut', cut } });
+    if (cut?.sketchId) editSketch(boardId, cut.sketchId);
   };
   // Open the sketch an extruded part was made from, on the part it came out of.
   const editExtrude = (boardId: string) => {
     const src = project.boards.find((b) => b.id === boardId)?.source;
-    if (!src || !project.boards.some((b) => b.id === src.boardId)) return;
-    setSketch({
-      boardId: src.boardId,
-      face: src.face,
-      tool: toolFor(src.shape),
-      shape: src.shape,
-      repeat: src.repeat,
-      edit: { kind: 'extrude', group: src.group, distance: src.distance },
-    });
+    if (src?.sketchId) editSketch(src.boardId, src.sketchId);
   };
   const selectPart = (id: string) => {
     setSketch(null);
@@ -174,8 +171,7 @@ export default function App() {
           sketch={sketch}
           unit={unit}
           dispatch={dispatch}
-          onEditCut={editCut}
-          onEditExtrude={editExtrude}
+          onEditSketch={editSketch}
           onSelect={selectPart}
         />
         <Viewport
