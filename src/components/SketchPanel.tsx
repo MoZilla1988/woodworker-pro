@@ -9,6 +9,7 @@ import {
   normalizeShape,
 } from '../lib/faces';
 import type { Board, ProfilePoint, SketchShape } from '../lib/model';
+import { clampRepeat, copiesOverlap, defaultRepeat, evenStep, repeatFits, repeatShape, shapeBounds, type Repeat } from '../lib/pattern';
 import { arcRadius, bulgeForRadius } from '../lib/profile';
 import type { Action } from '../lib/store';
 import { formatLength, type UnitSystem } from '../lib/units';
@@ -93,6 +94,7 @@ export function SketchPanel({ board, boardCount, sketch, unit, setSketch, dispat
   const shape = sketch.shape ? normalizeShape(sketch.shape) : null;
   const setShape = (next: SketchShape) => setSketch({ ...sketch, shape: next });
   const draft = sketch.draft;
+  const copies = shape ? repeatShape(shape, sketch.repeat) : [];
 
   return (
     <aside className="inspector sketch-panel">
@@ -112,7 +114,7 @@ export function SketchPanel({ board, boardCount, sketch, unit, setSketch, dispat
             key={t.tool}
             className={sketch.tool === t.tool ? 'active' : ''}
             title={t.title}
-            onClick={() => setSketch({ ...sketch, tool: t.tool, shape: null, draft: undefined })}
+            onClick={() => setSketch({ ...sketch, tool: t.tool, shape: null, draft: undefined, repeat: undefined })}
           >
             {t.label}
           </button>
@@ -203,7 +205,7 @@ export function SketchPanel({ board, boardCount, sketch, unit, setSketch, dispat
               onChange={(points) => setShape({ kind: 'profile', points })}
             />
           )}
-          <button className="link" onClick={() => setSketch({ ...sketch, shape: null, draft: undefined })}>
+          <button className="link" onClick={() => setSketch({ ...sketch, shape: null, draft: undefined, repeat: undefined })}>
             Erase and redraw
           </button>
         </>
@@ -211,23 +213,35 @@ export function SketchPanel({ board, boardCount, sketch, unit, setSketch, dispat
 
       {shape && (
         <>
-          <h3>3. Cut it in or extrude it out</h3>
+          <h3>3. Repeat it <span className="optional">(optional)</span></h3>
+          <RepeatForm
+            shape={shape}
+            repeat={sketch.repeat}
+            faceSize={[fu, fv]}
+            uName={ALONG[ua].replace('Along ', '')}
+            vName={ALONG[va].replace('Along ', '')}
+            unit={unit}
+            onChange={(repeat) => setSketch({ ...sketch, repeat })}
+          />
+          <h3>4. Cut it in or extrude it out</h3>
           <CutForm
             key={`cut-${shape.kind}`}
             shapeKind={shape.kind}
+            copies={copies.length}
             unit={unit}
             maxDepth={[board.length, board.width, board.thickness][face.axis]}
             onCut={(depth) => {
-              dispatch({ type: 'addCut', id: board.id, cut: newCut(face, shape, depth) });
-              setSketch({ ...sketch, shape: null });
+              dispatch({ type: 'addCuts', id: board.id, cuts: copies.map((c) => newCut(face, c, depth)) });
+              setSketch({ ...sketch, shape: null, repeat: undefined });
             }}
           />
           <ExtrudeForm
             unit={unit}
             defaultMm={board.thickness}
+            copies={copies.length}
             onExtrude={(distance) => {
-              const nb = extrudeToBoard(board, face, shape, distance, `Part ${boardCount + 1}`);
-              dispatch({ type: 'addBoard', board: nb });
+              const boards = copies.map((c, i) => extrudeToBoard(board, face, c, distance, `Part ${boardCount + 1 + i}`));
+              dispatch({ type: 'addBoards', boards });
               setSketch(null);
             }}
           />
@@ -306,11 +320,13 @@ function PointTable({
 
 function CutForm({
   shapeKind,
+  copies,
   unit,
   maxDepth,
   onCut,
 }: {
   shapeKind: SketchShape['kind'];
+  copies: number;
   unit: UnitSystem;
   maxDepth: number;
   onCut: (depth: number | null) => void;
@@ -329,7 +345,7 @@ function CutForm({
       </label>
       {!through && <LengthInput label="Depth" valueMm={depth} unit={unit} min={0.1} onCommit={setDepth} />}
       <button className="primary" onClick={() => onCut(through ? null : depth)}>
-        Cut
+        {copies > 1 ? `Cut all ${copies}` : 'Cut'}
       </button>
     </div>
   );
@@ -338,21 +354,130 @@ function CutForm({
 function ExtrudeForm({
   unit,
   defaultMm,
+  copies,
   onExtrude,
 }: {
   unit: UnitSystem;
   defaultMm: number;
+  copies: number;
   onExtrude: (distance: number) => void;
 }) {
   const [distance, setDistance] = useState(defaultMm);
   return (
     <div className="action-box">
       <strong>Extrude a new board</strong>
-      <span className="hint">Pulls the shape straight out of the face as a new part</span>
+      <span className="hint">
+        {copies > 1 ? `Pulls each copy straight out of the face as a new part (${copies} parts)` : 'Pulls the shape straight out of the face as a new part'}
+      </span>
       <LengthInput label="Distance" valueMm={distance} unit={unit} min={0.1} onCommit={setDistance} />
       <button className="primary" onClick={() => onExtrude(distance)}>
-        Extrude
+        {copies > 1 ? `Extrude all ${copies}` : 'Extrude'}
       </button>
     </div>
+  );
+}
+
+/** Copies of the shape in a row, or a grid of rows, with a spacing. */
+function RepeatForm({
+  shape,
+  repeat,
+  faceSize,
+  uName,
+  vName,
+  unit,
+  onChange,
+}: {
+  shape: SketchShape;
+  repeat: Repeat | undefined;
+  faceSize: [number, number];
+  uName: string;
+  vName: string;
+  unit: UnitSystem;
+  onChange: (r: Repeat | undefined) => void;
+}) {
+  if (!repeat) {
+    return (
+      <div className="repeat-off">
+        <button onClick={() => onChange({ ...defaultRepeat(shape), countU: 2 })} title="Copy the shape in a row or grid on this face">
+          ⧉ Make copies
+        </button>
+        <span className="hint">For shelf-pin holes, rows of dados, slats and the like.</span>
+      </div>
+    );
+  }
+  const r = clampRepeat(repeat);
+  const [u0, v0, u1, v1] = shapeBounds(shape);
+  const set = (patch: Partial<Repeat>) => onChange(clampRepeat({ ...r, ...patch }));
+  const total = r.countU * r.countV;
+  const fits = repeatFits(shape, r, faceSize[0], faceSize[1]);
+  const overlap = copiesOverlap(shape, r);
+  return (
+    <div className="action-box repeat-box">
+      <CountInput label={`Copies along ${uName}`} value={r.countU} onCommit={(countU) => set({ countU })} />
+      {r.countU > 1 && (
+        <div className="spacing-row">
+          <LengthInput label="Spacing" valueMm={r.stepU} unit={unit} min={0.1} onCommit={(stepU) => set({ stepU })} />
+          <button
+            className="link"
+            title={`Spread the copies evenly along the ${uName}, same margin at both ends`}
+            onClick={() => set({ stepU: Math.max(0.1, evenStep(u0, u1 - u0, faceSize[0], r.countU)) })}
+          >
+            Spread evenly
+          </button>
+        </div>
+      )}
+      <CountInput label={`Rows along ${vName}`} value={r.countV} onCommit={(countV) => set({ countV })} />
+      {r.countV > 1 && (
+        <div className="spacing-row">
+          <LengthInput label="Row spacing" valueMm={r.stepV} unit={unit} min={0.1} onCommit={(stepV) => set({ stepV })} />
+          <button
+            className="link"
+            title={`Spread the rows evenly along the ${vName}, same margin at both ends`}
+            onClick={() => set({ stepV: Math.max(0.1, evenStep(v0, v1 - v0, faceSize[1], r.countV)) })}
+          >
+            Spread evenly
+          </button>
+        </div>
+      )}
+      <span className="hint">
+        {total} in total. Spacing is from one copy to the same spot on the next. The first copy is the one you drew.
+      </span>
+      {!fits && <span className="warn">Some copies run off the face. Fewer copies or a smaller spacing will fix it.</span>}
+      {overlap && <span className="warn">Copies overlap. Make the spacing bigger than the shape.</span>}
+      <button className="link" onClick={() => onChange(undefined)}>
+        No copies
+      </button>
+    </div>
+  );
+}
+
+/** A whole-number box for how many copies. */
+function CountInput({ label, value, onCommit }: { label: string; value: number; onCommit: (n: number) => void }) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => setText(String(value)), [value]);
+  const commit = () => {
+    const n = Math.round(Number(text));
+    if (Number.isFinite(n) && n >= 1) onCommit(n);
+    else setText(String(value));
+  };
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <div className="length-box">
+        <input
+          aria-label={label}
+          type="number"
+          min={1}
+          step={1}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onBlur={commit}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+          }}
+        />
+        <em>×</em>
+      </div>
+    </label>
   );
 }

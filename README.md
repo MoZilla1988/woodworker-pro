@@ -25,7 +25,7 @@ It runs in Chrome, Safari, Edge or Firefox on Mac and Windows.
 | Phase | What it adds |
 | --- | --- |
 | 0. Prototype | Boards, move and snap, live cut list (done) |
-| 1. Part modeling | Sketch on a face, extrude and cut (done); next: lines and arcs, dimensions and constraints, holes, dados, rabbets, mortise and tenon, parameters |
+| 1. Part modeling | Sketch on a face, extrude and cut; lines, arcs and rounded corners; repeat a shape in a row or grid (done); next: dimensions and constraints, dados, rabbets, mortise and tenon, parameters |
 | 2. Assemblies | Reusable parts, sub-assemblies, mates, exploded view |
 | 3. Drawings and cut lists | Auto views with dimensions, title block, PDF drawing package, DXF files for CNC |
 | 4. Extras | Sheet layout optimizer, more joinery, hardware library, desktop app |

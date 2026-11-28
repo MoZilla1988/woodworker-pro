@@ -332,3 +332,36 @@ button.link {
   display: none;
 }
 .readonly { padding: 5px 0; }
+
+/* Repeat copies */
+h3 .optional {
+  font-weight: 400;
+  color: var(--muted);
+}
+.repeat-off {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 8px;
+}
+.repeat-off button {
+  align-self: flex-start;
+}
+.spacing-row {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding-left: 12px;
+  border-left: 2px solid #d6e2f5;
+}
+.spacing-row .link {
+  align-self: flex-start;
+  font-size: 12px;
+}
+.warn {
+  color: #a5431a;
+  font-size: 12px;
+}
+.repeat-box .link {
+  align-self: flex-start;
+}
