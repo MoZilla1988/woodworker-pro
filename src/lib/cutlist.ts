@@ -1,0 +1,97 @@
+import { MM_PER_INCH, formatLength, type UnitSystem } from './units';
+import { materialFor, type Project, type StockKind } from './model';
+
+export interface CutListRow {
+  material: string;
+  kind: StockKind;
+  quantity: number;
+  thickness: number;
+  width: number;
+  length: number;
+  names: string[];
+}
+
+export interface MaterialTotal {
+  material: string;
+  kind: StockKind;
+  pieces: number;
+  /** Solid wood only: board feet of the finished parts (no waste allowance). */
+  boardFeet?: number;
+  /** Sheet goods only: area of parts divided by one 4x8 sheet. */
+  sheetsByArea?: number;
+}
+
+// A standard 4' x 8' sheet, in mm^2.
+const SHEET_AREA_MM2 = 48 * MM_PER_INCH * 96 * MM_PER_INCH;
+
+// Parts that match to the nearest 0.1 mm count as identical.
+const key = (n: number) => Math.round(n * 10);
+
+/**
+ * Group identical parts (same material, thickness, width and length) and sort
+ * by material, then thickness, then largest part first.
+ */
+export function buildCutList(project: Project): CutListRow[] {
+  const rows = new Map<string, CutListRow>();
+  for (const b of project.boards) {
+    const k = [b.material, key(b.thickness), key(b.width), key(b.length)].join('|');
+    const row = rows.get(k);
+    if (row) {
+      row.quantity += 1;
+      if (!row.names.includes(b.name)) row.names.push(b.name);
+    } else {
+      rows.set(k, {
+        material: b.material,
+        kind: materialFor(project, b.material).kind,
+        quantity: 1,
+        thickness: b.thickness,
+        width: b.width,
+        length: b.length,
+        names: [b.name],
+      });
+    }
+  }
+  return [...rows.values()].sort(
+    (a, b) =>
+      a.material.localeCompare(b.material) ||
+      b.thickness - a.thickness ||
+      b.length * b.width - a.length * a.width,
+  );
+}
+
+export function materialTotals(rows: CutListRow[]): MaterialTotal[] {
+  const totals = new Map<string, MaterialTotal>();
+  for (const r of rows) {
+    const t = totals.get(r.material) ?? { material: r.material, kind: r.kind, pieces: 0 };
+    t.pieces += r.quantity;
+    if (r.kind === 'solid') {
+      const bf = (r.thickness * r.width * r.length) / MM_PER_INCH ** 3 / 144;
+      t.boardFeet = (t.boardFeet ?? 0) + bf * r.quantity;
+    } else {
+      t.sheetsByArea = (t.sheetsByArea ?? 0) + (r.width * r.length * r.quantity) / SHEET_AREA_MM2;
+    }
+    totals.set(r.material, t);
+  }
+  return [...totals.values()];
+}
+
+export function cutListCsv(rows: CutListRow[], unit: UnitSystem): string {
+  const header = ['Qty', 'Part', 'Material', 'Thickness', 'Width', 'Length'];
+  const lines = rows.map((r) =>
+    [
+      String(r.quantity),
+      r.names.join(' / '),
+      r.material,
+      formatLength(r.thickness, unit),
+      formatLength(r.width, unit),
+      formatLength(r.length, unit),
+    ]
+      .map(csvCell)
+      .join(','),
+  );
+  return [header.join(','), ...lines].join('\r\n') + '\r\n';
+}
+
+function csvCell(value: string): string {
+  return /[",\r\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+}
