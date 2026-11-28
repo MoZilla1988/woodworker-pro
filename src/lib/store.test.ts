@@ -1,23 +1,27 @@
 import { describe, expect, it } from 'vitest';
-import { newProject, type Board, type Cut } from './model';
+import { newProject, type Board, type Sketch } from './model';
 import { reducer, type AppState } from './store';
 
 const base = (): AppState => ({ project: newProject(), past: [], future: [], selectedId: null, unit: 'in' });
 
 describe('adding several things at once', () => {
-  it('adds all cuts as one undo step', () => {
+  it('cuts a sketch with copies as one undo step', () => {
     let s = reducer(base(), { type: 'add' });
     const id = s.project.boards[0].id;
-    const cuts: Cut[] = [0, 1, 2].map((i) => ({
-      id: `c${i}`,
+    const sketch: Sketch = {
+      id: 'sk1',
+      name: 'Sketch 1',
       face: { axis: 2, side: 1 },
-      shape: { kind: 'circle', u: 50 + i * 32, v: 37, d: 5 },
-      depth: 10,
-    }));
-    s = reducer(s, { type: 'addCuts', id, cuts });
-    expect(s.project.boards[0].cuts).toHaveLength(3);
+      shape: { kind: 'circle', u: 50, v: 37, d: 5 },
+      repeat: { countU: 3, stepU: 32, countV: 1, stepV: 0 },
+    };
+    s = reducer(s, { type: 'cutSketch', id, sketch, depth: 10 });
+    expect(s.project.boards[0].sketches).toHaveLength(1);
+    expect(s.project.boards[0].cuts).toHaveLength(1);
+    expect(s.project.boards[0].cuts![0].sketchId).toBe('sk1');
     s = reducer(s, { type: 'undo' });
     expect(s.project.boards[0].cuts ?? []).toHaveLength(0);
+    expect(s.project.boards[0].sketches ?? []).toHaveLength(0);
   });
 
   it('adds all boards as one undo step and selects the first', () => {

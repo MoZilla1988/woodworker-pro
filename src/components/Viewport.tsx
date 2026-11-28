@@ -10,7 +10,7 @@ import {
   TransformControls,
 } from '@react-three/drei';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { BufferAttribute, BufferGeometry, DoubleSide, type Group } from 'three';
+import { BufferAttribute, BufferGeometry, DoubleSide, type Group, type PerspectiveCamera } from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import {
   faceFromNormal,
@@ -26,7 +26,6 @@ import {
   materialFor,
   worldSize,
   type Board,
-  type Cut,
   type FaceRef,
   type ProfilePoint,
   type Project,
@@ -35,7 +34,9 @@ import {
 import { repeatShape, type Repeat } from '../lib/pattern';
 import { arcRadius, bulgeThrough, sampleProfile, shapeToProfile, type P2 } from '../lib/profile';
 import { snapPosition } from '../lib/snap';
+import { SNAP_LABELS, snapScene, snapSketchPoint, type SnapKind, type SnapResult } from '../lib/sketchSnap';
 import { PushPull } from './PushPull';
+import { freshSketch, isSaved, usesOf } from './sketchActions';
 import type { Action } from '../lib/store';
 import { formatLength, type UnitSystem } from '../lib/units';
 
@@ -57,18 +58,21 @@ export interface SketchState {
   /** Board and face being sketched on; null while the user is picking a face. */
   boardId: string | null;
   face: FaceRef | null;
+  /**
+   * Id and name of the sketch, set once a face is picked. When they match a
+   * sketch saved on the board, that sketch is being edited; otherwise this is
+   * a new sketch that is kept once it is cut, extruded or marked done.
+   */
+  sketchId?: string;
+  name?: string;
   tool: SketchTool;
   shape: SketchShape | null;
   draft?: LinesDraft;
   /** Copies of the shape in a row or grid. */
   repeat?: Repeat;
-  /** Set when editing an existing cut or extrude instead of making a new one. */
-  edit?: SketchEdit;
   /** Push/pull amount being dragged or typed: + out of the face (extrude), - into it (cut). mm. */
   pull?: number;
 }
-
-export type SketchEdit = { kind: 'cut'; cut: Cut } | { kind: 'extrude'; group: string; distance: number };
 
 interface Props {
   project: Project;
@@ -90,15 +94,12 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, dispatc
     if (!picking) setHover(null);
   }, [picking]);
 
-  // While editing, hide what is being edited so its new sketch shows clearly.
-  const edit = sketch?.edit;
+  // While editing a sketch, hide what was made from it so its new shape shows clearly.
+  const uses = sketch ? usesOf(project, sketch) : { extruded: [] };
+  const hiddenIds = new Set(uses.extruded.map((b) => b.id));
   const shown = project.boards
-    .filter((b) => !(edit?.kind === 'extrude' && b.source?.group === edit.group))
-    .map((b) =>
-      edit?.kind === 'cut' && b.id === sketch?.boardId
-        ? { ...b, cuts: (b.cuts ?? []).filter((c) => c.id !== edit.cut.id) }
-        : b,
-    );
+    .filter((b) => !hiddenIds.has(b.id))
+    .map((b) => (uses.cut && b.id === sketch?.boardId ? { ...b, cuts: (b.cuts ?? []).filter((c) => c.id !== uses.cut!.id) } : b));
 
   return (
     <Canvas
@@ -140,7 +141,7 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, dispatc
               if (!n) return;
               const face = faceFromNormal(b, [n.x, n.y, n.z]);
               dispatch({ type: 'select', id: b.id });
-              setSketch({ ...sketch!, boardId: b.id, face, shape: null });
+              setSketch(freshSketch(project, b.id, face, sketch!.tool));
             } else if (!sketch) {
               dispatch({ type: 'select', id: b.id });
             }
@@ -372,7 +373,53 @@ function toWorld(board: Board, face: FaceRef, pts: P2[], lift = 0.6): Vec3[] {
   return pts.map(([u, v]) => facePointWorld(board, face, u, v, lift));
 }
 
-/** Where a lines-and-arcs click lands: snapped to the grid, or onto the start point to close. */
+/** How close, in screen pixels, the cursor has to be for something to grab it. */
+const SNAP_PX = 9;
+
+const SNAP_COLORS: Record<SnapKind, string> = {
+  corner: '#2e8b57',
+  endpoint: '#1d4fa3',
+  center: '#1d4fa3',
+  midpoint: '#0e9aa7',
+  intersection: '#7b3fbf',
+  edge: '#c0392b',
+  line: '#c0392b',
+  align: '#555',
+  grid: '#555',
+};
+
+/** The marker, dotted guides and label that show what the cursor snapped to. */
+function SnapHints({ board, face, hint, showLabel }: { board: Board; face: FaceRef; hint: SnapResult; showLabel: boolean }) {
+  const color = SNAP_COLORS[hint.kind];
+  const at = facePointWorld(board, face, hint.p[0], hint.p[1], 1);
+  const isPoint = hint.kind !== 'align' && hint.kind !== 'edge' && hint.kind !== 'line';
+  return (
+    <group>
+      {hint.guides.map((g, i) => (
+        <Line key={i} raycast={() => null} points={toWorld(board, face, [g.from, g.to], 0.9)} color="#666" lineWidth={1} dashed dashSize={5} gapSize={4} depthTest={false} />
+      ))}
+      {hint.guides.map((g, i) => (
+        <mesh key={`g${i}`} position={facePointWorld(board, face, g.from[0], g.from[1], 1)} raycast={() => null} renderOrder={9}>
+          <sphereGeometry args={[2, 10, 8]} />
+          <meshBasicMaterial color="#666" depthTest={false} />
+        </mesh>
+      ))}
+      <mesh position={at} raycast={() => null} renderOrder={9}>
+        {isPoint ? <sphereGeometry args={[3.2, 14, 10]} /> : <boxGeometry args={[4.5, 4.5, 4.5]} />}
+        <meshBasicMaterial color={color} depthTest={false} />
+      </mesh>
+      {showLabel && SNAP_LABELS[hint.kind] && (
+        <Html position={at} style={{ pointerEvents: 'none' }} zIndexRange={[15, 0]}>
+          <div className="snap-tag" style={{ background: color }}>
+            {SNAP_LABELS[hint.kind]}
+          </div>
+        </Html>
+      )}
+    </group>
+  );
+}
+
+/** Whether a lines-and-arcs click lands on the start point, closing the shape. */
 function closeEnough(a: P2, b: ProfilePoint | undefined, tol: number): boolean {
   return !!b && Math.hypot(a[0] - b.u, a[1] - b.v) <= tol;
 }
@@ -398,19 +445,31 @@ function SketchLayer({
   const faceOnly = useMemo(() => faceQuad(board, face, 0, 0.45), [board, face]);
   const start = useRef<[number, number] | null>(null);
   const [cursor, setCursor] = useState<P2 | null>(null);
+  const [hint, setHint] = useState<SnapResult | null>(null);
+  const { camera, size } = useThree();
   const step = unit === 'in' ? 25.4 / 16 : 1;
-  const snap = (n: number) => Math.round(n / step) * step;
-  const closeTol = Math.max(step * 4, 5);
   const draft = sketch.draft;
 
+  // What the cursor can snap to: the face itself, the other sketches on this
+  // face, and the outline being drawn.
+  const draftPoints = draft?.points;
+  const scene = useMemo(() => {
+    const others = (board.sketches ?? [])
+      .filter((sk) => sk.id !== sketch.sketchId && sk.shape && sk.face.axis === face.axis && sk.face.side === face.side)
+      .map((sk) => ({ shape: sk.shape!, repeat: sk.repeat }));
+    return snapScene(faceSize(board, face), others, draftPoints ?? []);
+  }, [board, face, sketch.sketchId, draftPoints]);
+
+  /** The cursor's snapped sketch position; also remembers what it snapped to for the hints. */
   const uvOf = (e: ThreeEvent<PointerEvent>): P2 => {
-    const [u, v] = worldToFaceUV(board, face, [e.point.x, e.point.y, e.point.z]);
-    const p: P2 = [snap(u), snap(v)];
-    // Lines tool: snap onto the start point to close the shape.
-    if (sketch.tool === 'lines' && draft && draft.points.length >= 2 && closeEnough([u, v], draft.points[0], closeTol)) {
-      return [draft.points[0].u, draft.points[0].v];
-    }
-    return p;
+    const raw = worldToFaceUV(board, face, [e.point.x, e.point.y, e.point.z]);
+    // Things grab the cursor within a few screen pixels, however far the camera is.
+    const dist = camera.position.distanceTo(e.point);
+    const fov = ((camera as PerspectiveCamera).fov ?? 40) * (Math.PI / 180);
+    const mmPerPx = (2 * dist * Math.tan(fov / 2)) / size.height;
+    const r = snapSketchPoint(raw, scene, SNAP_PX * mmPerPx, step);
+    setHint(r.kind === 'grid' ? null : r);
+    return r.p;
   };
 
   const shapeFrom = (a: P2, b: P2): SketchShape =>
@@ -503,14 +562,14 @@ function SketchLayer({
           setSketch({ ...sketch, shape: shapeFrom(uv, uv), pull: undefined });
         }}
         onPointerMove={(e) => {
-          if (sketch.tool === 'lines') {
-            setCursor(uvOf(e));
-            return;
-          }
-          if (!start.current) return;
-          setSketch({ ...sketch, shape: shapeFrom(start.current, uvOf(e)) });
+          const uv = uvOf(e);
+          if (sketch.tool === 'lines') setCursor(uv);
+          else if (start.current) setSketch({ ...sketch, shape: shapeFrom(start.current, uv) });
         }}
-        onPointerOut={() => setCursor(null)}
+        onPointerOut={() => {
+          setCursor(null);
+          setHint(null);
+        }}
         onPointerUp={(e) => {
           if (!start.current) return;
           const shape = shapeFrom(start.current, uvOf(e));
@@ -528,15 +587,15 @@ function SketchLayer({
       <Html position={origin} center style={{ pointerEvents: 'none' }}>
         <div className="origin-tag">0, 0</div>
       </Html>
-      {s && <Line points={toWorld(board, face, sampleProfile(shapeToProfile(s)))} color="#1d4fa3" lineWidth={2.5} />}
+      {s && <Line raycast={() => null} points={toWorld(board, face, sampleProfile(shapeToProfile(s)))} color="#1d4fa3" lineWidth={2.5} />}
       {s &&
         repeatShape(s, sketch.repeat)
           .slice(1)
           .map((c, i) => (
-            <Line key={i} points={toWorld(board, face, sampleProfile(shapeToProfile(c)))} color="#4a7fd4" lineWidth={2} dashed dashSize={6} gapSize={3} />
+            <Line key={i} raycast={() => null} points={toWorld(board, face, sampleProfile(shapeToProfile(c)))} color="#4a7fd4" lineWidth={2} dashed dashSize={6} gapSize={3} />
           ))}
       {s && !draft && !start.current && <PushPull project={project} board={board} sketch={sketch} unit={unit} setSketch={setSketch} dispatch={dispatch} />}
-      {s && labelAt && !sketch.pull && !sketch.edit && (
+      {s && labelAt && !sketch.pull && !isSaved(board, sketch) && (
         <Html position={labelAt} center style={{ pointerEvents: 'none' }}>
           <div className="dim-tag">
             {s.kind === 'rect' ? `${f(s.w)} × ${f(s.h)}` : s.kind === 'circle' ? `⌀ ${f(s.d)}` : ''}
@@ -544,7 +603,7 @@ function SketchLayer({
         </Html>
       )}
       {preview && preview.length >= 2 && (
-        <Line points={toWorld(board, face, preview)} color="#1d4fa3" lineWidth={2.5} />
+        <Line raycast={() => null} points={toWorld(board, face, preview)} color="#1d4fa3" lineWidth={2.5} />
       )}
       {draft?.points.map((p, i) => (
         <mesh key={i} position={facePointWorld(board, face, p.u, p.v, 0.9)} raycast={() => null}>
@@ -561,11 +620,16 @@ function SketchLayer({
       {sketch.tool === 'lines' && !s && cursor && (
         <Html position={facePointWorld(board, face, cursor[0], cursor[1], 1)} style={{ pointerEvents: 'none' }}>
           <div className="cursor-tag">
-            {previewLabel ?? (draft?.points.length ? '' : 'Click to start')}
-            {draft && draft.points.length >= 2 && closeEnough(cursor, draft.points[0], 0.001) ? ' · close' : ''}
+            {[
+              previewLabel ?? (draft?.points.length ? '' : 'Click to start'),
+              draft && draft.points.length >= 2 && closeEnough(cursor, draft.points[0], 0.001) ? 'close' : hint ? SNAP_LABELS[hint.kind] : '',
+            ]
+              .filter(Boolean)
+              .join(' · ')}
           </div>
         </Html>
       )}
+      {hint && <SnapHints board={board} face={face} hint={hint} showLabel={sketch.tool !== 'lines' || !!s} />}
     </group>
   );
 }

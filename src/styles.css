@@ -104,7 +104,7 @@ select {
 
 .workspace {
   display: grid;
-  grid-template-columns: 230px 1fr 280px;
+  grid-template-columns: 260px 1fr 280px;
   min-height: 0;
 }
 .viewport {
@@ -331,6 +331,14 @@ button.link {
 .cursor-tag:empty {
   display: none;
 }
+.snap-tag {
+  font: 600 11px system-ui, -apple-system, sans-serif;
+  color: white;
+  padding: 1px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+  transform: translate(12px, -22px);
+}
 .readonly { padding: 5px 0; }
 
 /* Repeat copies */
@@ -409,7 +417,7 @@ h3 .optional {
   text-align: left;
 }
 .tree-part,
-.tree-feature {
+.tree-row {
   display: flex;
   align-items: center;
   gap: 2px;
@@ -435,16 +443,27 @@ h3 .optional {
   background: var(--accent-soft);
   font-weight: 600;
 }
-.tree-feature.editing .tree-label {
+.tree-feature.editing > .tree-row .tree-label {
   background: var(--accent);
   color: white;
+}
+.tree-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+.tree-feature.editing > .tree-row .tree-note {
+  color: rgba(255, 255, 255, 0.8);
+}
+span.tree-label {
+  padding: 3px 4px;
+  border-radius: 4px;
 }
 .tree-icon {
   display: inline-block;
   width: 14px;
   color: var(--muted);
 }
-.tree-feature.editing .tree-icon {
+.tree-feature.editing > .tree-row .tree-icon {
   color: white;
 }
 .tree-edit {
@@ -458,7 +477,7 @@ h3 .optional {
   opacity: 0;
   padding: 1px 5px;
 }
-.tree-feature:hover .tree-x {
+.tree-row:hover .tree-x {
   opacity: 1;
 }
 .tree-foot {

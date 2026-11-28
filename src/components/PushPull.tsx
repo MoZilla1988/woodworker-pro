@@ -8,13 +8,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { DoubleSide, ExtrudeGeometry, Matrix4, Quaternion, Shape, Vector3, type PerspectiveCamera } from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import { facePointWorld, faceSize, normalizeShape, type Vec3 } from '../lib/faces';
+import type { SketchUses } from '../lib/features';
 import type { Board, Project } from '../lib/model';
 import { repeatShape, shapeBounds } from '../lib/pattern';
 import { sampleProfile, shapeToProfile } from '../lib/profile';
 import { clampPull, depthBehind, faceFrame, parsePull, pullResult, screenPull } from '../lib/pushpull';
 import type { Action } from '../lib/store';
 import { formatForInput, formatLength, type UnitSystem } from '../lib/units';
-import { applyCut, applyExtrude } from './sketchActions';
+import { applyCut, applyExtrude, usesOf } from './sketchActions';
 import type { SketchState } from './Viewport';
 
 interface Props {
@@ -27,10 +28,9 @@ interface Props {
 }
 
 /** Where push/pull starts: 0 for a new sketch, or the current depth or distance when editing. */
-export function startingPull(board: Board, sketch: SketchState): number {
-  const e = sketch.edit;
-  if (e?.kind === 'cut') return -(e.cut.depth ?? depthBehind(board, sketch.face!));
-  if (e?.kind === 'extrude') return e.distance;
+export function startingPull(board: Board, sketch: SketchState, uses: SketchUses): number {
+  if (uses.cut) return -(uses.cut.depth ?? depthBehind(board, sketch.face!));
+  if (uses.extruded.length) return uses.extruded[0].source!.distance;
   return 0;
 }
 
@@ -40,8 +40,9 @@ export function PushPull({ project, board, sketch, unit, setSketch, dispatch }: 
   const shape = normalizeShape(sketch.shape!);
   const frame = faceFrame(board, face);
   const maxDepth = depthBehind(board, face);
-  const only = sketch.edit?.kind;
-  const amount = sketch.pull ?? startingPull(board, sketch);
+  const uses = usesOf(project, sketch);
+  const only = uses.cut ? 'cut' : uses.extruded.length ? 'extrude' : undefined;
+  const amount = sketch.pull ?? startingPull(board, sketch, uses);
   const [dragging, setDragging] = useState(false);
   const [text, setText] = useState('');
   const input = useRef<HTMLInputElement>(null);

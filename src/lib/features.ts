@@ -1,8 +1,12 @@
-// The feature tree: each part's history (how it was made, then its cuts), and
-// rebuilding an extrude when its sketch or distance is edited.
+// The feature tree: sketches, the cuts and extrudes made from them, and
+// rebuilding those when a sketch is edited. Also the tree shown in the app.
+//
+// A sketch is the source of truth. The cut or extrude made from it keeps a
+// copy of the face, shape and copies so the geometry code stays simple; every
+// change to a sketch goes through saveSketch, which refreshes those copies.
 
-import { cutCopies, cutKind, extrudeToBoard, faceLabel } from './faces';
-import { newId, type Board, type Cut, type FaceRef, type Project, type Repeat, type SketchShape } from './model';
+import { cutCopies, cutKind, extrudeToBoard, faceLabel, newCut, normalizeShape } from './faces';
+import { newId, type Board, type Cut, type FaceRef, type Project, type Repeat, type Sketch, type SketchShape } from './model';
 import { repeatShape } from './pattern';
 
 export interface ExtrudeSpec {
@@ -11,6 +15,7 @@ export interface ExtrudeSpec {
   shape: SketchShape;
   distance: number;
   repeat?: Repeat;
+  sketchId?: string;
 }
 
 /**
@@ -28,11 +33,13 @@ export function buildExtrude(spec: ExtrudeSpec, nextNumber: number, existing: Bo
     const nb = extrudeToBoard(spec.parent, spec.face, shape, spec.distance, prev?.name ?? `Part ${n++}`);
     const repeat = spec.repeat && repeatShape(spec.shape, spec.repeat).length > 1 ? spec.repeat : undefined;
     nb.source = { boardId: spec.parent.id, face: spec.face, shape: spec.shape, distance: spec.distance, group, index };
+    if (spec.sketchId) nb.source.sketchId = spec.sketchId;
     if (repeat) nb.source.repeat = repeat;
     if (prev) {
       nb.id = prev.id;
       nb.material = prev.material;
       if (prev.cuts?.length) nb.cuts = prev.cuts;
+      if (prev.sketches?.length) nb.sketches = prev.sketches;
     }
     return nb;
   });
@@ -45,10 +52,195 @@ export function extrudeGroup(project: Project, group: string): Board[] {
     .sort((a, b) => a.source!.index - b.source!.index);
 }
 
+// ---------------------------------------------------------------------------
+// Sketches
+
+/** The next free sketch name, numbered across the whole project. */
+export function nextSketchName(project: Project): string {
+  let max = 0;
+  for (const b of project.boards) {
+    for (const s of b.sketches ?? []) {
+      const m = /^Sketch (\d+)$/.exec(s.name);
+      if (m) max = Math.max(max, Number(m[1]));
+    }
+  }
+  return `Sketch ${max + 1}`;
+}
+
+export function findSketch(project: Project, boardId: string, sketchId: string): Sketch | undefined {
+  return project.boards.find((b) => b.id === boardId)?.sketches?.find((s) => s.id === sketchId);
+}
+
+/** What a sketch has been used for: a cut into its board, or an extrude out of it. */
+export interface SketchUses {
+  cut?: Cut;
+  /** Boards extruded from the sketch, in copy order (empty if none). */
+  extruded: Board[];
+}
+
+export function sketchUses(project: Project, boardId: string, sketchId: string): SketchUses {
+  const board = project.boards.find((b) => b.id === boardId);
+  return {
+    cut: board?.cuts?.find((c) => c.sketchId === sketchId),
+    extruded: project.boards
+      .filter((b) => b.source?.boardId === boardId && b.source.sketchId === sketchId)
+      .sort((a, b) => a.source!.index - b.source!.index),
+  };
+}
+
+const withBoard = (project: Project, boardId: string, fn: (b: Board) => Board): Project => ({
+  ...project,
+  boards: project.boards.map((b) => (b.id === boardId ? fn(b) : b)),
+});
+
+/** A clean copy of a sketch as it should be stored. */
+function cleanSketch(sketch: Sketch): Sketch {
+  const s: Sketch = { id: sketch.id, name: sketch.name, face: sketch.face, shape: sketch.shape ? normalizeShape(sketch.shape) : null };
+  if (sketch.repeat && sketch.shape && repeatShape(sketch.shape, sketch.repeat).length > 1) s.repeat = sketch.repeat;
+  return s;
+}
+
+/**
+ * Add or replace a sketch on a board, then rebuild whatever was made from it:
+ * its cut gets the new face, shape and copies, and its extruded boards are
+ * remade at the same distance. A sketch with no shape loses those features.
+ */
+export function saveSketch(project: Project, boardId: string, sketch: Sketch): Project {
+  const clean = cleanSketch(sketch);
+  let next = withBoard(project, boardId, (b) => {
+    const list = b.sketches ?? [];
+    const sketches = list.some((s) => s.id === clean.id) ? list.map((s) => (s.id === clean.id ? clean : s)) : [...list, clean];
+    return { ...b, sketches };
+  });
+  const uses = sketchUses(next, boardId, clean.id);
+  if (!clean.shape) return removeUses(next, boardId, clean.id);
+  if (uses.cut) {
+    next = replaceCut(next, boardId, { ...newCut(clean.face, clean.shape, uses.cut.depth, clean.repeat), id: uses.cut.id, sketchId: clean.id });
+  }
+  if (uses.extruded.length) {
+    const parent = next.boards.find((b) => b.id === boardId)!;
+    const spec: ExtrudeSpec = { parent, face: clean.face, shape: clean.shape, distance: uses.extruded[0].source!.distance, repeat: clean.repeat, sketchId: clean.id };
+    next = replaceGroup(next, uses.extruded[0].source!.group, buildExtrude(spec, nextPartNumber(next), uses.extruded));
+  }
+  return next;
+}
+
+/** Save the sketch and cut it into its board (depth in mm, or null for all the way through). */
+export function cutSketch(project: Project, boardId: string, sketch: Sketch, depth: number | null): Project {
+  const clean = cleanSketch(sketch);
+  if (!clean.shape) return project;
+  const saved = saveSketch(project, boardId, clean);
+  const prev = sketchUses(saved, boardId, clean.id).cut;
+  const cut: Cut = { ...newCut(clean.face, clean.shape, depth, clean.repeat), sketchId: clean.id };
+  if (prev) return replaceCut(saved, boardId, { ...cut, id: prev.id });
+  return withBoard(saved, boardId, (b) => ({ ...b, cuts: [...(b.cuts ?? []), cut] }));
+}
+
+/** Save the sketch and extrude it out of its board into new parts, one per copy. */
+export function extrudeSketch(project: Project, boardId: string, sketch: Sketch, distance: number): Project {
+  const clean = cleanSketch(sketch);
+  if (!clean.shape) return project;
+  const saved = saveSketch(project, boardId, clean);
+  const parent = saved.boards.find((b) => b.id === boardId);
+  if (!parent) return project;
+  const prev = sketchUses(saved, boardId, clean.id).extruded;
+  const spec: ExtrudeSpec = { parent, face: clean.face, shape: clean.shape, distance, repeat: clean.repeat, sketchId: clean.id };
+  const boards = buildExtrude(spec, nextPartNumber(saved), prev);
+  if (prev.length) return replaceGroup(saved, prev[0].source!.group, boards);
+  return { ...saved, boards: [...saved.boards, ...boards] };
+}
+
+/** Remove a sketch along with the cut or parts made from it. */
+export function deleteSketch(project: Project, boardId: string, sketchId: string): Project {
+  const next = removeUses(project, boardId, sketchId);
+  return withBoard(next, boardId, (b) => ({ ...b, sketches: (b.sketches ?? []).filter((s) => s.id !== sketchId) }));
+}
+
+/** The ids of the boards an extrude or cut edit should select afterwards. */
+export function sketchResultId(project: Project, boardId: string, sketchId: string): string {
+  return sketchUses(project, boardId, sketchId).extruded[0]?.id ?? boardId;
+}
+
+function removeUses(project: Project, boardId: string, sketchId: string): Project {
+  const uses = sketchUses(project, boardId, sketchId);
+  let next = project;
+  if (uses.cut) next = withBoard(next, boardId, (b) => ({ ...b, cuts: (b.cuts ?? []).filter((c) => c.id !== uses.cut!.id) }));
+  if (uses.extruded.length) {
+    const group = uses.extruded[0].source!.group;
+    next = { ...next, boards: next.boards.filter((b) => b.source?.group !== group) };
+  }
+  return next;
+}
+
+function replaceCut(project: Project, boardId: string, cut: Cut): Project {
+  return withBoard(project, boardId, (b) => ({ ...b, cuts: (b.cuts ?? []).map((c) => (c.id === cut.id ? cut : c)) }));
+}
+
+/** Replace the boards of an extrude group in place; new copies go at the end. */
+export function replaceGroup(project: Project, group: string, boards: Board[]): Project {
+  const byId = new Map(boards.map((b) => [b.id, b]));
+  const kept = project.boards
+    .filter((b) => b.source?.group !== group || byId.has(b.id))
+    .map((b) => byId.get(b.id) ?? b);
+  const added = boards.filter((b) => !project.boards.some((o) => o.id === b.id));
+  return { ...project, boards: [...kept, ...added] };
+}
+
+/** "Part N" numbering for new parts: one more than the parts there are. */
+export function nextPartNumber(project: Project): number {
+  return project.boards.length + 1;
+}
+
+/**
+ * Give every cut and extrude from before sketches were saved a sketch of its
+ * own, so older projects show and edit the same way as new ones. Extrudes whose
+ * parent part is gone keep working but have no sketch to edit.
+ */
+export function upgradeProject(project: Project): Project {
+  const parentExists = (b: Board) => project.boards.some((p) => p.id === b.source?.boardId);
+  const needs = project.boards.some((b) => (b.cuts ?? []).some((c) => !c.sketchId) || (b.source && !b.source.sketchId && parentExists(b)));
+  if (!needs) return project;
+  const boards = project.boards.map((b) => ({ ...b, sketches: [...(b.sketches ?? [])] }));
+  const byId = new Map(boards.map((b) => [b.id, b]));
+  let n = Number(nextSketchName(project).slice('Sketch '.length)) - 1;
+  const add = (board: Board, face: FaceRef, shape: SketchShape, repeat?: Repeat): string => {
+    const sketch: Sketch = { id: newId(), name: `Sketch ${++n}`, face, shape };
+    if (repeat) sketch.repeat = repeat;
+    board.sketches!.push(sketch);
+    return sketch.id;
+  };
+  for (const b of boards) {
+    if (b.cuts) b.cuts = b.cuts.map((c) => (c.sketchId ? c : { ...c, sketchId: add(b, c.face, c.shape, c.repeat) }));
+  }
+  const groups = new Map<string, string>();
+  for (const b of boards) {
+    const src = b.source;
+    if (!src || src.sketchId) continue;
+    const parent = byId.get(src.boardId);
+    if (!parent) continue;
+    let sketchId = groups.get(src.group);
+    if (!sketchId) {
+      sketchId = add(parent, src.face, src.shape, src.repeat);
+      groups.set(src.group, sketchId);
+    }
+    b.source = { ...src, sketchId };
+  }
+  return { ...project, boards };
+}
+
+// ---------------------------------------------------------------------------
+// The tree
+
 export type FeatureNode =
+  /** The plain board a part starts from. */
   | { kind: 'stock'; boardId: string; label: string }
-  | { kind: 'extrude'; boardId: string; group: string; label: string; parentMissing: boolean }
-  | { kind: 'cut'; boardId: string; cutId: string; label: string };
+  /** How an extruded part was made; `sketch` points at the sketch to edit, if it still exists. */
+  | { kind: 'made'; boardId: string; label: string; sketch: { boardId: string; sketchId: string } | null }
+  /** A sketch on this part, with the cut or extrude made from it as children. */
+  | { kind: 'sketch'; boardId: string; sketchId: string; label: string; note: string | null; children: FeatureNode[] }
+  | { kind: 'cut'; boardId: string; cutId: string; sketchId: string; label: string }
+  /** Parts extruded out of a sketch on this board. */
+  | { kind: 'extrude'; boardId: string; sketchId: string; group: string; label: string };
 
 export interface PartNode {
   boardId: string;
@@ -58,30 +250,48 @@ export interface PartNode {
 
 const KIND_NAMES = { hole: 'Hole', pocket: 'Pocket', cutout: 'Cutout' };
 
-/** A short name for a cut in the tree, e.g. "Hole ×12 (Top face)". */
-export function cutTitle(b: Board, c: Cut): string {
+/** A short name for a cut in the tree, e.g. "Hole ×12, 1/4" deep". */
+export function cutTitle(b: Board, c: Cut, format?: (mm: number) => string): string {
   const n = cutCopies(c);
   const shaped = c.shape.kind === 'profile' ? 'Shaped ' + KIND_NAMES[cutKind(b, c)].toLowerCase() : KIND_NAMES[cutKind(b, c)];
-  return `${shaped}${n > 1 ? ` ×${n}` : ''} (${faceLabel(c.face)})`;
+  const depth = format ? (c.depth === null ? ', through' : `, ${format(c.depth)} deep`) : '';
+  return `${shaped}${n > 1 ? ` ×${n}` : ''}${format ? depth : ` (${faceLabel(c.face)})`}`;
 }
 
-/** Parts in model order, each with how it was made and then its cuts, oldest first. */
+/** Parts in model order: the board or extrude it starts from, then each sketch with what was made from it. */
 export function featureTree(project: Project, format: (mm: number) => string): PartNode[] {
   const names = new Map(project.boards.map((b) => [b.id, b.name]));
+  const sketchName = (boardId: string, sketchId: string | undefined) =>
+    sketchId ? project.boards.find((b) => b.id === boardId)?.sketches?.find((s) => s.id === sketchId)?.name : undefined;
   return project.boards.map((b) => {
-    const first: FeatureNode = b.source
+    const src = b.source;
+    const first: FeatureNode = src
       ? {
-          kind: 'extrude',
+          kind: 'made',
           boardId: b.id,
-          group: b.source.group,
-          label: `Extrude ${format(b.source.distance)} from ${names.get(b.source.boardId) ?? 'a deleted part'}`,
-          parentMissing: !names.has(b.source.boardId),
+          label: names.has(src.boardId)
+            ? `Extruded ${format(src.distance)} from ${sketchName(src.boardId, src.sketchId) ?? 'a sketch'} on ${names.get(src.boardId)}`
+            : `Extruded ${format(src.distance)} from a deleted part`,
+          sketch: src.sketchId && names.has(src.boardId) ? { boardId: src.boardId, sketchId: src.sketchId } : null,
         }
       : { kind: 'stock', boardId: b.id, label: `Board ${format(b.length)} × ${format(b.width)} × ${format(b.thickness)}` };
-    return {
-      boardId: b.id,
-      name: b.name,
-      features: [first, ...(b.cuts ?? []).map((c): FeatureNode => ({ kind: 'cut', boardId: b.id, cutId: c.id, label: cutTitle(b, c) }))],
-    };
+    const sketches = (b.sketches ?? []).map((s): FeatureNode => {
+      const uses = sketchUses(project, b.id, s.id);
+      const children: FeatureNode[] = [];
+      if (uses.cut) children.push({ kind: 'cut', boardId: b.id, cutId: uses.cut.id, sketchId: s.id, label: cutTitle(b, uses.cut, format) });
+      if (uses.extruded.length) {
+        const made = uses.extruded.map((e) => e.name).join(', ');
+        children.push({
+          kind: 'extrude',
+          boardId: b.id,
+          sketchId: s.id,
+          group: uses.extruded[0].source!.group,
+          label: `Extrude ${format(uses.extruded[0].source!.distance)} → ${made}`,
+        });
+      }
+      const note = !s.shape ? 'empty' : children.length === 0 ? 'not used yet' : null;
+      return { kind: 'sketch', boardId: b.id, sketchId: s.id, label: `${s.name} (${faceLabel(s.face)})`, note, children };
+    });
+    return { boardId: b.id, name: b.name, features: [first, ...sketches] };
   });
 }

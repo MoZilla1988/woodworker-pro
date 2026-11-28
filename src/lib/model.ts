@@ -61,9 +61,27 @@ export interface Repeat {
   stepV: number;
 }
 
+/**
+ * A sketch: a shape drawn on one face of a board, kept with the board so it
+ * shows in the feature tree and can be reopened and edited. A cut or an
+ * extrude is made from a sketch and rebuilds when the sketch changes.
+ */
+export interface Sketch {
+  id: string;
+  /** "Sketch 1", "Sketch 2", ... numbered across the whole project. */
+  name: string;
+  face: FaceRef;
+  /** Null while nothing has been drawn yet. */
+  shape: SketchShape | null;
+  /** Copies of the shape in a row or grid. */
+  repeat?: Repeat;
+}
+
 /** Material removed from a board: a sketch cut into a face. */
 export interface Cut {
   id: string;
+  /** The sketch this cut was made from; face, shape and repeat are copied from it. */
+  sketchId?: string;
   face: FaceRef;
   shape: SketchShape;
   /** Depth into the face in mm, or null for all the way through. */
@@ -79,6 +97,8 @@ export interface Cut {
  */
 export interface ExtrudeSource {
   boardId: string;
+  /** The sketch on that board this was extruded from; face, shape and repeat are copied from it. */
+  sketchId?: string;
   face: FaceRef;
   shape: SketchShape;
   distance: number;
@@ -97,6 +117,8 @@ export interface Board {
   /** Minimum corner of the board's box in world space, mm. */
   position: [number, number, number];
   orientation: Orientation;
+  /** Sketches drawn on this board's faces, oldest first. */
+  sketches?: Sketch[];
   /** Holes, pockets and cutouts. Missing in files saved before Phase 1. */
   cuts?: Cut[];
   /** Outline for a shaped (non-rectangular) board; its box is the rough stock. */
