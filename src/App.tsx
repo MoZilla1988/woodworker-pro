@@ -5,6 +5,9 @@ import { Inspector } from './components/Inspector';
 import { MeasurePanel, type MeasureState } from './components/MeasurePanel';
 import { SketchPanel } from './components/SketchPanel';
 import { Viewport, type SketchState } from './components/Viewport';
+import { AssemblyPanel, MatePanel, type MateState } from './components/AssemblyPanel';
+import { WallPanel } from './components/WallPanel';
+import { findAssembly, findWall } from './lib/assembly';
 import { buildCutList, cutListCsv } from './lib/cutlist';
 import { findSketch } from './lib/features';
 import { isProject, newProject, type SketchShape } from './lib/model';
@@ -31,16 +34,39 @@ export default function App() {
   const { project, selectedId, unit } = state;
   const fileInput = useRef<HTMLInputElement>(null);
   const selected = project.boards.find((b) => b.id === selectedId) ?? null;
+  const selectedWall = selectedId ? findWall(project, selectedId) ?? null : null;
+  const selectedAssembly = selectedId ? findAssembly(project, selectedId) ?? null : null;
   const [sketch, setSketch] = useState<SketchState | null>(null);
+  // A mate being picked in the view, and the assembly that clicked parts join.
+  const [mate, setMate] = useState<MateState | null>(null);
+  const [addingTo, setAddingTo] = useState<string | null>(null);
+  const startMate = (assemblyId: string) => {
+    setSketch(null);
+    setMeasure(null);
+    setAddingTo(null);
+    setMate({ assemblyId, part: null, hover: null, error: null });
+  };
+  // Group the selected part (if any) into a new assembly and open it.
+  const newAssembly = () => {
+    setSketch(null);
+    setMeasure(null);
+    setMate(null);
+    dispatch({ type: 'createAssembly', boardIds: selected && !selected.assemblyId ? [selected.id] : [] });
+    setAddingTo(null);
+  };
   const sketchBoard = sketch?.boardId ? project.boards.find((b) => b.id === sketch.boardId) ?? null : null;
   const startSketch = () => {
     setMeasure(null);
+    setMate(null);
+    setAddingTo(null);
     setSketch({ boardId: null, face: null, tool: 'rect', shape: null });
   };
   // The tape measure; null when it is not in use.
   const [measure, setMeasure] = useState<MeasureState | null>(null);
   const startMeasure = () => {
     setSketch(null);
+    setMate(null);
+    setAddingTo(null);
     setMeasure({ from: null, hover: null });
   };
 
@@ -63,6 +89,8 @@ export default function App() {
   };
   const selectPart = (id: string) => {
     setSketch(null);
+    setMate(null);
+    if (addingTo && id !== addingTo) setAddingTo(null);
     dispatch({ type: 'select', id });
   };
 
@@ -70,6 +98,11 @@ export default function App() {
   useEffect(() => {
     if (sketch?.boardId && !sketchBoard) setSketch(null);
   }, [sketch, sketchBoard]);
+  // Leave mate or add-parts mode if the assembly disappears or another thing is selected.
+  useEffect(() => {
+    if (mate && (!findAssembly(project, mate.assemblyId) || selectedId !== mate.assemblyId)) setMate(null);
+    if (addingTo && (!findAssembly(project, addingTo) || selectedId !== addingTo)) setAddingTo(null);
+  }, [project, mate, addingTo, selectedId]);
 
   // Keyboard shortcuts: Cmd on Mac, Ctrl on Windows.
   useEffect(() => {
@@ -87,11 +120,16 @@ export default function App() {
       } else if (mod && k === 'd' && selectedId) {
         e.preventDefault();
         dispatch({ type: 'duplicate', id: selectedId });
-      } else if ((k === 'delete' || k === 'backspace') && selectedId && !sketch) {
+      } else if ((k === 'delete' || k === 'backspace') && selectedId && !sketch && !mate && !addingTo) {
         e.preventDefault();
-        dispatch({ type: 'delete', id: selectedId });
+        if (selectedWall) dispatch({ type: 'deleteWall', id: selectedId });
+        else if (selectedAssembly) dispatch({ type: 'deleteAssembly', id: selectedId, keepParts: false });
+        else dispatch({ type: 'delete', id: selectedId });
       } else if (k === 'escape') {
-        if (measure?.from) setMeasure({ ...measure, from: null });
+        if (mate?.part) setMate({ ...mate, part: null, error: null });
+        else if (mate) setMate(null);
+        else if (addingTo) setAddingTo(null);
+        else if (measure?.from) setMeasure({ ...measure, from: null });
         else if (measure) setMeasure(null);
         else if (sketch) setSketch(null);
         else dispatch({ type: 'select', id: null });
@@ -104,7 +142,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dispatch, selectedId, sketch, measure]);
+  }, [dispatch, selectedId, sketch, measure, mate, addingTo, selectedWall, selectedAssembly]);
 
   const openFile = async (file: File) => {
     try {
@@ -136,6 +174,12 @@ export default function App() {
         </button>
         <button className={measure ? 'active' : ''} onClick={() => (measure ? setMeasure(null) : startMeasure())} title="Measure between two points (M)">
           📏 Measure
+        </button>
+        <button onClick={newAssembly} title="Group parts into an assembly that moves as one and can be mated to a wall">
+          🧩 New assembly
+        </button>
+        <button onClick={() => dispatch({ type: 'addWall' })} title="Stand a wall behind the model to attach parts and assemblies to">
+          🧱 Add wall
         </button>
         <button onClick={() => dispatch({ type: 'undo' })} disabled={!state.past.length} title={`Undo (${MOD}Z)`}>
           Undo
@@ -201,10 +245,28 @@ export default function App() {
           setSketch={setSketch}
           measure={measure}
           setMeasure={setMeasure}
+          mate={mate}
+          setMate={setMate}
+          addingTo={addingTo}
           dispatch={dispatch}
         />
         {measure ? (
           <MeasurePanel project={project} measure={measure} unit={unit} dispatch={dispatch} onDone={() => setMeasure(null)} />
+        ) : mate ? (
+          <MatePanel project={project} mate={mate} onCancel={() => setMate(null)} />
+        ) : selectedAssembly ? (
+          <AssemblyPanel
+            project={project}
+            assembly={selectedAssembly}
+            unit={unit}
+            addingParts={addingTo === selectedAssembly.id}
+            dispatch={dispatch}
+            onAddParts={(on) => setAddingTo(on ? selectedAssembly.id : null)}
+            onAddMate={() => startMate(selectedAssembly.id)}
+            onSelect={selectPart}
+          />
+        ) : selectedWall ? (
+          <WallPanel wall={selectedWall} unit={unit} dispatch={dispatch} />
         ) : sketch ? (
           <SketchPanel
             board={sketchBoard}

@@ -608,3 +608,86 @@ button.small {
   background: rgba(29, 79, 163, 0.92);
   transform: translate(14px, 12px);
 }
+
+/* Assemblies, mates and walls */
+.mate-list {
+  list-style: none;
+  margin: 0 0 6px;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.mate-list li {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 6px 8px;
+  font-size: 12.5px;
+}
+.mate-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+.mate-text {
+  line-height: 1.35;
+}
+.mate-fields {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 4px;
+}
+.mate-fields .field {
+  margin: 0;
+  flex: 1;
+  grid-template-columns: 44px 1fr;
+}
+.mate-kind {
+  color: var(--muted);
+  white-space: nowrap;
+}
+.steps {
+  padding-left: 20px;
+  margin: 0 0 8px;
+  display: grid;
+  gap: 8px;
+  line-height: 1.4;
+}
+.steps li.now {
+  font-weight: 600;
+}
+.steps li.done {
+  color: var(--muted);
+}
+.mate-pick {
+  display: inline-block;
+  margin-top: 3px;
+  font-weight: 600;
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-radius: 5px;
+  padding: 1px 7px;
+}
+.mate-pick.faint {
+  background: #f1eee9;
+  color: var(--muted);
+}
+.viewport.mating,
+.viewport.adding {
+  cursor: crosshair;
+}
+.tree-asm > .tree-label {
+  font-weight: 600;
+}
+.tree-mates {
+  color: var(--muted);
+  padding: 3px 4px;
+  font-size: 12px;
+}
+.tree-part.wall .tree-label {
+  color: #6b6459;
+}
+.hint.edit-note {
+  color: var(--text);
+}

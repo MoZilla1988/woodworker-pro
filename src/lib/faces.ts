@@ -7,7 +7,7 @@
 // face uses (u, v): distances along the face's two other local axes, measured
 // from the face's low corner.
 
-import { newId, type Axis, type Board, type Cut, type FaceRef, type ProfilePoint, type Repeat, type SketchShape } from './model';
+import { newId, type Axis, type Board, type Cut, type FaceRef, type ProfilePoint, type Repeat, type SketchShape, type Solid } from './model';
 import { clampRepeat, repeatShape } from './pattern';
 import { isCurvedOrShaped, profileBounds, shapeToProfile, transformProfile } from './profile';
 
@@ -17,31 +17,31 @@ const WORLD_INDEX: Record<Axis, number> = { x: 0, y: 1, z: 2 };
 const WORLD_AXIS: Axis[] = ['x', 'y', 'z'];
 
 /** Board dimension along each local axis. */
-export function localSize(b: Board): Vec3 {
+export function localSize(b: Solid): Vec3 {
   return [b.length, b.width, b.thickness];
 }
 
 /** World axis index (0 = x, 1 = y, 2 = z) that a local axis runs along. */
-export function worldIndexOf(b: Board, localAxis: number): number {
+export function worldIndexOf(b: Solid, localAxis: number): number {
   const o = b.orientation;
   return WORLD_INDEX[[o.length, o.width, o.thickness][localAxis]];
 }
 
 /** Local axis that runs along a world axis index. */
-export function localIndexOf(b: Board, worldIndex: number): number {
+export function localIndexOf(b: Solid, worldIndex: number): number {
   for (let a = 0; a < 3; a++) if (worldIndexOf(b, a) === worldIndex) return a;
   throw new Error('bad orientation');
 }
 
 /** A point in board-local coordinates -> world offset from the board's min corner. */
-export function localToWorld(b: Board, p: Vec3): Vec3 {
+export function localToWorld(b: Solid, p: Vec3): Vec3 {
   const out: Vec3 = [0, 0, 0];
   for (let a = 0; a < 3; a++) out[worldIndexOf(b, a)] = p[a];
   return out;
 }
 
 /** A world offset from the board's min corner -> board-local coordinates. */
-export function worldToLocal(b: Board, w: Vec3): Vec3 {
+export function worldToLocal(b: Solid, w: Vec3): Vec3 {
   const out: Vec3 = [0, 0, 0];
   for (let a = 0; a < 3; a++) out[a] = w[worldIndexOf(b, a)];
   return out;
@@ -53,7 +53,7 @@ export function faceAxes(face: FaceRef): [number, number] {
 }
 
 /** Size of a face along u and v. */
-export function faceSize(b: Board, face: FaceRef): [number, number] {
+export function faceSize(b: Solid, face: FaceRef): [number, number] {
   const s = localSize(b);
   const [ua, va] = faceAxes(face);
   return [s[ua], s[va]];
@@ -73,7 +73,7 @@ export function faceLabel(face: FaceRef): string {
 export const AXIS_MEASURE = ['From end', 'From edge', 'From face'];
 
 /** Unit outward normal of a face in world space. */
-export function faceNormalWorld(b: Board, face: FaceRef): Vec3 {
+export function faceNormalWorld(b: Solid, face: FaceRef): Vec3 {
   const n: Vec3 = [0, 0, 0];
   n[worldIndexOf(b, face.axis)] = face.side === 1 ? 1 : -1;
   return n;
@@ -83,7 +83,7 @@ export function faceNormalWorld(b: Board, face: FaceRef): Vec3 {
  * World position (absolute) of a sketch point (u, v) on a face, lifted `lift` mm
  * out of the face so overlays draw on top of it.
  */
-export function facePointWorld(b: Board, face: FaceRef, u: number, v: number, lift = 0): Vec3 {
+export function facePointWorld(b: Solid, face: FaceRef, u: number, v: number, lift = 0): Vec3 {
   const [ua, va] = faceAxes(face);
   const local: Vec3 = [0, 0, 0];
   local[ua] = u;
@@ -94,14 +94,14 @@ export function facePointWorld(b: Board, face: FaceRef, u: number, v: number, li
 }
 
 /** Sketch (u, v) of an absolute world point, projected onto a face's plane. */
-export function worldToFaceUV(b: Board, face: FaceRef, p: Vec3): [number, number] {
+export function worldToFaceUV(b: Solid, face: FaceRef, p: Vec3): [number, number] {
   const local = worldToLocal(b, [p[0] - b.position[0], p[1] - b.position[1], p[2] - b.position[2]]);
   const [ua, va] = faceAxes(face);
   return [local[ua], local[va]];
 }
 
 /** Which face of a board a ray hit, from the hit's world normal. */
-export function faceFromNormal(b: Board, normal: Vec3): FaceRef {
+export function faceFromNormal(b: Solid, normal: Vec3): FaceRef {
   let wi = 0;
   for (let i = 1; i < 3; i++) if (Math.abs(normal[i]) > Math.abs(normal[wi])) wi = i;
   return { axis: localIndexOf(b, wi) as 0 | 1 | 2, side: normal[wi] > 0 ? 1 : 0 };
@@ -137,7 +137,7 @@ const cross = (a: Vec3, b: Vec3): Vec3 => [
   a[0] * b[1] - a[1] * b[0],
 ];
 
-function unit(b: Board, localAxis: number): Vec3 {
+function unit(b: Solid, localAxis: number): Vec3 {
   const d: Vec3 = [0, 0, 0];
   d[localAxis] = 1;
   return localToWorld(b, d);

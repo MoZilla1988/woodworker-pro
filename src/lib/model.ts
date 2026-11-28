@@ -109,16 +109,25 @@ export interface ExtrudeSource {
   index: number;
 }
 
-export interface Board {
+/**
+ * Anything placed in the model as an axis-aligned block: a board, or a wall.
+ * Local axes 0, 1, 2 are length, width and thickness (see faces.ts).
+ */
+export interface Solid {
   id: string;
   name: string;
-  material: string; // Material name
   length: number;
   width: number;
   thickness: number;
-  /** Minimum corner of the board's box in world space, mm. */
+  /** Minimum corner of the block's box in world space, mm. */
   position: [number, number, number];
   orientation: Orientation;
+}
+
+export interface Board extends Solid {
+  material: string; // Material name
+  /** The assembly this part belongs to, if any. */
+  assemblyId?: string;
   /** Sketches drawn on this board's faces, oldest first. */
   sketches?: Sketch[];
   /** Holes, pockets and cutouts. Missing in files saved before Phase 1. */
@@ -129,6 +138,49 @@ export interface Board {
   source?: ExtrudeSource;
 }
 
+/**
+ * A wall or floor the furniture sits against. Walls are not parts: they are
+ * never in the cut list, but boards snap to them and assemblies attach to them
+ * with mates. A wall is a block like a board: a back wall runs its length
+ * along x and its width up y, with its thickness along z.
+ */
+export interface Wall extends Solid {
+  kind: 'wall';
+}
+
+/** One face of a board, or of a wall. */
+export interface FaceOn {
+  id: string;
+  face: FaceRef;
+}
+
+/**
+ * A mate holds a face of one part at a set distance from a face of something
+ * else: another part, or a wall. Both faces must look along the same world
+ * axis. When they look at each other the parts touch ("face to face"); when
+ * they look the same way the faces line up ("flush"). `offset` is the gap in
+ * mm, measured outward from the target face (face to face) or along the target
+ * face's normal (flush). The mated part moves; the target stays. When the
+ * target is outside the assembly the whole assembly moves with the part, so a
+ * mate to a wall carries the whole vanity to the wall.
+ */
+export interface Mate {
+  id: string;
+  kind: 'touch' | 'flush';
+  /** The part that moves (always in the assembly). */
+  part: FaceOn;
+  /** What it is held against: a board, or a wall. */
+  target: FaceOn;
+  offset: number;
+}
+
+/** A named group of parts that move together and are held together by mates. */
+export interface Assembly {
+  id: string;
+  name: string;
+  mates: Mate[];
+}
+
 export interface Project {
   version: 1;
   name: string;
@@ -136,6 +188,10 @@ export interface Project {
   boards: Board[];
   /** Measurements kept on screen with the tape measure. */
   dimensions?: Dimension[];
+  /** Walls and floors the furniture sits against. */
+  walls?: Wall[];
+  /** Named groups of parts; parts point at theirs with `assemblyId`. */
+  assemblies?: Assembly[];
 }
 
 export const DEFAULT_MATERIALS: Material[] = [
@@ -168,7 +224,7 @@ export function newId(): string {
 }
 
 /** Size of a board along world x, y, z. */
-export function worldSize(b: Board): [number, number, number] {
+export function worldSize(b: Solid): [number, number, number] {
   const size = { x: 0, y: 0, z: 0 };
   size[b.orientation.length] = b.length;
   size[b.orientation.width] = b.width;
@@ -181,7 +237,7 @@ export interface Box {
   max: [number, number, number];
 }
 
-export function boardBox(b: Board): Box {
+export function boardBox(b: Solid): Box {
   const s = worldSize(b);
   return {
     min: [...b.position] as [number, number, number],
