@@ -528,3 +528,83 @@ span.tree-label {
   border-radius: 6px;
   padding: 6px 8px;
 }
+
+/* Tape measure */
+.viewport.measuring {
+  cursor: crosshair;
+}
+.measure-reading {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px 12px;
+  margin: 8px 0 4px;
+  background: var(--bg);
+  min-height: 52px;
+}
+.measure-total {
+  font-size: 22px;
+  font-weight: 700;
+  color: #1d4fa3;
+}
+.measure-total.muted {
+  color: var(--muted);
+  font-size: 14px;
+  font-weight: 600;
+}
+.measure-parts {
+  color: var(--muted);
+  font-size: 12.5px;
+  margin-top: 2px;
+}
+.dim-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+}
+.dim-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+}
+button.small {
+  padding: 2px 8px;
+  font-size: 12px;
+}
+.measure-tag {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: #1d4fa3;
+  color: white;
+  padding: 2px 4px 2px 7px;
+  border-radius: 4px;
+  white-space: nowrap;
+  font: 600 12px system-ui, -apple-system, sans-serif;
+  pointer-events: auto;
+}
+.measure-tag .parts {
+  font-weight: 500;
+  opacity: 0.85;
+  font-size: 11px;
+}
+.measure-tag .remove {
+  border: 0;
+  background: rgba(255, 255, 255, 0.18);
+  color: white;
+  border-radius: 3px;
+  padding: 0 5px;
+  line-height: 16px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.measure-tag .remove:hover {
+  background: rgba(255, 255, 255, 0.4);
+}
+.measure-tag.live {
+  background: rgba(29, 79, 163, 0.92);
+  transform: translate(14px, 12px);
+}

@@ -9,8 +9,8 @@ import {
   OrbitControls,
   TransformControls,
 } from '@react-three/drei';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { BufferAttribute, BufferGeometry, DoubleSide, type Group, type PerspectiveCamera } from 'three';
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { BufferAttribute, BufferGeometry, DoubleSide, type Camera, type Group, type PerspectiveCamera } from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import {
   faceFromNormal,
@@ -24,6 +24,7 @@ import { cadKernelReady, loadCadKernel, meshBoard, shapeKey, type BoardMeshData 
 import {
   boardBox,
   materialFor,
+  newId,
   worldSize,
   type Board,
   type FaceRef,
@@ -35,6 +36,8 @@ import { repeatShape, type Repeat } from '../lib/pattern';
 import { arcRadius, bulgeThrough, sampleProfile, shapeToProfile, type P2 } from '../lib/profile';
 import { snapPosition } from '../lib/snap';
 import { SNAP_LABELS, snapScene, snapSketchPoint, type SnapKind, type SnapResult } from '../lib/sketchSnap';
+import { MEASURE_LABELS, measureText, snapMeasure, type Dimension, type MeasurePoint } from '../lib/measure';
+import type { MeasureState } from './MeasurePanel';
 import { PushPull } from './PushPull';
 import { freshSketch, isSaved, usesOf } from './sketchActions';
 import type { Action } from '../lib/store';
@@ -80,19 +83,43 @@ interface Props {
   unit: UnitSystem;
   sketch: SketchState | null;
   setSketch: (s: SketchState | null) => void;
+  measure: MeasureState | null;
+  setMeasure: (m: MeasureState | null) => void;
   dispatch: (a: Action) => void;
 }
 
-export function Viewport({ project, selectedId, unit, sketch, setSketch, dispatch }: Props) {
+/** How close, in screen pixels, the cursor has to be for something to grab it. */
+const SNAP_PX = 9;
+
+/** Scene millimetres per screen pixel at a point, for a perspective camera. */
+function mmPerPixel(camera: Camera, point: Vec3, viewHeight: number): number {
+  const dist = Math.hypot(camera.position.x - point[0], camera.position.y - point[1], camera.position.z - point[2]);
+  const fov = ((camera as PerspectiveCamera).fov ?? 40) * (Math.PI / 180);
+  return (2 * dist * Math.tan(fov / 2)) / viewHeight;
+}
+
+export function Viewport({ project, selectedId, unit, sketch, setSketch, measure, setMeasure, dispatch }: Props) {
   const [selectedGroup, setSelectedGroup] = useState<Group | null>(null);
   const [hover, setHover] = useState<{ boardId: string; face: FaceRef } | null>(null);
   const selected = project.boards.find((b) => b.id === selectedId) ?? null;
   const picking = sketch !== null && sketch.boardId === null;
   const sketchBoard = sketch?.boardId ? project.boards.find((b) => b.id === sketch.boardId) ?? null : null;
+  const view = useRef<{ camera: Camera; height: number } | null>(null);
 
   useEffect(() => {
     if (!picking) setHover(null);
   }, [picking]);
+
+  /** Where the tape measure lands for a pointer event on a board. */
+  const measurePoint = (b: Board, e: ThreeEvent<PointerEvent | MouseEvent>): MeasurePoint | null => {
+    const n = e.face?.normal;
+    if (!n || !view.current) return null;
+    const hit: Vec3 = [e.point.x, e.point.y, e.point.z];
+    const face = faceFromNormal(b, [n.x, n.y, n.z]);
+    return snapMeasure(project.boards, b, face, hit, SNAP_PX * mmPerPixel(view.current.camera, hit, view.current.height));
+  };
+  const samePoint = (a: MeasurePoint | null, b: MeasurePoint | null) =>
+    a === b || (!!a && !!b && a.kind === b.kind && a.p.every((v, i) => Math.abs(v - b.p[i]) < 1e-6));
 
   // While editing a sketch, hide what was made from it so its new shape shows clearly.
   const uses = sketch ? usesOf(project, sketch) : { extruded: [] };
@@ -105,7 +132,7 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, dispatc
     <Canvas
       // Lets the browser tests find things in the 3D scene.
       onCreated={(s) => ((window as unknown as { __r3f: unknown }).__r3f = s)}
-      className={`viewport${picking ? ' picking' : ''}`}
+      className={`viewport${picking ? ' picking' : ''}${measure ? ' measuring' : ''}`}
       camera={{ position: [1400, 1100, 1600], fov: 40, near: 5, far: 50000 }}
       onPointerMissed={(e) => {
         if (e.button === 0 && !sketch) dispatch({ type: 'select', id: null });
@@ -136,7 +163,15 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, dispatc
           groupRef={b.id === selectedId ? setSelectedGroup : undefined}
           onClick={(e) => {
             e.stopPropagation();
-            if (picking) {
+            if (measure) {
+              const pt = measurePoint(b, e);
+              if (!pt) return;
+              if (!measure.from) setMeasure({ ...measure, from: pt });
+              else {
+                dispatch({ type: 'addDimension', dimension: { id: newId(), a: measure.from.p, b: pt.p } });
+                setMeasure({ ...measure, from: null });
+              }
+            } else if (picking) {
               const n = e.face?.normal;
               if (!n) return;
               const face = faceFromNormal(b, [n.x, n.y, n.z]);
@@ -147,6 +182,11 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, dispatc
             }
           }}
           onHover={(e) => {
+            if (measure) {
+              const pt = measurePoint(b, e);
+              if (!samePoint(pt, measure.hover)) setMeasure({ ...measure, hover: pt });
+              return;
+            }
             if (!picking || !e.face) return;
             const n = e.face.normal;
             const face = faceFromNormal(b, [n.x, n.y, n.z]);
@@ -154,7 +194,10 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, dispatc
               setHover({ boardId: b.id, face });
             }
           }}
-          onLeave={() => picking && setHover(null)}
+          onLeave={() => {
+            if (measure?.hover) setMeasure({ ...measure, hover: null });
+            if (picking) setHover(null);
+          }}
         />
       ))}
 
@@ -166,7 +209,11 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, dispatc
         <SketchLayer board={sketchBoard} sketch={sketch} unit={unit} setSketch={setSketch} project={project} dispatch={dispatch} />
       )}
 
-      {!sketch && selected && selectedGroup && (
+      <ViewProbe out={view} />
+      <Dimensions dims={project.dimensions ?? []} unit={unit} dispatch={dispatch} />
+      {measure && <MeasureLayer measure={measure} unit={unit} />}
+
+      {!sketch && !measure && selected && selectedGroup && (
         <MoveHandle board={selected} group={selectedGroup} project={project} dispatch={dispatch} />
       )}
 
@@ -373,9 +420,6 @@ function toWorld(board: Board, face: FaceRef, pts: P2[], lift = 0.6): Vec3[] {
   return pts.map(([u, v]) => facePointWorld(board, face, u, v, lift));
 }
 
-/** How close, in screen pixels, the cursor has to be for something to grab it. */
-const SNAP_PX = 9;
-
 const SNAP_COLORS: Record<SnapKind, string> = {
   corner: '#2e8b57',
   endpoint: '#1d4fa3',
@@ -464,9 +508,7 @@ function SketchLayer({
   const uvOf = (e: ThreeEvent<PointerEvent>): P2 => {
     const raw = worldToFaceUV(board, face, [e.point.x, e.point.y, e.point.z]);
     // Things grab the cursor within a few screen pixels, however far the camera is.
-    const dist = camera.position.distanceTo(e.point);
-    const fov = ((camera as PerspectiveCamera).fov ?? 40) * (Math.PI / 180);
-    const mmPerPx = (2 * dist * Math.tan(fov / 2)) / size.height;
+    const mmPerPx = mmPerPixel(camera, [e.point.x, e.point.y, e.point.z], size.height);
     const r = snapSketchPoint(raw, scene, SNAP_PX * mmPerPx, step);
     setHint(r.kind === 'grid' ? null : r);
     return r.p;
@@ -630,6 +672,93 @@ function SketchLayer({
         </Html>
       )}
       {hint && <SnapHints board={board} face={face} hint={hint} showLabel={sketch.tool !== 'lines' || !!s} />}
+    </group>
+  );
+}
+
+/** Hands the camera and view height out to the pointer handlers. */
+function ViewProbe({ out }: { out: RefObject<{ camera: Camera; height: number } | null> }) {
+  const { camera, size } = useThree();
+  out.current = { camera, height: size.height };
+  return null;
+}
+
+const MEASURE_COLORS: Record<MeasurePoint['kind'], string> = {
+  corner: '#2e8b57',
+  midpoint: '#0e9aa7',
+  center: '#1d4fa3',
+  endpoint: '#1d4fa3',
+  intersection: '#7b3fbf',
+  edge: '#c0392b',
+  face: '#555',
+};
+
+function PointMarker({ pt, big }: { pt: MeasurePoint; big?: boolean }) {
+  return (
+    <mesh position={pt.p} raycast={() => null} renderOrder={9}>
+      {pt.kind === 'face' || pt.kind === 'edge' ? <boxGeometry args={[4.5, 4.5, 4.5]} /> : <sphereGeometry args={[big ? 4 : 3.2, 14, 10]} />}
+      <meshBasicMaterial color={MEASURE_COLORS[pt.kind]} depthTest={false} />
+    </mesh>
+  );
+}
+
+/** The tape measure while measuring: the snapped cursor, the first point and the live distance. */
+function MeasureLayer({ measure, unit }: { measure: MeasureState; unit: UnitSystem }) {
+  const { from, hover } = measure;
+  const live = from && hover ? measureText(from.p, hover.p, unit) : null;
+  return (
+    <group>
+      {from && <PointMarker pt={from} big />}
+      {hover && <PointMarker pt={hover} />}
+      {from && hover && (
+        <Line raycast={() => null} points={[from.p, hover.p]} color="#1d4fa3" lineWidth={2} dashed dashSize={8} gapSize={5} depthTest={false} />
+      )}
+      {hover && (
+        <Html position={hover.p} style={{ pointerEvents: 'none' }} zIndexRange={[15, 0]}>
+          <div className="measure-tag live">
+            {live ? (
+              <>
+                <span>{live.total}</span>
+                {live.parts && <span className="parts">{live.parts}</span>}
+              </>
+            ) : (
+              <span>{MEASURE_LABELS[hover.kind]}</span>
+            )}
+          </div>
+        </Html>
+      )}
+    </group>
+  );
+}
+
+/** Dimensions kept on screen: a line with end marks and a label that can remove it. */
+function Dimensions({ dims, unit, dispatch }: { dims: Dimension[]; unit: UnitSystem; dispatch: (a: Action) => void }) {
+  return (
+    <group>
+      {dims.map((d) => {
+        const t = measureText(d.a, d.b, unit);
+        const mid: Vec3 = [(d.a[0] + d.b[0]) / 2, (d.a[1] + d.b[1]) / 2, (d.a[2] + d.b[2]) / 2];
+        return (
+          <group key={d.id}>
+            <Line raycast={() => null} points={[d.a, d.b]} color="#1d4fa3" lineWidth={2} depthTest={false} />
+            {[d.a, d.b].map((p, i) => (
+              <mesh key={i} position={p} raycast={() => null} renderOrder={9}>
+                <sphereGeometry args={[2.6, 12, 8]} />
+                <meshBasicMaterial color="#1d4fa3" depthTest={false} />
+              </mesh>
+            ))}
+            <Html position={mid} center zIndexRange={[14, 0]} style={{ pointerEvents: 'none' }}>
+              <div className="measure-tag" title="A kept measurement">
+                <span>{t.total}</span>
+                {t.parts && <span className="parts">{t.parts}</span>}
+                <button className="remove" aria-label="Remove dimension" title="Remove this dimension" onClick={() => dispatch({ type: 'removeDimension', id: d.id })}>
+                  ×
+                </button>
+              </div>
+            </Html>
+          </group>
+        );
+      })}
     </group>
   );
 }
