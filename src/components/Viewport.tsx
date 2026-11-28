@@ -21,7 +21,17 @@ import {
   type Vec3,
 } from '../lib/faces';
 import { cadKernelReady, loadCadKernel, meshBoard, shapeKey, type BoardMeshData } from '../lib/geometry';
-import { boardBox, materialFor, worldSize, type Board, type FaceRef, type Project, type SketchShape } from '../lib/model';
+import {
+  boardBox,
+  materialFor,
+  worldSize,
+  type Board,
+  type FaceRef,
+  type ProfilePoint,
+  type Project,
+  type SketchShape,
+} from '../lib/model';
+import { arcRadius, bulgeThrough, sampleProfile, shapeToProfile, type P2 } from '../lib/profile';
 import { snapPosition } from '../lib/snap';
 import type { Action } from '../lib/store';
 import { formatLength, type UnitSystem } from '../lib/units';
@@ -29,12 +39,24 @@ import { formatLength, type UnitSystem } from '../lib/units';
 // The scene works in mm. Snap when a face comes within this distance.
 const SNAP_MM = 12;
 
+export type SketchTool = 'rect' | 'circle' | 'lines';
+
+/** A lines-and-arcs outline being drawn, before it is closed. */
+export interface LinesDraft {
+  points: ProfilePoint[];
+  /** Next segment is an arc (true) or a straight line. */
+  arc: boolean;
+  /** For an arc: its end point, once clicked; the next click sets the bend. */
+  arcEnd: [number, number] | null;
+}
+
 export interface SketchState {
   /** Board and face being sketched on; null while the user is picking a face. */
   boardId: string | null;
   face: FaceRef | null;
-  tool: 'rect' | 'circle';
+  tool: SketchTool;
   shape: SketchShape | null;
+  draft?: LinesDraft;
 }
 
 interface Props {
@@ -135,7 +157,7 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, dispatc
 
 /** Load the CAD kernel and mesh a board that has cuts; null until ready. */
 function useCutGeometry(board: Board): { solid: BufferGeometry; edges: BufferGeometry } | null {
-  const hasCuts = (board.cuts?.length ?? 0) > 0;
+  const hasCuts = (board.cuts?.length ?? 0) > 0 || !!board.profile;
   const key = shapeKey(board);
   const [data, setData] = useState<{ key: string; mesh: BoardMeshData | null } | null>(null);
 
@@ -323,26 +345,16 @@ function AimAtFace({ board, face }: { board: Board; face: FaceRef }) {
   return null;
 }
 
-function shapeOutline(board: Board, face: FaceRef, s: SketchShape): Vec3[] {
-  const lift = 0.6;
-  if (s.kind === 'rect') {
-    return [
-      facePointWorld(board, face, s.u, s.v, lift),
-      facePointWorld(board, face, s.u + s.w, s.v, lift),
-      facePointWorld(board, face, s.u + s.w, s.v + s.h, lift),
-      facePointWorld(board, face, s.u, s.v + s.h, lift),
-      facePointWorld(board, face, s.u, s.v, lift),
-    ];
-  }
-  const pts: Vec3[] = [];
-  for (let i = 0; i <= 72; i++) {
-    const a = (i / 72) * Math.PI * 2;
-    pts.push(facePointWorld(board, face, s.u + (Math.cos(a) * s.d) / 2, s.v + (Math.sin(a) * s.d) / 2, lift));
-  }
-  return pts;
+function toWorld(board: Board, face: FaceRef, pts: P2[], lift = 0.6): Vec3[] {
+  return pts.map(([u, v]) => facePointWorld(board, face, u, v, lift));
 }
 
-/** The sketch plane: drag on it to draw a rectangle or circle. */
+/** Where a lines-and-arcs click lands: snapped to the grid, or onto the start point to close. */
+function closeEnough(a: P2, b: ProfilePoint | undefined, tol: number): boolean {
+  return !!b && Math.hypot(a[0] - b.u, a[1] - b.v) <= tol;
+}
+
+/** The sketch plane: drag to draw rectangles and circles, click for lines and arcs. */
 function SketchLayer({
   board,
   sketch,
@@ -358,27 +370,90 @@ function SketchLayer({
   const plane = useMemo(() => faceQuad(board, face, 600, 0.5), [board, face]);
   const faceOnly = useMemo(() => faceQuad(board, face, 0, 0.45), [board, face]);
   const start = useRef<[number, number] | null>(null);
+  const [cursor, setCursor] = useState<P2 | null>(null);
   const step = unit === 'in' ? 25.4 / 16 : 1;
   const snap = (n: number) => Math.round(n / step) * step;
+  const closeTol = Math.max(step * 4, 5);
+  const draft = sketch.draft;
 
-  const uvOf = (e: ThreeEvent<PointerEvent>): [number, number] => {
+  const uvOf = (e: ThreeEvent<PointerEvent>): P2 => {
     const [u, v] = worldToFaceUV(board, face, [e.point.x, e.point.y, e.point.z]);
-    return [snap(u), snap(v)];
+    const p: P2 = [snap(u), snap(v)];
+    // Lines tool: snap onto the start point to close the shape.
+    if (sketch.tool === 'lines' && draft && draft.points.length >= 2 && closeEnough([u, v], draft.points[0], closeTol)) {
+      return [draft.points[0].u, draft.points[0].v];
+    }
+    return p;
   };
 
-  const shapeFrom = (a: [number, number], b: [number, number]): SketchShape =>
+  const shapeFrom = (a: P2, b: P2): SketchShape =>
     sketch.tool === 'rect'
       ? { kind: 'rect', u: a[0], v: a[1], w: b[0] - a[0], h: b[1] - a[1] }
       : { kind: 'circle', u: a[0], v: a[1], d: 2 * Math.hypot(b[0] - a[0], b[1] - a[1]) };
 
+  /** One click of the lines-and-arcs tool. */
+  const linesClick = (p: P2) => {
+    const d: LinesDraft = draft ?? { points: [], arc: false, arcEnd: null };
+    const pts = d.points;
+    const isStart = (q: P2) => pts.length >= 2 && q[0] === pts[0].u && q[1] === pts[0].v;
+    const finish = (points: ProfilePoint[]) =>
+      setSketch({ ...sketch, draft: undefined, shape: { kind: 'profile', points } });
+
+    if (pts.length === 0) {
+      setSketch({ ...sketch, shape: null, draft: { ...d, points: [{ u: p[0], v: p[1] }] } });
+      return;
+    }
+    const last = pts.at(-1)!;
+    if (d.arc && !d.arcEnd) {
+      if (p[0] === last.u && p[1] === last.v) return;
+      setSketch({ ...sketch, draft: { ...d, arcEnd: p } });
+      return;
+    }
+    if (d.arc && d.arcEnd) {
+      const bulge = bulgeThrough([last.u, last.v], d.arcEnd, p);
+      const withBulge = [...pts.slice(0, -1), { ...last, bulge }];
+      if (isStart(d.arcEnd)) return finish(withBulge);
+      setSketch({
+        ...sketch,
+        draft: { ...d, arcEnd: null, points: [...withBulge, { u: d.arcEnd[0], v: d.arcEnd[1] }] },
+      });
+      return;
+    }
+    if (p[0] === last.u && p[1] === last.v) return;
+    if (isStart(p)) {
+      if (pts.length >= 3 || pts.some((q) => q.bulge)) finish(pts);
+      return;
+    }
+    setSketch({ ...sketch, draft: { ...d, points: [...pts, { u: p[0], v: p[1] }] } });
+  };
+
   const s = sketch.shape;
   const origin = facePointWorld(board, face, 0, 0, 0.8);
-  const labelAt = s
-    ? s.kind === 'rect'
-      ? facePointWorld(board, face, s.u + s.w / 2, s.v + s.h / 2, 1)
-      : facePointWorld(board, face, s.u, s.v, 1)
-    : null;
   const f = (mm: number) => formatLength(Math.abs(mm), unit);
+  const labelAt =
+    s && s.kind === 'rect'
+      ? facePointWorld(board, face, s.u + s.w / 2, s.v + s.h / 2, 1)
+      : s && s.kind === 'circle'
+        ? facePointWorld(board, face, s.u, s.v, 1)
+        : null;
+
+  // Live preview of an unfinished lines-and-arcs outline.
+  let preview: P2[] | null = null;
+  let previewLabel: string | null = null;
+  if (draft && draft.points.length) {
+    preview = sampleProfile(draft.points, false);
+    const last = draft.points.at(-1)!;
+    const a: P2 = [last.u, last.v];
+    if (draft.arc && draft.arcEnd) {
+      const through = cursor ?? draft.arcEnd;
+      const bulge = bulgeThrough(a, draft.arcEnd, through);
+      preview = [...preview, ...sampleProfile([{ ...last, bulge }, { u: draft.arcEnd[0], v: draft.arcEnd[1] }], false).slice(1)];
+      previewLabel = bulge ? `R ${f(arcRadius(a, draft.arcEnd, bulge))}` : 'straight';
+    } else if (cursor) {
+      preview = [...preview, cursor];
+      previewLabel = f(Math.hypot(cursor[0] - a[0], cursor[1] - a[1]));
+    }
+  }
 
   return (
     <group>
@@ -390,20 +465,30 @@ function SketchLayer({
         onPointerDown={(e) => {
           if (e.button !== 0) return;
           e.stopPropagation();
-          (e.target as Element).setPointerCapture?.(e.pointerId);
           const uv = uvOf(e);
+          if (sketch.tool === 'lines') {
+            // A finished outline stays put; "Erase and redraw" starts over.
+            if (!sketch.shape) linesClick(uv);
+            return;
+          }
+          (e.target as Element).setPointerCapture?.(e.pointerId);
           start.current = uv;
           setSketch({ ...sketch, shape: shapeFrom(uv, uv) });
         }}
         onPointerMove={(e) => {
+          if (sketch.tool === 'lines') {
+            setCursor(uvOf(e));
+            return;
+          }
           if (!start.current) return;
           setSketch({ ...sketch, shape: shapeFrom(start.current, uvOf(e)) });
         }}
+        onPointerOut={() => setCursor(null)}
         onPointerUp={(e) => {
           if (!start.current) return;
           const shape = shapeFrom(start.current, uvOf(e));
           start.current = null;
-          const tiny = shape.kind === 'rect' ? Math.abs(shape.w) < 1 || Math.abs(shape.h) < 1 : shape.d < 1;
+          const tiny = shape.kind === 'rect' ? Math.abs(shape.w) < 1 || Math.abs(shape.h) < 1 : shape.kind === 'circle' && shape.d < 1;
           setSketch({ ...sketch, shape: tiny ? null : shape });
         }}
       >
@@ -416,10 +501,35 @@ function SketchLayer({
       <Html position={origin} center style={{ pointerEvents: 'none' }}>
         <div className="origin-tag">0, 0</div>
       </Html>
-      {s && <Line points={shapeOutline(board, face, s)} color="#1d4fa3" lineWidth={2.5} />}
+      {s && <Line points={toWorld(board, face, sampleProfile(shapeToProfile(s)))} color="#1d4fa3" lineWidth={2.5} />}
       {s && labelAt && (
         <Html position={labelAt} center style={{ pointerEvents: 'none' }}>
-          <div className="dim-tag">{s.kind === 'rect' ? `${f(s.w)} × ${f(s.h)}` : `⌀ ${f(s.d)}`}</div>
+          <div className="dim-tag">
+            {s.kind === 'rect' ? `${f(s.w)} × ${f(s.h)}` : s.kind === 'circle' ? `⌀ ${f(s.d)}` : ''}
+          </div>
+        </Html>
+      )}
+      {preview && preview.length >= 2 && (
+        <Line points={toWorld(board, face, preview)} color="#1d4fa3" lineWidth={2.5} />
+      )}
+      {draft?.points.map((p, i) => (
+        <mesh key={i} position={facePointWorld(board, face, p.u, p.v, 0.9)} raycast={() => null}>
+          <sphereGeometry args={[i === 0 ? 3.5 : 2.5, 12, 8]} />
+          <meshBasicMaterial color={i === 0 ? '#2e8b57' : '#1d4fa3'} />
+        </mesh>
+      ))}
+      {draft?.arcEnd && (
+        <mesh position={facePointWorld(board, face, draft.arcEnd[0], draft.arcEnd[1], 0.9)} raycast={() => null}>
+          <sphereGeometry args={[2.5, 12, 8]} />
+          <meshBasicMaterial color="#1d4fa3" />
+        </mesh>
+      )}
+      {sketch.tool === 'lines' && !s && cursor && (
+        <Html position={facePointWorld(board, face, cursor[0], cursor[1], 1)} style={{ pointerEvents: 'none' }}>
+          <div className="cursor-tag">
+            {previewLabel ?? (draft?.points.length ? '' : 'Click to start')}
+            {draft && draft.points.length >= 2 && closeEnough(cursor, draft.points[0], 0.001) ? ' · close' : ''}
+          </div>
         </Html>
       )}
     </group>

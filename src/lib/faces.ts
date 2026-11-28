@@ -7,7 +7,8 @@
 // face uses (u, v): distances along the face's two other local axes, measured
 // from the face's low corner.
 
-import { newId, type Axis, type Board, type Cut, type FaceRef, type SketchShape } from './model';
+import { newId, type Axis, type Board, type Cut, type FaceRef, type ProfilePoint, type SketchShape } from './model';
+import { isCurvedOrShaped, profileBounds, shapeToProfile, transformProfile } from './profile';
 
 export type Vec3 = [number, number, number];
 
@@ -114,7 +115,50 @@ function cutRange(b: Board, cut: Cut): [number, number] {
 
 export type CutPrimitive =
   | { kind: 'box'; min: Vec3; max: Vec3 }
-  | { kind: 'cylinder'; radius: number; height: number; base: Vec3; direction: Vec3 };
+  | { kind: 'cylinder'; radius: number; height: number; base: Vec3; direction: Vec3 }
+  | { kind: 'prism'; frame: PrismFrame; points: ProfilePoint[]; height: number };
+
+/**
+ * Where to draw an outline so that extruding it along +normal sweeps the
+ * board's local `axis`. The kernel's sketch plane has y = normal x xDir; when
+ * that is not the face's v direction we feed it (v, u) instead (`swap`).
+ */
+export interface PrismFrame {
+  origin: Vec3;
+  xDir: Vec3;
+  normal: Vec3;
+  swap: boolean;
+}
+
+const cross = (a: Vec3, b: Vec3): Vec3 => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
+
+function unit(b: Board, localAxis: number): Vec3 {
+  const d: Vec3 = [0, 0, 0];
+  d[localAxis] = 1;
+  return localToWorld(b, d);
+}
+
+/** Sketch plane for an outline on local `axis`, at local coordinate `start`. */
+export function prismFrame(b: Board, axis: 0 | 1 | 2, start: number): PrismFrame {
+  const [ua, va] = faceAxes({ axis, side: 1 });
+  const U = unit(b, ua);
+  const V = unit(b, va);
+  const N = unit(b, axis);
+  const y = cross(N, U);
+  const swap = !(y[0] === V[0] && y[1] === V[1] && y[2] === V[2]);
+  const o: Vec3 = [0, 0, 0];
+  o[axis] = start;
+  return { origin: localToWorld(b, o), xDir: swap ? V : U, normal: N, swap };
+}
+
+/** Outline points as the kernel should receive them for a frame. */
+export function framePoints(frame: PrismFrame, points: ProfilePoint[]): ProfilePoint[] {
+  return frame.swap ? transformProfile(points, 0, 0, true) : points;
+}
 
 /**
  * The solid a cut removes, in world-aligned coordinates relative to the
@@ -129,6 +173,14 @@ export function cutPrimitive(b: Board, cut: Cut): CutPrimitive {
   const end = hi >= size ? size + EPS : hi;
   const [ua, va] = faceAxes(cut.face);
   const s = cut.shape;
+  if (s.kind === 'profile' || (s.kind === 'rect' && (s.r ?? 0) > 0)) {
+    return {
+      kind: 'prism',
+      frame: prismFrame(b, cut.face.axis, start),
+      points: shapeToProfile(s),
+      height: end - start,
+    };
+  }
   if (s.kind === 'rect') {
     const lmin: Vec3 = [0, 0, 0];
     const lmax: Vec3 = [0, 0, 0];
@@ -156,14 +208,15 @@ export function cutPrimitive(b: Board, cut: Cut): CutPrimitive {
 }
 
 /**
- * Extrude a rectangle sketched on a face outward into a new board. The new
- * board's longest side becomes its length (with the grain) and its shortest
- * its thickness, so the cut list stays correct.
+ * Extrude a sketch outward from a face into a new board. The new board's
+ * longest side becomes its length (with the grain) and its shortest its
+ * thickness, so the cut list stays correct. Anything but a plain rectangle
+ * becomes a shaped board whose box is the rough stock.
  */
 export function extrudeToBoard(
   b: Board,
   face: FaceRef,
-  rect: Extract<SketchShape, { kind: 'rect' }>,
+  shape: SketchShape,
   distance: number,
   name: string,
 ): Board {
@@ -171,17 +224,19 @@ export function extrudeToBoard(
   const ui = worldIndexOf(b, ua);
   const vi = worldIndexOf(b, va);
   const ni = worldIndexOf(b, face.axis);
+  const outline = shapeToProfile(shape);
+  const { min, max } = profileBounds(outline);
   const position: Vec3 = [0, 0, 0];
-  position[ui] = b.position[ui] + Math.min(rect.u, rect.u + rect.w);
-  position[vi] = b.position[vi] + Math.min(rect.v, rect.v + rect.h);
+  position[ui] = b.position[ui] + min[0];
+  position[vi] = b.position[vi] + min[1];
   position[ni] =
     face.side === 1 ? b.position[ni] + localSize(b)[face.axis] : b.position[ni] - distance;
   const dims = [
-    { size: Math.abs(rect.w), axis: WORLD_AXIS[ui] },
-    { size: Math.abs(rect.h), axis: WORLD_AXIS[vi] },
+    { size: max[0] - min[0], axis: WORLD_AXIS[ui] },
+    { size: max[1] - min[1], axis: WORLD_AXIS[vi] },
     { size: distance, axis: WORLD_AXIS[ni] },
   ].sort((p, q) => q.size - p.size);
-  return {
+  const nb: Board = {
     id: newId(),
     name,
     material: b.material,
@@ -192,18 +247,28 @@ export function extrudeToBoard(
     orientation: { length: dims[0].axis, width: dims[1].axis, thickness: dims[2].axis },
     cuts: [],
   };
+  if (isCurvedOrShaped(shape)) {
+    const axis = dims.findIndex((d) => d.axis === WORLD_AXIS[ni]) as 0 | 1 | 2;
+    const [na] = faceAxes({ axis, side: 1 });
+    const swap = dims[na].axis !== WORLD_AXIS[ui];
+    nb.profile = { axis, points: transformProfile(outline, -min[0], -min[1], swap) };
+  }
+  return nb;
 }
 
 /** Normalise a rectangle so w and h are positive. */
 export function normalizeShape(s: SketchShape): SketchShape {
   if (s.kind === 'circle') return { ...s, d: Math.abs(s.d) };
-  return {
+  if (s.kind === 'profile') return s;
+  const out: SketchShape = {
     kind: 'rect',
     u: Math.min(s.u, s.u + s.w),
     v: Math.min(s.v, s.v + s.h),
     w: Math.abs(s.w),
     h: Math.abs(s.h),
   };
+  if (s.r) out.r = Math.min(Math.abs(s.r), out.w / 2, out.h / 2);
+  return out;
 }
 
 /** Short description of a board's cuts for the cut list, e.g. "2 holes, 1 pocket". */
@@ -214,10 +279,11 @@ export function cutSummary(b: Board): string {
     else if (c.depth === null || c.depth >= localSize(b)[c.face.axis]) counts.cutout += 1;
     else counts.pocket += 1;
   }
-  return Object.entries(counts)
+  const parts = Object.entries(counts)
     .filter(([, n]) => n > 0)
-    .map(([k, n]) => `${n} ${k}${n > 1 ? 's' : ''}`)
-    .join(', ');
+    .map(([k, n]) => `${n} ${k}${n > 1 ? 's' : ''}`);
+  if (b.profile) parts.unshift('shaped, size is rough stock');
+  return parts.join(', ');
 }
 
 export function newCut(face: FaceRef, shape: SketchShape, depth: number | null): Cut {

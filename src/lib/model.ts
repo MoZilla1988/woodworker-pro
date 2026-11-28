@@ -24,10 +24,29 @@ export interface FaceRef {
   side: 0 | 1;
 }
 
+/**
+ * A corner of a closed outline. `bulge` shapes the segment from this point to
+ * the next: 0 or missing is a straight line; otherwise it is an arc whose
+ * sagitta is bulge x half the chord, bowing to the right of the direction of
+ * travel (negative bows left). +-1 is a half circle.
+ */
+export interface ProfilePoint {
+  u: number;
+  v: number;
+  bulge?: number;
+}
+
 /** A 2D shape on a face, in mm from the face's low corner (see faces.ts). */
 export type SketchShape =
-  | { kind: 'rect'; u: number; v: number; w: number; h: number }
-  | { kind: 'circle'; u: number; v: number; d: number };
+  | { kind: 'rect'; u: number; v: number; w: number; h: number; r?: number }
+  | { kind: 'circle'; u: number; v: number; d: number }
+  | { kind: 'profile'; points: ProfilePoint[] };
+
+/** A shaped board: an outline extruded through the board along one local axis. */
+export interface Profile {
+  axis: 0 | 1 | 2;
+  points: ProfilePoint[];
+}
 
 /** Material removed from a board: a sketch cut into a face. */
 export interface Cut {
@@ -50,6 +69,8 @@ export interface Board {
   orientation: Orientation;
   /** Holes, pockets and cutouts. Missing in files saved before Phase 1. */
   cuts?: Cut[];
+  /** Outline for a shaped (non-rectangular) board; its box is the rough stock. */
+  profile?: Profile;
 }
 
 export interface Project {
