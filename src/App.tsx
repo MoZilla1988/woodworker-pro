@@ -1,10 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import { CutList } from './components/CutList';
+import { FeatureTree } from './components/FeatureTree';
 import { Inspector } from './components/Inspector';
 import { SketchPanel } from './components/SketchPanel';
 import { Viewport, type SketchState } from './components/Viewport';
 import { buildCutList, cutListCsv } from './lib/cutlist';
-import { isProject, newProject } from './lib/model';
+import { isProject, newProject, type SketchShape } from './lib/model';
 import { useAppState } from './lib/store';
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -19,6 +20,8 @@ function download(filename: string, text: string, type: string) {
   URL.revokeObjectURL(url);
 }
 
+const toolFor = (s: SketchShape) => (s.kind === 'profile' ? 'lines' : s.kind) as SketchState['tool'];
+
 const safeName = (name: string) => name.replace(/[^\w\- ]+/g, '').trim() || 'project';
 
 export default function App() {
@@ -29,6 +32,31 @@ export default function App() {
   const [sketch, setSketch] = useState<SketchState | null>(null);
   const sketchBoard = sketch?.boardId ? project.boards.find((b) => b.id === sketch.boardId) ?? null : null;
   const startSketch = () => setSketch({ boardId: null, face: null, tool: 'rect', shape: null });
+
+  // Open a cut's sketch for editing.
+  const editCut = (boardId: string, cutId: string) => {
+    const cut = project.boards.find((b) => b.id === boardId)?.cuts?.find((c) => c.id === cutId);
+    if (!cut) return;
+    dispatch({ type: 'select', id: boardId });
+    setSketch({ boardId, face: cut.face, tool: toolFor(cut.shape), shape: cut.shape, repeat: cut.repeat, edit: { kind: 'cut', cut } });
+  };
+  // Open the sketch an extruded part was made from, on the part it came out of.
+  const editExtrude = (boardId: string) => {
+    const src = project.boards.find((b) => b.id === boardId)?.source;
+    if (!src || !project.boards.some((b) => b.id === src.boardId)) return;
+    setSketch({
+      boardId: src.boardId,
+      face: src.face,
+      tool: toolFor(src.shape),
+      shape: src.shape,
+      repeat: src.repeat,
+      edit: { kind: 'extrude', group: src.group, distance: src.distance },
+    });
+  };
+  const selectPart = (id: string) => {
+    setSketch(null);
+    dispatch({ type: 'select', id });
+  };
 
   // Leave sketch mode if its board disappears (undo, delete, open).
   useEffect(() => {
@@ -140,6 +168,16 @@ export default function App() {
         />
       </header>
       <main className="workspace">
+        <FeatureTree
+          project={project}
+          selectedId={selectedId}
+          sketch={sketch}
+          unit={unit}
+          dispatch={dispatch}
+          onEditCut={editCut}
+          onEditExtrude={editExtrude}
+          onSelect={selectPart}
+        />
         <Viewport
           project={project}
           selectedId={selectedId}
@@ -151,14 +189,22 @@ export default function App() {
         {sketch ? (
           <SketchPanel
             board={sketchBoard}
-            boardCount={project.boards.length}
+            project={project}
             sketch={sketch}
             unit={unit}
             setSketch={setSketch}
             dispatch={dispatch}
           />
         ) : (
-          <Inspector project={project} board={selected} unit={unit} dispatch={dispatch} onSketch={startSketch} />
+          <Inspector
+            project={project}
+            board={selected}
+            unit={unit}
+            dispatch={dispatch}
+            onSketch={startSketch}
+            onEditCut={editCut}
+            onEditExtrude={editExtrude}
+          />
         )}
       </main>
       <CutList project={project} unit={unit} />

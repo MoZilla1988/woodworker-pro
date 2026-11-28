@@ -1,4 +1,4 @@
-import { faceLabel } from '../lib/faces';
+import { cutCopies, faceLabel } from '../lib/faces';
 import { ORIENTATIONS, type Board, type Cut, type Project } from '../lib/model';
 import type { Action } from '../lib/store';
 import { formatLength, type UnitSystem } from '../lib/units';
@@ -10,6 +10,8 @@ interface Props {
   unit: UnitSystem;
   dispatch: (a: Action) => void;
   onSketch: () => void;
+  onEditCut: (boardId: string, cutId: string) => void;
+  onEditExtrude: (boardId: string) => void;
 }
 
 const ORIENTATION_LABELS: Record<string, string> = {
@@ -19,7 +21,7 @@ const ORIENTATION_LABELS: Record<string, string> = {
   leg: 'Upright',
 };
 
-export function Inspector({ project, board, unit, dispatch, onSketch }: Props) {
+export function Inspector({ project, board, unit, dispatch, onSketch, onEditCut, onEditExtrude }: Props) {
   if (!board) {
     return (
       <aside className="inspector empty">
@@ -118,6 +120,21 @@ export function Inspector({ project, board, unit, dispatch, onSketch }: Props) {
       <LengthInput label="Y (up)" valueMm={board.position[1]} unit={unit} onCommit={(v) => setPos(1, v)} />
       <LengthInput label="Z (toward you)" valueMm={board.position[2]} unit={unit} onCommit={(v) => setPos(2, v)} />
 
+      {board.source && (
+        <>
+          <h3>Made by</h3>
+          <p className="hint">
+            Extruding {formatLength(board.source.distance, unit)} from{' '}
+            {project.boards.find((b) => b.id === board.source!.boardId)?.name ?? 'a part that was deleted'}.
+          </p>
+          {project.boards.some((b) => b.id === board.source!.boardId) && (
+            <button className="wide" onClick={() => onEditExtrude(board.id)}>
+              ✎ Edit the extrude
+            </button>
+          )}
+        </>
+      )}
+
       <h3>Holes and cuts</h3>
       {(board.cuts ?? []).length === 0 ? (
         <p className="hint">None yet.</p>
@@ -125,7 +142,9 @@ export function Inspector({ project, board, unit, dispatch, onSketch }: Props) {
         <ul className="cut-items">
           {(board.cuts ?? []).map((c) => (
             <li key={c.id}>
-              <span>{describeCut(c, unit)}</span>
+              <button className="link cut-edit" title="Edit this cut's sketch" onClick={() => onEditCut(board.id, c.id)}>
+                {describeCut(c, unit)} ✎
+              </button>
               <button
                 className="small danger"
                 title="Remove this cut"
@@ -161,5 +180,6 @@ function describeCut(c: Cut, unit: UnitSystem): string {
         ? `${f(c.shape.w)} × ${f(c.shape.h)}${c.shape.r ? ' rounded' : ''} ${kind}`
         : `Shaped ${kind} (${c.shape.points.length} corners)`;
   const depth = c.depth === null ? 'through' : `${f(c.depth)} deep`;
-  return `${what}, ${depth}, ${faceLabel(c.face).toLowerCase()}`;
+  const n = cutCopies(c);
+  return `${n > 1 ? `${n} × ` : ''}${what}, ${depth}, ${faceLabel(c.face).toLowerCase()}`;
 }

@@ -52,6 +52,15 @@ describe('meshBoard', () => {
     }
     expect(foundFloor).toBe(true);
   });
+
+  it('cuts every copy of a repeated hole', () => {
+    const one = meshBoard(shelf([newCut(top, { kind: 'circle', u: 50, v: 50, d: 6 }, null)]))!;
+    const four = meshBoard(
+      shelf([newCut(top, { kind: 'circle', u: 50, v: 50, d: 6 }, null, { countU: 2, stepU: 100, countV: 2, stepV: 100 })]),
+    )!;
+    // Each extra hole adds a ring of edges at the top and bottom.
+    expect(four.edges.length).toBeGreaterThan(one.edges.length * 2);
+  });
 });
 
 function bounds(pos: Float32Array) {

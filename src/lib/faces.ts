@@ -7,7 +7,8 @@
 // face uses (u, v): distances along the face's two other local axes, measured
 // from the face's low corner.
 
-import { newId, type Axis, type Board, type Cut, type FaceRef, type ProfilePoint, type SketchShape } from './model';
+import { newId, type Axis, type Board, type Cut, type FaceRef, type ProfilePoint, type Repeat, type SketchShape } from './model';
+import { clampRepeat, repeatShape } from './pattern';
 import { isCurvedOrShaped, profileBounds, shapeToProfile, transformProfile } from './profile';
 
 export type Vec3 = [number, number, number];
@@ -207,6 +208,22 @@ export function cutPrimitive(b: Board, cut: Cut): CutPrimitive {
   };
 }
 
+/** One cutting solid per copy of the cut's shape. */
+export function cutPrimitives(b: Board, cut: Cut): CutPrimitive[] {
+  return repeatShape(cut.shape, cut.repeat).map((shape) => cutPrimitive(b, { ...cut, shape }));
+}
+
+/** How many copies a cut makes. */
+export function cutCopies(cut: Cut): number {
+  return cut.repeat ? repeatShape(cut.shape, cut.repeat).length : 1;
+}
+
+/** What kind of cut this is, in woodworking words. */
+export function cutKind(b: Board, c: Cut): 'hole' | 'pocket' | 'cutout' {
+  if (c.shape.kind === 'circle') return 'hole';
+  return c.depth === null || c.depth >= localSize(b)[c.face.axis] ? 'cutout' : 'pocket';
+}
+
 /**
  * Extrude a sketch outward from a face into a new board. The new board's
  * longest side becomes its length (with the grain) and its shortest its
@@ -274,11 +291,7 @@ export function normalizeShape(s: SketchShape): SketchShape {
 /** Short description of a board's cuts for the cut list, e.g. "2 holes, 1 pocket". */
 export function cutSummary(b: Board): string {
   const counts = { hole: 0, pocket: 0, cutout: 0 };
-  for (const c of b.cuts ?? []) {
-    if (c.shape.kind === 'circle') counts.hole += 1;
-    else if (c.depth === null || c.depth >= localSize(b)[c.face.axis]) counts.cutout += 1;
-    else counts.pocket += 1;
-  }
+  for (const c of b.cuts ?? []) counts[cutKind(b, c)] += cutCopies(c);
   const parts = Object.entries(counts)
     .filter(([, n]) => n > 0)
     .map(([k, n]) => `${n} ${k}${n > 1 ? 's' : ''}`);
@@ -286,6 +299,8 @@ export function cutSummary(b: Board): string {
   return parts.join(', ');
 }
 
-export function newCut(face: FaceRef, shape: SketchShape, depth: number | null): Cut {
-  return { id: newId(), face, shape: normalizeShape(shape), depth };
+export function newCut(face: FaceRef, shape: SketchShape, depth: number | null, repeat?: Repeat): Cut {
+  const cut: Cut = { id: newId(), face, shape: normalizeShape(shape), depth };
+  if (repeat && repeatShape(shape, repeat).length > 1) cut.repeat = clampRepeat(repeat);
+  return cut;
 }

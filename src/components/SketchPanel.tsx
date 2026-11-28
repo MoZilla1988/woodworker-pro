@@ -1,14 +1,14 @@
 import { useEffect, useState } from 'react';
 import {
   AXIS_MEASURE,
-  extrudeToBoard,
   faceAxes,
   faceLabel,
   faceSize,
   newCut,
   normalizeShape,
 } from '../lib/faces';
-import type { Board, ProfilePoint, SketchShape } from '../lib/model';
+import { buildExtrude, extrudeGroup } from '../lib/features';
+import type { Board, ProfilePoint, Project, SketchShape } from '../lib/model';
 import { clampRepeat, copiesOverlap, defaultRepeat, evenStep, repeatFits, repeatShape, shapeBounds, type Repeat } from '../lib/pattern';
 import { arcRadius, bulgeForRadius } from '../lib/profile';
 import type { Action } from '../lib/store';
@@ -18,7 +18,7 @@ import type { SketchState, SketchTool } from './Viewport';
 
 interface Props {
   board: Board | null;
-  boardCount: number;
+  project: Project;
   sketch: SketchState;
   unit: UnitSystem;
   setSketch: (s: SketchState | null) => void;
@@ -34,7 +34,9 @@ const TOOLS: { tool: SketchTool; label: string; title: string }[] = [
   { tool: 'lines', label: '⟋ Lines & arcs', title: 'Click point to point' },
 ];
 
-export function SketchPanel({ board, boardCount, sketch, unit, setSketch, dispatch }: Props) {
+export function SketchPanel({ board, project, sketch, unit, setSketch, dispatch }: Props) {
+  const boardCount = project.boards.length;
+  const edit = sketch.edit;
   // Keyboard help for the lines-and-arcs tool: A = arc, L = line,
   // Enter = close the shape, Backspace = remove the last point.
   useEffect(() => {
@@ -96,15 +98,25 @@ export function SketchPanel({ board, boardCount, sketch, unit, setSketch, dispat
   const draft = sketch.draft;
   const copies = shape ? repeatShape(shape, sketch.repeat) : [];
 
+  const editing = edit?.kind === 'cut' ? 'Edit cut' : edit?.kind === 'extrude' ? 'Edit extrude' : null;
+
   return (
     <aside className="inspector sketch-panel">
-      <h2>Sketch</h2>
+      <h2>{editing ?? 'Sketch'}</h2>
+      {editing && (
+        <p className="edit-note">
+          Change the sketch, copies or {edit!.kind === 'cut' ? 'depth' : 'distance'}, then click <strong>Update</strong>. The part
+          rebuilds.
+        </p>
+      )}
       <p className="hint">
         On <strong>{board.name}</strong>, {faceLabel(face).toLowerCase()} ({formatLength(fu, unit)} ×{' '}
         {formatLength(fv, unit)}).{' '}
-        <button className="link" onClick={() => setSketch({ ...sketch, boardId: null, face: null, shape: null, draft: undefined })}>
-          Pick another face
-        </button>
+        {!editing && (
+          <button className="link" onClick={() => setSketch({ ...sketch, boardId: null, face: null, shape: null, draft: undefined })}>
+            Pick another face
+          </button>
+        )}
       </p>
 
       <h3>1. Pick a tool</h3>
@@ -223,29 +235,59 @@ export function SketchPanel({ board, boardCount, sketch, unit, setSketch, dispat
             unit={unit}
             onChange={(repeat) => setSketch({ ...sketch, repeat })}
           />
-          <h3>4. Cut it in or extrude it out</h3>
-          <CutForm
-            key={`cut-${shape.kind}`}
-            shapeKind={shape.kind}
-            copies={copies.length}
-            unit={unit}
-            maxDepth={[board.length, board.width, board.thickness][face.axis]}
-            onCut={(depth) => {
-              dispatch({ type: 'addCuts', id: board.id, cuts: copies.map((c) => newCut(face, c, depth)) });
-              setSketch({ ...sketch, shape: null, repeat: undefined });
-            }}
-          />
-          <ExtrudeForm
-            unit={unit}
-            defaultMm={board.thickness}
-            copies={copies.length}
-            onExtrude={(distance) => {
-              const boards = copies.map((c, i) => extrudeToBoard(board, face, c, distance, `Part ${boardCount + 1 + i}`));
-              dispatch({ type: 'addBoards', boards });
-              setSketch(null);
-            }}
-          />
+          <h3>4. {edit?.kind === 'cut' ? 'Cut it in' : edit?.kind === 'extrude' ? 'Extrude it out' : 'Cut it in or extrude it out'}</h3>
+          {edit?.kind !== 'extrude' && (
+            <CutForm
+              key={`cut-${shape.kind}`}
+              shapeKind={shape.kind}
+              copies={copies.length}
+              unit={unit}
+              maxDepth={[board.length, board.width, board.thickness][face.axis]}
+              initialDepth={edit?.kind === 'cut' ? edit.cut.depth : undefined}
+              updating={edit?.kind === 'cut'}
+              onCut={(depth) => {
+                const cut = newCut(face, shape, depth, sketch.repeat);
+                if (edit?.kind === 'cut') {
+                  dispatch({ type: 'updateCut', id: board.id, cut: { ...cut, id: edit.cut.id } });
+                  setSketch(null);
+                } else {
+                  dispatch({ type: 'addCuts', id: board.id, cuts: [cut] });
+                  setSketch({ ...sketch, shape: null, repeat: undefined });
+                }
+              }}
+            />
+          )}
+          {edit?.kind !== 'cut' && (
+            <ExtrudeForm
+              unit={unit}
+              defaultMm={edit?.kind === 'extrude' ? edit.distance : board.thickness}
+              copies={copies.length}
+              updating={edit?.kind === 'extrude'}
+              onExtrude={(distance) => {
+                const spec = { parent: board, face, shape, distance, repeat: sketch.repeat };
+                if (edit?.kind === 'extrude') {
+                  const boards = buildExtrude(spec, boardCount + 1, extrudeGroup(project, edit.group));
+                  dispatch({ type: 'setGroup', group: edit.group, boards });
+                } else {
+                  dispatch({ type: 'addBoards', boards: buildExtrude(spec, boardCount + 1) });
+                }
+                setSketch(null);
+              }}
+            />
+          )}
         </>
+      )}
+      {edit && (
+        <button
+          className="danger wide"
+          onClick={() => {
+            if (edit.kind === 'cut') dispatch({ type: 'deleteCut', id: board.id, cutId: edit.cut.id });
+            else dispatch({ type: 'deleteGroup', group: edit.group });
+            setSketch(null);
+          }}
+        >
+          {edit.kind === 'cut' ? 'Delete this cut' : `Delete ${extrudeGroup(project, edit.group).length > 1 ? 'these parts' : 'this part'}`}
+        </button>
       )}
 
       <div className="row-actions">{cancel}</div>
@@ -323,16 +365,21 @@ function CutForm({
   copies,
   unit,
   maxDepth,
+  initialDepth,
+  updating,
   onCut,
 }: {
   shapeKind: SketchShape['kind'];
   copies: number;
   unit: UnitSystem;
   maxDepth: number;
+  /** Current depth when editing a cut (null = through). */
+  initialDepth?: number | null;
+  updating?: boolean;
   onCut: (depth: number | null) => void;
 }) {
-  const [through, setThrough] = useState(shapeKind === 'circle');
-  const [depth, setDepth] = useState(Math.min(6.35, maxDepth / 2));
+  const [through, setThrough] = useState(initialDepth !== undefined ? initialDepth === null : shapeKind === 'circle');
+  const [depth, setDepth] = useState(initialDepth ?? Math.min(6.35, maxDepth / 2));
   return (
     <div className="action-box">
       <strong>Cut into this board</strong>
@@ -345,7 +392,7 @@ function CutForm({
       </label>
       {!through && <LengthInput label="Depth" valueMm={depth} unit={unit} min={0.1} onCommit={setDepth} />}
       <button className="primary" onClick={() => onCut(through ? null : depth)}>
-        {copies > 1 ? `Cut all ${copies}` : 'Cut'}
+        {updating ? 'Update cut' : copies > 1 ? `Cut all ${copies}` : 'Cut'}
       </button>
     </div>
   );
@@ -355,11 +402,13 @@ function ExtrudeForm({
   unit,
   defaultMm,
   copies,
+  updating,
   onExtrude,
 }: {
   unit: UnitSystem;
   defaultMm: number;
   copies: number;
+  updating?: boolean;
   onExtrude: (distance: number) => void;
 }) {
   const [distance, setDistance] = useState(defaultMm);
@@ -371,7 +420,7 @@ function ExtrudeForm({
       </span>
       <LengthInput label="Distance" valueMm={distance} unit={unit} min={0.1} onCommit={setDistance} />
       <button className="primary" onClick={() => onExtrude(distance)}>
-        {copies > 1 ? `Extrude all ${copies}` : 'Extrude'}
+        {updating ? 'Update extrude' : copies > 1 ? `Extrude all ${copies}` : 'Extrude'}
       </button>
     </div>
   );

@@ -3,7 +3,7 @@
 // time a board has a cut. Boards without cuts are drawn as plain boxes.
 
 import type { Board } from './model';
-import { cutPrimitive, framePoints, prismFrame, type PrismFrame } from './faces';
+import { cutPrimitives, framePoints, prismFrame, type PrismFrame } from './faces';
 import type { ProfilePoint } from './model';
 import { arcMid } from './profile';
 import { worldSize } from './model';
@@ -46,7 +46,7 @@ export function cadKernelReady(): boolean {
 
 /** Cache key: everything that changes a board's shape, but not its position. */
 export function shapeKey(b: Board): string {
-  return JSON.stringify([b.length, b.width, b.thickness, b.orientation, b.cuts ?? [], b.profile ?? null]);
+  return JSON.stringify([b.length, b.width, b.thickness, b.orientation, b.cuts?.map(({ id: _id, ...c }) => c) ?? [], b.profile ?? null]);
 }
 
 const cache = new Map<string, BoardMeshData | null>();
@@ -67,8 +67,7 @@ export function meshBoard(b: Board): BoardMeshData | null {
       ? prism(rep, prismFrame(b, b.profile.axis, 0), b.profile.points, [b.length, b.width, b.thickness][b.profile.axis])
       : rep.makeBox([0, 0, 0], worldSize(b));
     made.push(solid);
-    for (const cut of b.cuts ?? []) {
-      const p = cutPrimitive(b, cut);
+    for (const p of (b.cuts ?? []).flatMap((cut) => cutPrimitives(b, cut))) {
       const tool =
         p.kind === 'box'
           ? rep.makeBox(p.min, p.max)
