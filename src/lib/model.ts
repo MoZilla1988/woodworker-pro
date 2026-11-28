@@ -1,3 +1,5 @@
+import type { Dimension } from './measure';
+
 // The project model. Every part is a board: a rectangular block with a length
 // (always along the grain), a width and a thickness. Lengths are in mm.
 
@@ -132,6 +134,8 @@ export interface Project {
   name: string;
   materials: Material[];
   boards: Board[];
+  /** Measurements kept on screen with the tape measure. */
+  dimensions?: Dimension[];
 }
 
 export const DEFAULT_MATERIALS: Material[] = [

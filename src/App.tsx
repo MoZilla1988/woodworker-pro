@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { CutList } from './components/CutList';
 import { FeatureTree } from './components/FeatureTree';
 import { Inspector } from './components/Inspector';
+import { MeasurePanel, type MeasureState } from './components/MeasurePanel';
 import { SketchPanel } from './components/SketchPanel';
 import { Viewport, type SketchState } from './components/Viewport';
 import { buildCutList, cutListCsv } from './lib/cutlist';
@@ -32,12 +33,22 @@ export default function App() {
   const selected = project.boards.find((b) => b.id === selectedId) ?? null;
   const [sketch, setSketch] = useState<SketchState | null>(null);
   const sketchBoard = sketch?.boardId ? project.boards.find((b) => b.id === sketch.boardId) ?? null : null;
-  const startSketch = () => setSketch({ boardId: null, face: null, tool: 'rect', shape: null });
+  const startSketch = () => {
+    setMeasure(null);
+    setSketch({ boardId: null, face: null, tool: 'rect', shape: null });
+  };
+  // The tape measure; null when it is not in use.
+  const [measure, setMeasure] = useState<MeasureState | null>(null);
+  const startMeasure = () => {
+    setSketch(null);
+    setMeasure({ from: null, hover: null });
+  };
 
   // Reopen a saved sketch for editing. Its cut or extruded parts rebuild on Update.
   const editSketch = (boardId: string, sketchId: string) => {
     const sk = findSketch(project, boardId, sketchId);
     if (!sk) return;
+    setMeasure(null);
     dispatch({ type: 'select', id: boardId });
     setSketch({ boardId, face: sk.face, tool: sk.shape ? toolFor(sk.shape) : 'rect', shape: sk.shape, repeat: sk.repeat, sketchId: sk.id, name: sk.name });
   };
@@ -80,15 +91,20 @@ export default function App() {
         e.preventDefault();
         dispatch({ type: 'delete', id: selectedId });
       } else if (k === 'escape') {
-        if (sketch) setSketch(null);
+        if (measure?.from) setMeasure({ ...measure, from: null });
+        else if (measure) setMeasure(null);
+        else if (sketch) setSketch(null);
         else dispatch({ type: 'select', id: null });
       } else if (k === 's' && !mod && !sketch) {
-        setSketch({ boardId: null, face: null, tool: 'rect', shape: null });
+        startSketch();
+      } else if (k === 'm' && !mod) {
+        if (measure) setMeasure(null);
+        else startMeasure();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dispatch, selectedId, sketch]);
+  }, [dispatch, selectedId, sketch, measure]);
 
   const openFile = async (file: File) => {
     try {
@@ -117,6 +133,9 @@ export default function App() {
         </button>
         <button className={sketch ? 'active' : ''} onClick={() => (sketch ? setSketch(null) : startSketch())} title="Sketch on a face (S)">
           ✏ Sketch
+        </button>
+        <button className={measure ? 'active' : ''} onClick={() => (measure ? setMeasure(null) : startMeasure())} title="Measure between two points (M)">
+          📏 Measure
         </button>
         <button onClick={() => dispatch({ type: 'undo' })} disabled={!state.past.length} title={`Undo (${MOD}Z)`}>
           Undo
@@ -180,9 +199,13 @@ export default function App() {
           unit={unit}
           sketch={sketch}
           setSketch={setSketch}
+          measure={measure}
+          setMeasure={setMeasure}
           dispatch={dispatch}
         />
-        {sketch ? (
+        {measure ? (
+          <MeasurePanel project={project} measure={measure} unit={unit} dispatch={dispatch} onDone={() => setMeasure(null)} />
+        ) : sketch ? (
           <SketchPanel
             board={sketchBoard}
             project={project}

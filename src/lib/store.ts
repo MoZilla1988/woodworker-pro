@@ -11,6 +11,7 @@ import {
   type Project,
   type Sketch,
 } from './model';
+import { addDimension, clearDimensions, removeDimension, type Dimension } from './measure';
 import type { UnitSystem } from './units';
 
 export interface AppState {
@@ -34,6 +35,10 @@ export type Action =
   | { type: 'deleteSketch'; id: string; sketchId: string }
   | { type: 'deleteCut'; id: string; cutId: string }
   | { type: 'deleteGroup'; group: string }
+  /** Keep a tape-measure reading on screen. */
+  | { type: 'addDimension'; dimension: Dimension }
+  | { type: 'removeDimension'; id: string }
+  | { type: 'clearDimensions' }
   | { type: 'update'; id: string; patch: Partial<Board> }
   | { type: 'delete'; id: string }
   | { type: 'duplicate'; id: string }
@@ -109,6 +114,14 @@ export function reducer(state: AppState, action: Action): AppState {
       const next = boards.filter((b) => b.source?.group !== action.group);
       return commit(state, withBoards(state, next), null);
     }
+    case 'addDimension': {
+      const next = addDimension(state.project, action.dimension);
+      return next === state.project ? state : commit(state, next);
+    }
+    case 'removeDimension':
+      return commit(state, removeDimension(state.project, action.id));
+    case 'clearDimensions':
+      return state.project.dimensions ? commit(state, clearDimensions(state.project)) : state;
     case 'update': {
       const next = boards.map((b) => (b.id === action.id ? { ...b, ...action.patch } : b));
       return commit(state, withBoards(state, next));
