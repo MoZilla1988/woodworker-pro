@@ -22,8 +22,8 @@ export interface AppState {
 
 export type Action =
   | { type: 'add' }
-  | { type: 'addBoard'; board: Board }
-  | { type: 'addCut'; id: string; cut: Cut }
+  | { type: 'addBoards'; boards: Board[] }
+  | { type: 'addCuts'; id: string; cuts: Cut[] }
   | { type: 'deleteCut'; id: string; cutId: string }
   | { type: 'update'; id: string; patch: Partial<Board> }
   | { type: 'delete'; id: string }
@@ -77,11 +77,12 @@ export function reducer(state: AppState, action: Action): AppState {
       };
       return commit(state, withBoards(state, [...boards, board]), board.id);
     }
-    case 'addBoard':
-      return commit(state, withBoards(state, [...boards, action.board]), action.board.id);
-    case 'addCut': {
+    case 'addBoards':
+      if (action.boards.length === 0) return state;
+      return commit(state, withBoards(state, [...boards, ...action.boards]), action.boards[0].id);
+    case 'addCuts': {
       const next = boards.map((b) =>
-        b.id === action.id ? { ...b, cuts: [...(b.cuts ?? []), action.cut] } : b,
+        b.id === action.id ? { ...b, cuts: [...(b.cuts ?? []), ...action.cuts] } : b,
       );
       return commit(state, withBoards(state, next), action.id);
     }

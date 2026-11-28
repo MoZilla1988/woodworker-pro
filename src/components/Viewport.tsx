@@ -31,6 +31,7 @@ import {
   type Project,
   type SketchShape,
 } from '../lib/model';
+import { repeatShape, type Repeat } from '../lib/pattern';
 import { arcRadius, bulgeThrough, sampleProfile, shapeToProfile, type P2 } from '../lib/profile';
 import { snapPosition } from '../lib/snap';
 import type { Action } from '../lib/store';
@@ -57,6 +58,8 @@ export interface SketchState {
   tool: SketchTool;
   shape: SketchShape | null;
   draft?: LinesDraft;
+  /** Copies of the shape in a row or grid. */
+  repeat?: Repeat;
 }
 
 interface Props {
@@ -502,6 +505,12 @@ function SketchLayer({
         <div className="origin-tag">0, 0</div>
       </Html>
       {s && <Line points={toWorld(board, face, sampleProfile(shapeToProfile(s)))} color="#1d4fa3" lineWidth={2.5} />}
+      {s &&
+        repeatShape(s, sketch.repeat)
+          .slice(1)
+          .map((c, i) => (
+            <Line key={i} points={toWorld(board, face, sampleProfile(shapeToProfile(c)))} color="#4a7fd4" lineWidth={2} dashed dashSize={6} gapSize={3} />
+          ))}
       {s && labelAt && (
         <Html position={labelAt} center style={{ pointerEvents: 'none' }}>
           <div className="dim-tag">
