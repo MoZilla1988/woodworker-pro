@@ -1,7 +1,8 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { CutList } from './components/CutList';
 import { Inspector } from './components/Inspector';
-import { Viewport } from './components/Viewport';
+import { SketchPanel } from './components/SketchPanel';
+import { Viewport, type SketchState } from './components/Viewport';
 import { buildCutList, cutListCsv } from './lib/cutlist';
 import { isProject, newProject } from './lib/model';
 import { useAppState } from './lib/store';
@@ -25,6 +26,14 @@ export default function App() {
   const { project, selectedId, unit } = state;
   const fileInput = useRef<HTMLInputElement>(null);
   const selected = project.boards.find((b) => b.id === selectedId) ?? null;
+  const [sketch, setSketch] = useState<SketchState | null>(null);
+  const sketchBoard = sketch?.boardId ? project.boards.find((b) => b.id === sketch.boardId) ?? null : null;
+  const startSketch = () => setSketch({ boardId: null, face: null, tool: 'rect', shape: null });
+
+  // Leave sketch mode if its board disappears (undo, delete, open).
+  useEffect(() => {
+    if (sketch?.boardId && !sketchBoard) setSketch(null);
+  }, [sketch, sketchBoard]);
 
   // Keyboard shortcuts: Cmd on Mac, Ctrl on Windows.
   useEffect(() => {
@@ -42,16 +51,19 @@ export default function App() {
       } else if (mod && k === 'd' && selectedId) {
         e.preventDefault();
         dispatch({ type: 'duplicate', id: selectedId });
-      } else if ((k === 'delete' || k === 'backspace') && selectedId) {
+      } else if ((k === 'delete' || k === 'backspace') && selectedId && !sketch) {
         e.preventDefault();
         dispatch({ type: 'delete', id: selectedId });
       } else if (k === 'escape') {
-        dispatch({ type: 'select', id: null });
+        if (sketch) setSketch(null);
+        else dispatch({ type: 'select', id: null });
+      } else if (k === 's' && !mod && !sketch) {
+        setSketch({ boardId: null, face: null, tool: 'rect', shape: null });
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dispatch, selectedId]);
+  }, [dispatch, selectedId, sketch]);
 
   const openFile = async (file: File) => {
     try {
@@ -77,6 +89,9 @@ export default function App() {
         />
         <button className="primary" onClick={() => dispatch({ type: 'add' })}>
           + Add board
+        </button>
+        <button className={sketch ? 'active' : ''} onClick={() => (sketch ? setSketch(null) : startSketch())} title="Sketch on a face (S)">
+          ✏ Sketch
         </button>
         <button onClick={() => dispatch({ type: 'undo' })} disabled={!state.past.length} title={`Undo (${MOD}Z)`}>
           Undo
@@ -125,8 +140,26 @@ export default function App() {
         />
       </header>
       <main className="workspace">
-        <Viewport project={project} selectedId={selectedId} dispatch={dispatch} />
-        <Inspector project={project} board={selected} unit={unit} dispatch={dispatch} />
+        <Viewport
+          project={project}
+          selectedId={selectedId}
+          unit={unit}
+          sketch={sketch}
+          setSketch={setSketch}
+          dispatch={dispatch}
+        />
+        {sketch ? (
+          <SketchPanel
+            board={sketchBoard}
+            boardCount={project.boards.length}
+            sketch={sketch}
+            unit={unit}
+            setSketch={setSketch}
+            dispatch={dispatch}
+          />
+        ) : (
+          <Inspector project={project} board={selected} unit={unit} dispatch={dispatch} onSketch={startSketch} />
+        )}
       </main>
       <CutList project={project} unit={unit} />
     </div>

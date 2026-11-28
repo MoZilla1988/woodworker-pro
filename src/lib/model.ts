@@ -18,6 +18,26 @@ export interface Material {
   color: string;
 }
 
+/** One side of one board-local axis (0 length, 1 width, 2 thickness). */
+export interface FaceRef {
+  axis: 0 | 1 | 2;
+  side: 0 | 1;
+}
+
+/** A 2D shape on a face, in mm from the face's low corner (see faces.ts). */
+export type SketchShape =
+  | { kind: 'rect'; u: number; v: number; w: number; h: number }
+  | { kind: 'circle'; u: number; v: number; d: number };
+
+/** Material removed from a board: a sketch cut into a face. */
+export interface Cut {
+  id: string;
+  face: FaceRef;
+  shape: SketchShape;
+  /** Depth into the face in mm, or null for all the way through. */
+  depth: number | null;
+}
+
 export interface Board {
   id: string;
   name: string;
@@ -28,6 +48,8 @@ export interface Board {
   /** Minimum corner of the board's box in world space, mm. */
   position: [number, number, number];
   orientation: Orientation;
+  /** Holes, pockets and cutouts. Missing in files saved before Phase 1. */
+  cuts?: Cut[];
 }
 
 export interface Project {

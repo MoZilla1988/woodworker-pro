@@ -1,5 +1,6 @@
 import { MM_PER_INCH, formatLength, type UnitSystem } from './units';
-import { materialFor, type Project, type StockKind } from './model';
+import { materialFor, type Board, type Project, type StockKind } from './model';
+import { cutSummary } from './faces';
 
 export interface CutListRow {
   material: string;
@@ -9,6 +10,8 @@ export interface CutListRow {
   width: number;
   length: number;
   names: string[];
+  /** Holes, pockets and cutouts, e.g. "2 holes, 1 pocket". */
+  notes: string;
 }
 
 export interface MaterialTotal {
@@ -27,6 +30,17 @@ const SHEET_AREA_MM2 = 48 * MM_PER_INCH * 96 * MM_PER_INCH;
 // Parts that match to the nearest 0.1 mm count as identical.
 const key = (n: number) => Math.round(n * 10);
 
+/** Cuts as a comparable signature, so parts with different holes stay apart. */
+function cutKey(b: Board): string {
+  const sig = (b.cuts ?? []).map((c) => {
+    const s = c.shape;
+    const dims = s.kind === 'rect' ? [s.u, s.v, s.w, s.h] : [s.u, s.v, s.d];
+    const depth = c.depth === null ? 'thru' : key(c.depth);
+    return [c.face.axis, c.face.side, depth, s.kind, ...dims.map(key)].join(',');
+  });
+  return sig.sort().join(';');
+}
+
 /**
  * Group identical parts (same material, thickness, width and length) and sort
  * by material, then thickness, then largest part first.
@@ -34,7 +48,7 @@ const key = (n: number) => Math.round(n * 10);
 export function buildCutList(project: Project): CutListRow[] {
   const rows = new Map<string, CutListRow>();
   for (const b of project.boards) {
-    const k = [b.material, key(b.thickness), key(b.width), key(b.length)].join('|');
+    const k = [b.material, key(b.thickness), key(b.width), key(b.length), cutKey(b)].join('|');
     const row = rows.get(k);
     if (row) {
       row.quantity += 1;
@@ -48,6 +62,7 @@ export function buildCutList(project: Project): CutListRow[] {
         width: b.width,
         length: b.length,
         names: [b.name],
+        notes: cutSummary(b),
       });
     }
   }
@@ -76,7 +91,7 @@ export function materialTotals(rows: CutListRow[]): MaterialTotal[] {
 }
 
 export function cutListCsv(rows: CutListRow[], unit: UnitSystem): string {
-  const header = ['Qty', 'Part', 'Material', 'Thickness', 'Width', 'Length'];
+  const header = ['Qty', 'Part', 'Material', 'Thickness', 'Width', 'Length', 'Notes'];
   const lines = rows.map((r) =>
     [
       String(r.quantity),
@@ -85,6 +100,7 @@ export function cutListCsv(rows: CutListRow[], unit: UnitSystem): string {
       formatLength(r.thickness, unit),
       formatLength(r.width, unit),
       formatLength(r.length, unit),
+      r.notes,
     ]
       .map(csvCell)
       .join(','),

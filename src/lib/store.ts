@@ -7,6 +7,7 @@ import {
   newProject,
   turnedOrientation,
   type Board,
+  type Cut,
   type Project,
 } from './model';
 import type { UnitSystem } from './units';
@@ -21,6 +22,9 @@ export interface AppState {
 
 export type Action =
   | { type: 'add' }
+  | { type: 'addBoard'; board: Board }
+  | { type: 'addCut'; id: string; cut: Cut }
+  | { type: 'deleteCut'; id: string; cutId: string }
   | { type: 'update'; id: string; patch: Partial<Board> }
   | { type: 'delete'; id: string }
   | { type: 'duplicate'; id: string }
@@ -73,6 +77,20 @@ export function reducer(state: AppState, action: Action): AppState {
       };
       return commit(state, withBoards(state, [...boards, board]), board.id);
     }
+    case 'addBoard':
+      return commit(state, withBoards(state, [...boards, action.board]), action.board.id);
+    case 'addCut': {
+      const next = boards.map((b) =>
+        b.id === action.id ? { ...b, cuts: [...(b.cuts ?? []), action.cut] } : b,
+      );
+      return commit(state, withBoards(state, next), action.id);
+    }
+    case 'deleteCut': {
+      const next = boards.map((b) =>
+        b.id === action.id ? { ...b, cuts: (b.cuts ?? []).filter((c) => c.id !== action.cutId) } : b,
+      );
+      return commit(state, withBoards(state, next));
+    }
     case 'update': {
       const next = boards.map((b) => (b.id === action.id ? { ...b, ...action.patch } : b));
       return commit(state, withBoards(state, next));
@@ -88,6 +106,7 @@ export function reducer(state: AppState, action: Action): AppState {
         ...src,
         id: newId(),
         position: [nextFreeX(boards), src.position[1], src.position[2]],
+        cuts: (src.cuts ?? []).map((c) => ({ ...c, id: newId() })),
       };
       return commit(state, withBoards(state, [...boards, copy]), copy.id);
     }

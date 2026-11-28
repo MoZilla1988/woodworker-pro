@@ -201,3 +201,74 @@ select {
   padding-left: 18px;
   color: var(--muted);
 }
+
+.viewport.picking {
+  cursor: crosshair;
+}
+button.small {
+  padding: 2px 7px;
+  font-size: 12px;
+}
+button.wide {
+  width: 100%;
+  margin-top: 6px;
+}
+button.link {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  text-decoration: underline;
+  font-size: inherit;
+}
+.cut-items {
+  list-style: none;
+  padding: 0;
+  margin: 0 0 4px;
+}
+.cut-items li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 12.5px;
+  padding: 4px 0;
+  border-bottom: 1px solid #f0ece6;
+}
+.sketch-panel .step {
+  font-size: 14px;
+  margin: 4px 0 8px;
+}
+.action-box {
+  display: grid;
+  gap: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 10px;
+  margin-bottom: 10px;
+}
+.action-box .hint {
+  margin: 0;
+}
+.check {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.origin-tag,
+.dim-tag {
+  font: 600 12px system-ui, -apple-system, sans-serif;
+  padding: 2px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+  transform: translateY(-16px);
+}
+.origin-tag {
+  background: #c0392b;
+  color: white;
+}
+.dim-tag {
+  background: #1d4fa3;
+  color: white;
+  transform: none;
+}

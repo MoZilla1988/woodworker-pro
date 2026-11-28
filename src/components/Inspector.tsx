@@ -1,6 +1,7 @@
-import { ORIENTATIONS, type Board, type Project } from '../lib/model';
+import { faceLabel } from '../lib/faces';
+import { ORIENTATIONS, type Board, type Cut, type Project } from '../lib/model';
 import type { Action } from '../lib/store';
-import type { UnitSystem } from '../lib/units';
+import { formatLength, type UnitSystem } from '../lib/units';
 import { LengthInput } from './LengthInput';
 
 interface Props {
@@ -8,6 +9,7 @@ interface Props {
   board: Board | null;
   unit: UnitSystem;
   dispatch: (a: Action) => void;
+  onSketch: () => void;
 }
 
 const ORIENTATION_LABELS: Record<string, string> = {
@@ -17,7 +19,7 @@ const ORIENTATION_LABELS: Record<string, string> = {
   leg: 'Upright',
 };
 
-export function Inspector({ project, board, unit, dispatch }: Props) {
+export function Inspector({ project, board, unit, dispatch, onSketch }: Props) {
   if (!board) {
     return (
       <aside className="inspector empty">
@@ -99,6 +101,29 @@ export function Inspector({ project, board, unit, dispatch }: Props) {
       <LengthInput label="Y (up)" valueMm={board.position[1]} unit={unit} onCommit={(v) => setPos(1, v)} />
       <LengthInput label="Z (toward you)" valueMm={board.position[2]} unit={unit} onCommit={(v) => setPos(2, v)} />
 
+      <h3>Holes and cuts</h3>
+      {(board.cuts ?? []).length === 0 ? (
+        <p className="hint">None yet.</p>
+      ) : (
+        <ul className="cut-items">
+          {(board.cuts ?? []).map((c) => (
+            <li key={c.id}>
+              <span>{describeCut(c, unit)}</span>
+              <button
+                className="small danger"
+                title="Remove this cut"
+                onClick={() => dispatch({ type: 'deleteCut', id: board.id, cutId: c.id })}
+              >
+                ✕
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <button className="wide" onClick={onSketch}>
+        ✏ Sketch on a face
+      </button>
+
       <div className="row-actions">
         <button onClick={() => dispatch({ type: 'duplicate', id: board.id })}>Duplicate</button>
         <button className="danger" onClick={() => dispatch({ type: 'delete', id: board.id })}>
@@ -107,4 +132,14 @@ export function Inspector({ project, board, unit, dispatch }: Props) {
       </div>
     </aside>
   );
+}
+
+function describeCut(c: Cut, unit: UnitSystem): string {
+  const f = (mm: number) => formatLength(mm, unit);
+  const what =
+    c.shape.kind === 'circle'
+      ? `⌀${f(c.shape.d)} hole`
+      : `${f(c.shape.w)} × ${f(c.shape.h)} ${c.depth === null ? 'cutout' : 'pocket'}`;
+  const depth = c.depth === null ? 'through' : `${f(c.depth)} deep`;
+  return `${what}, ${depth}, ${faceLabel(c.face).toLowerCase()}`;
 }

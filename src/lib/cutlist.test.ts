@@ -67,7 +67,7 @@ describe('cutListCsv', () => {
     p.boards = [board({ name: 'Top, front' })];
     const csv = cutListCsv(buildCutList(p), 'in');
     expect(csv).toBe(
-      'Qty,Part,Material,Thickness,Width,Length\r\n1,"Top, front","3/4"" Plywood","3/4""","12""","24"""\r\n',
+      'Qty,Part,Material,Thickness,Width,Length,Notes\r\n1,"Top, front","3/4"" Plywood","3/4""","12""","24""",\r\n',
     );
   });
 });
