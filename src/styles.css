@@ -272,3 +272,63 @@ button.link {
   color: white;
   transform: none;
 }
+.tool-list {
+  display: grid;
+  gap: 6px;
+}
+.tool-list button {
+  text-align: left;
+}
+.wide-seg {
+  display: flex;
+  margin-bottom: 8px;
+}
+.wide-seg button {
+  flex: 1;
+}
+.row-actions.tight {
+  margin-top: 0;
+  margin-bottom: 6px;
+}
+.point-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+  margin-bottom: 6px;
+}
+.point-table th {
+  text-align: left;
+  color: var(--muted);
+  font-weight: 600;
+  padding: 2px 4px 2px 0;
+}
+.point-table td {
+  padding: 2px 4px 2px 0;
+}
+.point-table input {
+  width: 100%;
+  padding: 3px 5px;
+  font-size: 12px;
+}
+.arc-cell {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.input-error {
+  border-color: var(--danger) !important;
+  background: #fdf0ef;
+}
+.cursor-tag {
+  font: 600 11.5px system-ui, -apple-system, sans-serif;
+  background: rgba(29, 79, 163, 0.92);
+  color: white;
+  padding: 2px 6px;
+  border-radius: 4px;
+  white-space: nowrap;
+  transform: translate(12px, 10px);
+}
+.cursor-tag:empty {
+  display: none;
+}
+.readonly { padding: 5px 0; }

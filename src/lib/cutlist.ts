@@ -34,11 +34,19 @@ const key = (n: number) => Math.round(n * 10);
 function cutKey(b: Board): string {
   const sig = (b.cuts ?? []).map((c) => {
     const s = c.shape;
-    const dims = s.kind === 'rect' ? [s.u, s.v, s.w, s.h] : [s.u, s.v, s.d];
+    const dims =
+      s.kind === 'rect'
+        ? [s.u, s.v, s.w, s.h, s.r ?? 0]
+        : s.kind === 'circle'
+          ? [s.u, s.v, s.d]
+          : s.points.flatMap((p) => [p.u, p.v, (p.bulge ?? 0) * 1000]);
     const depth = c.depth === null ? 'thru' : key(c.depth);
     return [c.face.axis, c.face.side, depth, s.kind, ...dims.map(key)].join(',');
   });
-  return sig.sort().join(';');
+  const shape = b.profile
+    ? `P${b.profile.axis}:` + b.profile.points.map((p) => [p.u, p.v, (p.bulge ?? 0) * 1000].map(key).join(',')).join('/')
+    : '';
+  return shape + '|' + sig.sort().join(';');
 }
 
 /**

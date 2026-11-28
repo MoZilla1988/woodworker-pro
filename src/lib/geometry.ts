@@ -3,7 +3,9 @@
 // time a board has a cut. Boards without cuts are drawn as plain boxes.
 
 import type { Board } from './model';
-import { cutPrimitive } from './faces';
+import { cutPrimitive, framePoints, prismFrame, type PrismFrame } from './faces';
+import type { ProfilePoint } from './model';
+import { arcMid } from './profile';
 import { worldSize } from './model';
 
 export interface BoardMeshData {
@@ -44,7 +46,7 @@ export function cadKernelReady(): boolean {
 
 /** Cache key: everything that changes a board's shape, but not its position. */
 export function shapeKey(b: Board): string {
-  return JSON.stringify([b.length, b.width, b.thickness, b.orientation, b.cuts ?? []]);
+  return JSON.stringify([b.length, b.width, b.thickness, b.orientation, b.cuts ?? [], b.profile ?? null]);
 }
 
 const cache = new Map<string, BoardMeshData | null>();
@@ -61,14 +63,18 @@ export function meshBoard(b: Board): BoardMeshData | null {
   const made: { delete(): void }[] = [];
   let result: BoardMeshData | null = null;
   try {
-    let solid: import('replicad').Shape3D = rep.makeBox([0, 0, 0], worldSize(b));
+    let solid: import('replicad').Shape3D = b.profile
+      ? prism(rep, prismFrame(b, b.profile.axis, 0), b.profile.points, [b.length, b.width, b.thickness][b.profile.axis])
+      : rep.makeBox([0, 0, 0], worldSize(b));
     made.push(solid);
     for (const cut of b.cuts ?? []) {
       const p = cutPrimitive(b, cut);
       const tool =
         p.kind === 'box'
           ? rep.makeBox(p.min, p.max)
-          : rep.makeCylinder(p.radius, p.height, p.base, p.direction);
+          : p.kind === 'cylinder'
+            ? rep.makeCylinder(p.radius, p.height, p.base, p.direction)
+            : prism(rep, p.frame, p.points, p.height);
       made.push(tool);
       solid = solid.cut(tool);
       made.push(solid);
@@ -97,4 +103,25 @@ export function meshBoard(b: Board): BoardMeshData | null {
   if (cache.size > 500) cache.clear();
   cache.set(key, result);
   return result;
+}
+
+/** Extrude a closed outline of lines and arcs along a frame's normal. */
+function prism(rep: Replicad, frame: PrismFrame, outline: ProfilePoint[], height: number) {
+  const pts = framePoints(frame, outline);
+  let pen = rep.draw([pts[0].u, pts[0].v]);
+  for (let i = 0; i < pts.length; i++) {
+    const a = pts[i];
+    const b = pts[(i + 1) % pts.length];
+    const last = i === pts.length - 1;
+    if (a.bulge) {
+      const mid = arcMid([a.u, a.v], [b.u, b.v], a.bulge);
+      pen = pen.threePointsArcTo([b.u, b.v], mid);
+    } else if (!last) {
+      pen = pen.lineTo([b.u, b.v]);
+    }
+  }
+  const drawing = pen.close();
+  const plane = new rep.Plane(frame.origin, frame.xDir, frame.normal);
+  const sketch = drawing.sketchOnPlane(plane) as import('replicad').Sketch;
+  return sketch.extrude(height) as import('replicad').Shape3D;
 }

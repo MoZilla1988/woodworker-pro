@@ -76,10 +76,27 @@ export function Inspector({ project, board, unit, dispatch, onSketch }: Props) {
       </label>
 
       <h3>Size</h3>
-      <p className="hint">Length always runs with the grain.</p>
-      <LengthInput label="Length" valueMm={board.length} unit={unit} min={0.1} onCommit={(v) => update({ length: v })} />
-      <LengthInput label="Width" valueMm={board.width} unit={unit} min={0.1} onCommit={(v) => update({ width: v })} />
-      <LengthInput label="Thickness" valueMm={board.thickness} unit={unit} min={0.1} onCommit={(v) => update({ thickness: v })} />
+      <p className="hint">
+        Length always runs with the grain.
+        {board.profile && ' This is a shaped part: its sizes are the rough stock it is cut from, set by its outline.'}
+      </p>
+      {(['length', 'width', 'thickness'] as const).map((dim, axis) =>
+        board.profile && board.profile.axis !== axis ? (
+          <div className="field" key={dim}>
+            <span>{dim[0].toUpperCase() + dim.slice(1)}</span>
+            <span className="readonly">{formatLength(board[dim], unit)}</span>
+          </div>
+        ) : (
+          <LengthInput
+            key={dim}
+            label={dim[0].toUpperCase() + dim.slice(1)}
+            valueMm={board[dim]}
+            unit={unit}
+            min={0.1}
+            onCommit={(v) => update({ [dim]: v })}
+          />
+        ),
+      )}
 
       <h3>Orientation</h3>
       <div className="button-grid">
@@ -136,10 +153,13 @@ export function Inspector({ project, board, unit, dispatch, onSketch }: Props) {
 
 function describeCut(c: Cut, unit: UnitSystem): string {
   const f = (mm: number) => formatLength(mm, unit);
+  const kind = c.depth === null ? 'cutout' : 'pocket';
   const what =
     c.shape.kind === 'circle'
       ? `⌀${f(c.shape.d)} hole`
-      : `${f(c.shape.w)} × ${f(c.shape.h)} ${c.depth === null ? 'cutout' : 'pocket'}`;
+      : c.shape.kind === 'rect'
+        ? `${f(c.shape.w)} × ${f(c.shape.h)}${c.shape.r ? ' rounded' : ''} ${kind}`
+        : `Shaped ${kind} (${c.shape.points.length} corners)`;
   const depth = c.depth === null ? 'through' : `${f(c.depth)} deep`;
   return `${what}, ${depth}, ${faceLabel(c.face).toLowerCase()}`;
 }
