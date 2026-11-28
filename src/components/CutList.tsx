@@ -28,6 +28,7 @@ export function CutList({ project, unit }: Props) {
                 <th>Thickness</th>
                 <th>Width</th>
                 <th>Length</th>
+                <th>Notes</th>
               </tr>
             </thead>
             <tbody>
@@ -39,6 +40,7 @@ export function CutList({ project, unit }: Props) {
                   <td className="num">{f(r.thickness)}</td>
                   <td className="num">{f(r.width)}</td>
                   <td className="num">{f(r.length)}</td>
+                  <td>{r.notes}</td>
                 </tr>
               ))}
             </tbody>
