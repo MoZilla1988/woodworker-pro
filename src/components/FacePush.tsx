@@ -61,7 +61,8 @@ export function FacePush({ board, others, unit, pivot, dispatch }: Props) {
     setActiveState(a);
   };
   // After a push: what was done, so a typed distance can change it.
-  const [done, setDone] = useState<{ face: FaceRef; amount: number } | null>(null);
+  // `size` is the part's size the push left, so an undo or a typed size elsewhere closes it.
+  const [done, setDone] = useState<{ face: FaceRef; amount: number; size: number } | null>(null);
   const [hover, setHover] = useState<FaceRef | null>(null);
   const [text, setText] = useState('');
   const input = useRef<HTMLInputElement>(null);
@@ -72,6 +73,12 @@ export function FacePush({ board, others, unit, pivot, dispatch }: Props) {
     setActive(null);
     setDone(null);
   }, [board.id]);
+
+  // Only when the part itself changes (the 3D view can draw a new push a frame before the part catches up).
+  useEffect(() => {
+    if (done && Math.abs(localSize(board)[done.face.axis] - done.size) > 0.01) setDone(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [board]);
 
   const shown = active ?? (done ? { face: done.face, amount: done.amount, stop: null, dragging: false } : null);
   const preview = useMemo(
@@ -112,10 +119,16 @@ export function FacePush({ board, others, unit, pivot, dispatch }: Props) {
       window.removeEventListener('pointerup', onUp);
       if (c) c.enabled = true;
       gl.domElement.style.cursor = '';
+      // The click that ends a drag must not select whatever part the mouse is over now.
+      if (moved) {
+        const swallow = (ev: MouseEvent) => ev.stopPropagation();
+        window.addEventListener('click', swallow, { capture: true, once: true });
+        setTimeout(() => window.removeEventListener('click', swallow, { capture: true }), 100);
+      }
       const a = latest.current?.amount ?? 0;
       setActive(null);
       if (Math.abs(a) > 1e-6) dispatch({ type: 'pushFace', id: board.id, face, amount: a });
-      setDone({ face, amount: a });
+      setDone({ face, amount: a, size: Math.max(localSize(board)[face.axis] + a, localSize(board)[face.axis] + limit) });
       setText(a ? formatForInput(a, unit) : '');
       setTimeout(() => {
         input.current?.focus();
@@ -133,7 +146,7 @@ export function FacePush({ board, others, unit, pivot, dispatch }: Props) {
     if (mm === null) return;
     const target = Math.max(mm, pushLimit(board, done.face) + done.amount);
     if (Math.abs(target - done.amount) > 1e-6) dispatch({ type: 'pushFace', id: board.id, face: done.face, amount: target - done.amount });
-    setDone({ face: done.face, amount: target });
+    setDone({ face: done.face, amount: target, size: done.size + target - done.amount });
   };
 
   const label = (() => {
