@@ -147,7 +147,8 @@ describe('saving and inserting an assembly', () => {
     const ids = new Set(n.boards.map((b) => b.id));
     expect(ids.size).toBe(6);
     const a = n.assemblies!.find((x) => x.id === r.assemblyId)!;
-    expect(a.name).toBe('Drawer');
+    // A second Drawer is numbered, like SolidWorks' instances.
+    expect(a.name).toBe('Drawer (2)');
     expect(a.parentId).toBe(cab);
     const added = allParts(n, r.assemblyId);
     expect(added).toHaveLength(2);

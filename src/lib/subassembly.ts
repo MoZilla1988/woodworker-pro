@@ -126,9 +126,13 @@ export function insertAssembly(
   // Into the parent: fixed if it is the first thing there, like SolidWorks' first component.
   const parentEmpty =
     !!parentId && !project.boards.some((b) => b.assemblyId === parentId) && subAssemblies(project, parentId).length === 0;
+  // A second copy of the same assembly gets a number, like SolidWorks' "Drawer<2>".
+  const names = new Set((project.assemblies ?? []).map((a) => a.name));
+  let name = top.name;
+  for (let n = 2; names.has(name); n++) name = `${top.name} (${n})`;
   assemblies = assemblies.map((a) => {
     if (a.id !== top.id) return a;
-    const na: Assembly = { ...a };
+    const na: Assembly = { ...a, name };
     delete na.fixed;
     delete na.parentId;
     if (parentId && findAssembly(project, parentId)) {

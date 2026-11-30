@@ -1,9 +1,10 @@
-import { useState } from 'react';
-import { MATE_ICONS, MATE_KIND_LABELS, isFixed, mateLabel, matesOfPart } from '../lib/assembly';
-import type { Mate } from '../lib/model';
+import { useState, type DragEvent } from 'react';
+import { MATE_ICONS, MATE_KIND_LABELS, allParts, canNest, isFixed, mateLabel, matesOfPart } from '../lib/assembly';
+import type { Assembly, Mate } from '../lib/model';
+import { findPlane } from '../lib/planes';
 import type { MateFocus } from './AssemblyPanel';
 import { faceLabel } from '../lib/faces';
-import { featureTree, type FeatureNode, type PartNode } from '../lib/features';
+import { featureTree, findHost, planeTree, type FeatureNode, type PartNode } from '../lib/features';
 import type { Project } from '../lib/model';
 import type { Action } from '../lib/store';
 import { formatLength, type UnitSystem } from '../lib/units';
@@ -46,7 +47,47 @@ export function FeatureTree({ project, selectedId, sketch, unit, dispatch, onEdi
     if (asm && assemblies.some((a) => a.id === asm)) byAssembly.set(asm, [...(byAssembly.get(asm) ?? []), part]);
     else loose.push(part);
   }
-  const sketchBoard = sketch?.boardId ? project.boards.find((b) => b.id === sketch.boardId) : undefined;
+  const sketchBoard = findHost(project, sketch?.boardId);
+  const planes = planeTree(project, format);
+  // Dragging a part or an assembly onto an assembly puts it inside; onto the project takes it out.
+  const [dragging, setDragging] = useState<{ kind: 'part' | 'assembly'; id: string } | null>(null);
+  const [dropOn, setDropOn] = useState<string | null>(null);
+  const canDrop = (target: string | null) => {
+    if (!dragging) return false;
+    if (dragging.kind === 'part') return (project.boards.find((b) => b.id === dragging.id)?.assemblyId ?? null) !== target;
+    const a = assemblies.find((x) => x.id === dragging.id);
+    if (!a || (a.parentId ?? null) === target) return false;
+    return target === null || canNest(project, dragging.id, target);
+  };
+  const dropProps = (target: string | null, key: string) => ({
+    onDragOver: (e: DragEvent) => {
+      if (!canDrop(target)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'move';
+      if (dropOn !== key) setDropOn(key);
+    },
+    onDragLeave: () => dropOn === key && setDropOn(null),
+    onDrop: (e: DragEvent) => {
+      e.preventDefault();
+      setDropOn(null);
+      if (!dragging || !canDrop(target)) return;
+      if (dragging.kind === 'part') dispatch({ type: 'setPartAssembly', boardId: dragging.id, assemblyId: target });
+      else dispatch({ type: 'setAssemblyParent', id: dragging.id, parentId: target });
+      setDragging(null);
+    },
+  });
+  const dragProps = (kind: 'part' | 'assembly', id: string) => ({
+    draggable: true,
+    onDragStart: (e: DragEvent) => {
+      e.dataTransfer.effectAllowed = 'move';
+      e.dataTransfer.setData('text/plain', id);
+      setDragging({ kind, id });
+    },
+    onDragEnd: () => {
+      setDragging(null);
+      setDropOn(null);
+    },
+  });
   const editingId = sketchBoard && sketch && isSaved(sketchBoard, sketch) ? sketch.sketchId : undefined;
   // A new sketch that is not kept yet still shows under its part while it is drawn.
   const drawing = sketchBoard && sketch?.face && !editingId ? { boardId: sketchBoard.id, name: sketch.name!, face: sketch.face, empty: !sketch.shape } : null;
@@ -128,23 +169,32 @@ export function FeatureTree({ project, selectedId, sketch, unit, dispatch, onEdi
   );
 
   const renderPart = (part: PartNode) => {
-    const open = !closed.has(part.boardId);
+    const isPlaneNode = !!findPlane(project, part.boardId);
+    // Planes start folded when they hold nothing; parts start open.
+    const open = isPlaneNode ? (part.features.length > 0 || drawing?.boardId === part.boardId) !== closed.has(part.boardId) : !closed.has(part.boardId);
     const board = project.boards.find((b) => b.id === part.boardId);
     const inAsm = !!board?.assemblyId && assemblies.some((a) => a.id === board.assemblyId);
     const partMates = inAsm ? matesOfPart(project, part.boardId) : [];
     const matesKey = `pm-${part.boardId}`;
     return (
       <li key={part.boardId}>
-        <div className={`tree-part${part.boardId === selectedId && !sketch ? ' selected' : ''}`}>
+        <div className={`tree-part${part.boardId === selectedId && !sketch ? ' selected' : ''}`} {...(isPlaneNode ? {} : dragProps('part', part.boardId))}>
           <button className="twisty" aria-label={open ? 'Collapse' : 'Expand'} onClick={() => toggle(part.boardId)}>
             {open ? '▾' : '▸'}
           </button>
           <button
             className="tree-label"
             onClick={() => onSelect(part.boardId)}
-            title={inAsm ? (isFixed(board) ? 'Fixed (f): mates move the other parts to this one. Select it to let it float.' : 'Floating (-): mates move this part. Select it to fix it in place.') + ' Click to select this part.' : 'Select this part'}
+            title={
+              isPlaneNode
+                ? 'Click to select this plane, then click ✏ Sketch to draw on it'
+                : inAsm
+                  ? (isFixed(board) ? 'Fixed (f): mates move the other parts to this one. Select it to let it float.' : 'Floating (-): mates move this part. Select it to fix it in place.') +
+                    ' Click to select this part. Drag it onto another assembly to move it there.'
+                  : 'Select this part. Drag it onto an assembly to put it in.'
+            }
           >
-            🪵 {inAsm && <span className="dof">{isFixed(board) ? '(f)' : '(-)'}</span>} {part.name}
+            {isPlaneNode ? '▱' : '🪵'} {inAsm && <span className="dof">{isFixed(board) ? '(f)' : '(-)'}</span>} {part.name}
           </button>
         </div>
         {open && (
@@ -167,7 +217,8 @@ export function FeatureTree({ project, selectedId, sketch, unit, dispatch, onEdi
               <li className="tree-feature editing" title="The sketch you are drawing now. It is kept once you cut, extrude or click Done.">
                 <div className="tree-row">
                   <span className="tree-label">
-                    <span className="tree-icon">✎</span> {drawing.name} ({faceLabel(drawing.face)})
+                    <span className="tree-icon">✎</span> {drawing.name}
+                    {isPlaneNode ? '' : ` (${faceLabel(drawing.face)})`}
                     <span className="tree-note"> · {drawing.empty ? 'drawing…' : 'not kept yet'}</span>
                   </span>
                 </div>
@@ -179,14 +230,78 @@ export function FeatureTree({ project, selectedId, sketch, unit, dispatch, onEdi
     );
   };
 
+  const renderAssembly = (a: Assembly) => {
+    const open = !closed.has(a.id);
+    const parts = byAssembly.get(a.id) ?? [];
+    const subs = assemblies.filter((x) => x.parentId === a.id);
+    const count = allParts(project, a.id).length;
+    const nested = !!a.parentId;
+    return (
+      <li key={a.id}>
+        <div
+          className={`tree-part tree-asm${a.id === selectedId && !sketch ? ' selected' : ''}${dropOn === a.id ? ' drop-target' : ''}`}
+          {...dragProps('assembly', a.id)}
+          {...dropProps(a.id, a.id)}
+        >
+          <button className="twisty" aria-label={open ? 'Collapse' : 'Expand'} onClick={() => toggle(a.id)}>
+            {open ? '▾' : '▸'}
+          </button>
+          <button
+            className="tree-label"
+            onClick={() => onSelect(a.id)}
+            title={`Select this ${nested ? 'sub-assembly' : 'assembly'} to move it, add parts or mates. Drag it onto another assembly to make it a sub-assembly there; drag parts or assemblies onto it to put them in.`}
+          >
+            🧩 {nested && <span className="dof">{a.fixed ? '(f)' : '(-)'}</span>} {a.name}
+            <span className="tree-note"> · {count} {count === 1 ? 'part' : 'parts'}</span>
+          </button>
+        </div>
+        {open && (
+          <ul>
+            {subs.map(renderAssembly)}
+            {parts.map(renderPart)}
+            <li>
+              <div className="tree-part tree-mates-folder">
+                <button className="twisty" aria-label={closed.has(`mates-${a.id}`) ? 'Expand' : 'Collapse'} onClick={() => toggle(`mates-${a.id}`)}>
+                  {closed.has(`mates-${a.id}`) ? '▸' : '▾'}
+                </button>
+                <button className="tree-label" title="All the mates that hold this assembly's parts together and to walls" onClick={() => onSelect(a.id)}>
+                  📂 Mates<span className="tree-note"> · {a.mates.length}</span>
+                </button>
+              </div>
+              {!closed.has(`mates-${a.id}`) && (
+                <ul>
+                  {a.mates.length === 0 && (
+                    <li className="tree-feature">
+                      <div className="tree-row">
+                        <button className="tree-label tree-empty" title="Select the assembly, then click Add mate" onClick={() => onSelect(a.id)}>
+                          No mates yet
+                        </button>
+                      </div>
+                    </li>
+                  )}
+                  {a.mates.map((m) => mateRow(a.id, m, m.id))}
+                </ul>
+              )}
+            </li>
+          </ul>
+        )}
+      </li>
+    );
+  };
+
   return (
     <aside className="feature-tree" aria-label="Feature tree">
       <h2>Feature tree</h2>
-      <div className="tree-root" title="Project">
+      <div
+        className={`tree-root${dropOn === '__root' ? ' drop-target' : ''}`}
+        title="Project. Drop a part or an assembly here to take it out of its assembly."
+        {...dropProps(null, '__root')}
+      >
         📁 {project.name}
       </div>
       {tree.length === 0 && walls.length === 0 && <p className="hint">Add a board to start. Each part, sketch, extrude and cut shows up here.</p>}
       <ul className="tree">
+        {planes.map(renderPart)}
         {walls.map((w) => (
           <li key={w.id}>
             <div className={`tree-part wall${w.id === selectedId && !sketch ? ' selected' : ''}`}>
@@ -197,55 +312,13 @@ export function FeatureTree({ project, selectedId, sketch, unit, dispatch, onEdi
             </div>
           </li>
         ))}
-        {assemblies.map((a) => {
-          const open = !closed.has(a.id);
-          const parts = byAssembly.get(a.id) ?? [];
-          return (
-            <li key={a.id}>
-              <div className={`tree-part tree-asm${a.id === selectedId && !sketch ? ' selected' : ''}`}>
-                <button className="twisty" aria-label={open ? 'Collapse' : 'Expand'} onClick={() => toggle(a.id)}>
-                  {open ? '▾' : '▸'}
-                </button>
-                <button className="tree-label" onClick={() => onSelect(a.id)} title="Select this assembly to move it, add parts or mates">
-                  🧩 {a.name}
-                  <span className="tree-note"> · {parts.length} {parts.length === 1 ? 'part' : 'parts'}</span>
-                </button>
-              </div>
-              {open && (
-                <ul>
-                  {parts.map(renderPart)}
-                  <li>
-                    <div className="tree-part tree-mates-folder">
-                      <button className="twisty" aria-label={closed.has(`mates-${a.id}`) ? 'Expand' : 'Collapse'} onClick={() => toggle(`mates-${a.id}`)}>
-                        {closed.has(`mates-${a.id}`) ? '▸' : '▾'}
-                      </button>
-                      <button className="tree-label" title="All the mates that hold this assembly's parts together and to walls" onClick={() => onSelect(a.id)}>
-                        📂 Mates<span className="tree-note"> · {a.mates.length}</span>
-                      </button>
-                    </div>
-                    {!closed.has(`mates-${a.id}`) && (
-                      <ul>
-                        {a.mates.length === 0 && (
-                          <li className="tree-feature">
-                            <div className="tree-row">
-                              <button className="tree-label tree-empty" title="Select the assembly, then click Add mate" onClick={() => onSelect(a.id)}>
-                                No mates yet
-                              </button>
-                            </div>
-                          </li>
-                        )}
-                        {a.mates.map((m) => mateRow(a.id, m, m.id))}
-                      </ul>
-                    )}
-                  </li>
-                </ul>
-              )}
-            </li>
-          );
-        })}
+        {assemblies.filter((a) => !a.parentId || !assemblies.some((x) => x.id === a.parentId)).map(renderAssembly)}
         {loose.map(renderPart)}
       </ul>
-      <p className="hint tree-foot">Click a sketch to change it; the cut or part made from it rebuilds. Click <strong>🧩 New assembly</strong> in the toolbar to group parts into a vanity or cabinet that moves as one, then mate it to a wall.</p>
+      <p className="hint tree-foot">
+        Click a plane, then <strong>✏ Sketch</strong>, to draw a new part in free space. Click a sketch to change it; the part made from it rebuilds. Drag parts and assemblies onto an
+        assembly to put them in it; an assembly inside another moves as one unit.
+      </p>
     </aside>
   );
 }

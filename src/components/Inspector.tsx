@@ -1,3 +1,4 @@
+import { assemblyPath } from '../lib/assembly';
 import { cutCopies, faceLabel } from '../lib/faces';
 import { ORIENTATIONS, boardBox, type Board, type Cut, type Project } from '../lib/model';
 import { qToEuler } from '../lib/quat';
@@ -101,7 +102,7 @@ export function Inspector({ project, board, unit, dispatch, onSketch, onEditCut,
           <option value="">None (loose part)</option>
           {(project.assemblies ?? []).map((a) => (
             <option key={a.id} value={a.id}>
-              {a.name}
+              {assemblyPath(project, a.id)}
             </option>
           ))}
           <option value="__new">New assembly…</option>

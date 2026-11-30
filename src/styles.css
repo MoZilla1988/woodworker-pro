@@ -855,3 +855,34 @@ select.mate-kind {
   font-size: 12px;
   margin-bottom: 6px;
 }
+
+/* Reference planes */
+.plane-tag {
+  font: 600 11px/1.2 system-ui, sans-serif;
+  color: #4a6a9a;
+  background: rgba(255, 255, 255, 0.75);
+  border: 1px solid #b7c6dd;
+  border-radius: 3px;
+  padding: 1px 5px;
+  white-space: nowrap;
+  transform: translate(2px, -100%);
+}
+.plane-tag.lit {
+  color: #fff;
+  background: #2f6fd6;
+  border-color: #2f6fd6;
+}
+.spacing-row.free .link {
+  display: none;
+}
+
+/* Dragging parts and assemblies in the feature tree */
+.tree-part[draggable='true'] {
+  cursor: grab;
+}
+.tree-part.drop-target,
+.tree-root.drop-target {
+  outline: 2px dashed #2f6fd6;
+  outline-offset: -2px;
+  background: #e5eefb;
+}
