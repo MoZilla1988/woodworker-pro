@@ -71,20 +71,54 @@ export function createAssembly(project: Project, boardIds: string[], name?: stri
   const assembly: Assembly = { id: newId(), name: name ?? nextAssemblyName(project), mates: [] };
   const ids = new Set(boardIds);
   let next: Project = { ...project, assemblies: [...(project.assemblies ?? []), assembly] };
-  next = { ...next, boards: next.boards.map((b) => (ids.has(b.id) ? { ...b, assemblyId: assembly.id } : b)) };
+  // Like SolidWorks, the first part in is fixed; the rest float and get mated to it.
+  const first = next.boards.find((b) => ids.has(b.id))?.id;
+  next = {
+    ...next,
+    boards: next.boards.map((b) => {
+      if (!ids.has(b.id)) return b;
+      const nb: Board = { ...b, assemblyId: assembly.id };
+      if (b.id === first) nb.fixed = true;
+      else delete nb.fixed;
+      return nb;
+    }),
+  };
   return { project: dropStaleMates(next), assembly };
 }
 
 /** Put a part in an assembly, or take it out of all assemblies (null). Mates that no longer make sense go. */
 export function setPartAssembly(project: Project, boardId: string, assemblyId: string | null): Project {
+  const empty = !!assemblyId && !project.boards.some((b) => b.assemblyId === assemblyId && b.id !== boardId);
   const boards = project.boards.map((b) => {
     if (b.id !== boardId) return b;
     const nb = { ...b };
+    if (b.assemblyId !== assemblyId) delete nb.fixed;
     if (assemblyId) nb.assemblyId = assemblyId;
     else delete nb.assemblyId;
+    // The first part put in an empty assembly is fixed.
+    if (empty && b.assemblyId !== assemblyId) nb.fixed = true;
     return nb;
   });
   return dropStaleMates({ ...project, boards });
+}
+
+/** Fix a part in its assembly, or let it float (SolidWorks' Fix / Float). */
+export function setFixed(project: Project, boardId: string, fixed: boolean): Project {
+  return {
+    ...project,
+    boards: project.boards.map((b) => {
+      if (b.id !== boardId) return b;
+      const nb = { ...b };
+      if (fixed) nb.fixed = true;
+      else delete nb.fixed;
+      return nb;
+    }),
+  };
+}
+
+/** Whether a part is fixed in an assembly (a loose part is never fixed). */
+export function isFixed(b: Board | undefined): boolean {
+  return !!b?.fixed && !!b.assemblyId;
 }
 
 export function renameAssembly(project: Project, id: string, name: string): Project {
@@ -101,6 +135,7 @@ export function deleteAssembly(project: Project, id: string, keepParts: boolean)
         if (b.assemblyId !== id) return b;
         const nb = { ...b };
         delete nb.assemblyId;
+        delete nb.fixed;
         return nb;
       })
     : project.boards.filter((b) => b.assemblyId !== id);
@@ -311,7 +346,39 @@ export function makeMate(part: Solid, partEnd: MateEnd | FaceRef, target: Solid,
   const te = asEnd(target, targetEnd);
   const check = checkMate(part, pe, target, te);
   if (!check.ok) return { error: check.reason };
-  return { mate: { id: newId(), kind: check.kind, part: pe, target: te, offset: check.kind === 'touch' || check.kind === 'flush' ? offset : 0 } };
+  const mate: Mate = { id: newId(), kind: check.kind, part: pe, target: te, offset: check.kind === 'touch' || check.kind === 'flush' ? offset : 0 };
+  if (check.kind === 'edge') mate.aligned = dot(endGeometry(part, pe).dir!, endGeometry(target, te).dir!) >= 0;
+  return { mate };
+}
+
+/**
+ * Which pick moves. Like SolidWorks, a fixed part never moves: when the first
+ * pick is on the assembly's fixed part and the second on a floating part of
+ * the same assembly, they swap so the floating part is the one that moves.
+ */
+export function mateOrder(project: Project, first: MateEnd, second: MateEnd): [MateEnd, MateEnd] {
+  const a = project.boards.find((b) => b.id === first.id);
+  const b = project.boards.find((x) => x.id === second.id);
+  if (isFixed(a) && b && b.assemblyId === a!.assemblyId && !isFixed(b)) return [second, first];
+  return [first, second];
+}
+
+/**
+ * Flip a mate's alignment, like the flip button on SolidWorks' mate toolbar:
+ * face to face <-> flush for faces, same way <-> opposite way for edges.
+ * Corners have nothing to flip.
+ */
+export function flipMate(project: Project, assemblyId: string, mateId: string): Project {
+  return withAssembly(project, assemblyId, (a) => ({
+    ...a,
+    mates: a.mates.map((m) => {
+      if (m.id !== mateId) return m;
+      if (m.kind === 'touch') return { ...m, kind: 'flush' };
+      if (m.kind === 'flush') return { ...m, kind: 'touch' };
+      if (m.kind === 'edge') return { ...m, aligned: !(m.aligned ?? true) };
+      return m;
+    }),
+  }));
 }
 
 function asEnd(s: Solid, e: MateEnd | FaceRef): MateEnd {
@@ -376,7 +443,10 @@ function wantedDir(mate: Mate, partDir: Vec3 | null, targetDir: Vec3 | null): Ve
   if (!partDir || !targetDir) return null;
   if (mate.kind === 'touch') return scale(targetDir, -1);
   if (mate.kind === 'flush') return targetDir;
-  if (mate.kind === 'edge') return dot(partDir, targetDir) >= 0 ? targetDir : scale(targetDir, -1);
+  if (mate.kind === 'edge') {
+    const same = mate.aligned ?? dot(partDir, targetDir) >= 0;
+    return same ? targetDir : scale(targetDir, -1);
+  }
   return null;
 }
 
@@ -419,6 +489,8 @@ export function solveMates(project: Project): Project {
         const target = findSolid(next, m.target.id);
         if (!part || !target) continue;
         const targetInside = next.boards.some((b) => b.id === m.target.id && b.assemblyId === a.id);
+        // A fixed part is never moved by a mate to another part of its assembly.
+        if (targetInside && isFixed(part)) continue;
         const key = targetInside ? part.id : `asm:${a.id}`;
         const ids = targetInside ? new Set([part.id]) : new Set(assemblyParts(next, a.id).map((b) => b.id));
         // Turn first.
@@ -461,6 +533,13 @@ const round = (v: number) => Math.round(v * 1000) / 1000;
 
 function roundPositions(project: Project): Project {
   return { ...project, boards: project.boards.map((b) => ({ ...b, position: b.position.map(round) as Vec3 })) };
+}
+
+/** The mates of an assembly that involve a part, for the part's own Mates list. */
+export function matesOfPart(project: Project, boardId: string): { assemblyId: string; mate: Mate }[] {
+  const out: { assemblyId: string; mate: Mate }[] = [];
+  for (const a of project.assemblies ?? []) for (const m of a.mates) if (m.part.id === boardId || m.target.id === boardId) out.push({ assemblyId: a.id, mate: m });
+  return out;
 }
 
 /** Mates that still hold: when a part leaves an assembly or something is deleted, its mates go too. */

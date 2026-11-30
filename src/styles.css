@@ -826,3 +826,32 @@ select.mate-kind {
   margin: 4px 0 8px;
   font-size: 13px;
 }
+.dof {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+}
+.dof.fixed {
+  color: #8a5a00;
+}
+.fix-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 2px 0 8px;
+}
+.mate-toolbar {
+  border: 1px solid #b9d3f5;
+  background: #f1f7ff;
+  border-radius: 8px;
+  padding: 8px 10px;
+  margin-bottom: 10px;
+}
+.mate-toolbar-head {
+  font-weight: 700;
+  margin-bottom: 4px;
+}
+.mate-toolbar .mate-text {
+  font-size: 12px;
+  margin-bottom: 6px;
+}

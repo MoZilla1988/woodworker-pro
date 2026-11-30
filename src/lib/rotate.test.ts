@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addMate, createAssembly, edgeLabel, cornerLabel, endGeometry, makeMate, pickMateEnd, solveMates } from './assembly';
+import { addMate, createAssembly, flipMate, mateOrder, setFixed, setPartAssembly, edgeLabel, cornerLabel, endGeometry, makeMate, pickMateEnd, solveMates } from './assembly';
 import { buildCutList } from './cutlist';
 import { extrudeToBoard, faceFromNormal, faceNormalWorld, facePointWorld, worldToFaceUV } from './faces';
 import { ORIENTATIONS, boardBox, newProject, type Board, type Project } from './model';
@@ -174,3 +174,45 @@ describe('mates with turned parts', () => {
   });
 });
 
+describe('fixed parts, like SolidWorks', () => {
+  it('fixes the first part of a new assembly and the first part added to an empty one', () => {
+    const p: Project = { ...newProject(), boards: [board('a', [0, 0, 0]), board('b', [0, 100, 0]), board('c', [0, 200, 0])] };
+    const r = createAssembly(p, ['a', 'b']);
+    expect(r.project.boards.map((b) => !!b.fixed)).toEqual([true, false, false]);
+    const empty = createAssembly(r.project, []);
+    const added = setPartAssembly(empty.project, 'c', empty.assembly.id);
+    expect(added.boards[2].fixed).toBe(true);
+    expect(setPartAssembly(added, 'c', null).boards[2].fixed).toBeUndefined();
+  });
+
+  it('moves the floating part even when the fixed part is picked first', () => {
+    let { project, assembly } = createAssembly({ ...newProject(), boards: [board('base', [0, 0, 0]), board('top', [50, 200, 70])] }, ['base', 'top']);
+    const [part, target] = mateOrder(project, { id: 'base', face: { axis: 2, side: 1 } }, { id: 'top', face: { axis: 2, side: 0 } });
+    expect(part.id).toBe('top');
+    const r = makeMate(project.boards[1], part, project.boards[0], target);
+    if ('error' in r) throw new Error(r.error);
+    project = solveMates(addMate(project, assembly.id, r.mate));
+    expect(project.boards[0].position).toEqual([0, 0, 0]);
+    expect(project.boards[1].position[1]).toBeCloseTo(19, 3);
+    // Let the base float and fix the top instead: a mate the other way round then moves nothing it should not.
+    const floated = setFixed(setFixed(project, 'base', false), 'top', true);
+    expect(floated.boards.map((b) => !!b.fixed)).toEqual([false, true]);
+  });
+
+  it('flips a face mate between face to face and flush, and an edge mate end for end', () => {
+    let { project, assembly } = createAssembly({ ...newProject(), boards: [board('base', [0, 0, 0]), board('top', [50, 200, 70])] }, ['base', 'top']);
+    const r = makeMate(project.boards[1], { axis: 2, side: 0 }, project.boards[0], { axis: 2, side: 1 });
+    if ('error' in r) throw new Error(r.error);
+    project = addMate(project, assembly.id, r.mate);
+    const flipped = solveMates(flipMate(project, assembly.id, r.mate.id));
+    expect(flipped.assemblies![0].mates[0].kind).toBe('flush');
+    // Flush: the top's bottom face lines up with the base's top face, so the top turns over.
+    close(faceNormalWorld(flipped.boards[1], { axis: 2, side: 0 }), [0, 1, 0]);
+    const e = makeMate(project.boards[1], { id: 'top', edge: { axis: 0, sides: [0, 0] } }, project.boards[0], { id: 'base', edge: { axis: 0, sides: [1, 1] } });
+    if ('error' in e) throw new Error(e.error);
+    expect(e.mate.aligned).toBe(true);
+    const withEdge = addMate({ ...project, assemblies: [{ ...project.assemblies![0], mates: [] }] }, assembly.id, e.mate);
+    const turned = solveMates(flipMate(withEdge, assembly.id, e.mate.id));
+    close(endGeometry(turned.boards[1], e.mate.part).dir!, [-1, 0, 0]);
+  });
+});

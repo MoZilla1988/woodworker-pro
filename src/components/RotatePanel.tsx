@@ -51,6 +51,23 @@ export function RotatePanel({ project, targetId, snap, setSnap, dispatch, onSele
     );
   }
 
+  if (part && part.fixed && partAsm) {
+    return (
+      <aside className="inspector rotate-panel">
+        <h2>🔄 Rotate</h2>
+        <p className="rotate-what">🪵 {part.name} <span className="dof fixed">(f) Fixed</span></p>
+        <p>This part is fixed in {partAsm.name}, so it stays put, like in SolidWorks.</p>
+        <div className="row-actions">
+          <button onClick={() => dispatch({ type: 'setFixed', id: part.id, fixed: false })}>Float it</button>
+          <button onClick={() => onSelect(partAsm.id)}>Rotate all of {partAsm.name}</button>
+        </div>
+        <div className="row-actions">
+          <button onClick={onDone}>Done</button>
+        </div>
+      </aside>
+    );
+  }
+
   const lead = parts.find((b) => b.rotation) ?? parts[0];
   const euler = lead.rotation ? qToEuler(lead.rotation) : ([0, 0, 0] as const);
   const mated = (project.assemblies ?? []).some((a) =>

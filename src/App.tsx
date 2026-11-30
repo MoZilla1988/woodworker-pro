@@ -39,9 +39,12 @@ export default function App() {
   const selectedAssembly = selectedId ? findAssembly(project, selectedId) ?? null : null;
   const [sketch, setSketch] = useState<SketchState | null>(null);
   // A mate being picked in the view, and the assembly that clicked parts join.
-  const [mate, setMate] = useState<MateState | null>(null);
   const [addingTo, setAddingTo] = useState<string | null>(null);
-  const [focusMate, setFocusMate] = useState<MateFocus>(null);
+  // A mate pointed at (hover) or clicked (stays lit) in the tree or panel.
+  const [hoverMate, setHoverMate] = useState<MateFocus>(null);
+  const [pinnedMate, setPinnedMate] = useState<MateFocus>(null);
+  const [mate, setMate] = useState<MateState | null>(null);
+  const focusMate = hoverMate ?? (mate?.last ? { assemblyId: mate.assemblyId, mateId: mate.last } : null) ?? pinnedMate;
   // The Rotate tool, and how far a ring drag jumps (degrees, null = free).
   const [rotating, setRotating] = useState(false);
   const [rotateSnap, setRotateSnap] = useState<number | null>(15);
@@ -104,6 +107,7 @@ export default function App() {
     if (src?.sketchId) editSketch(src.boardId, src.sketchId);
   };
   const selectPart = (id: string) => {
+    setPinnedMate(null);
     setSketch(null);
     setMate(null);
     if (addingTo && id !== addingTo) setAddingTo(null);
@@ -259,7 +263,8 @@ export default function App() {
           dispatch={dispatch}
           onEditSketch={editSketch}
           onSelect={selectPart}
-          onFocusMate={setFocusMate}
+          onFocusMate={setHoverMate}
+          onPinMate={setPinnedMate}
         />
         <Viewport
           project={project}
@@ -280,7 +285,7 @@ export default function App() {
         {measure ? (
           <MeasurePanel project={project} measure={measure} unit={unit} dispatch={dispatch} onDone={() => setMeasure(null)} />
         ) : mate ? (
-          <MatePanel project={project} mate={mate} onCancel={() => setMate(null)} />
+          <MatePanel project={project} mate={mate} unit={unit} dispatch={dispatch} setMate={setMate} onDone={() => setMate(null)} />
         ) : rotating && !selectedWall ? (
           <RotatePanel
             project={project}
@@ -301,7 +306,7 @@ export default function App() {
             onAddParts={(on) => setAddingTo(on ? selectedAssembly.id : null)}
             onAddMate={() => startMate(selectedAssembly.id)}
             onSelect={selectPart}
-            onFocusMate={setFocusMate}
+            onFocusMate={setHoverMate}
             onRotate={() => startRotate(selectedAssembly.id)}
           />
         ) : selectedWall ? (
@@ -325,6 +330,7 @@ export default function App() {
             onEditCut={editCut}
             onEditExtrude={editExtrude}
             onRotate={() => selected && startRotate(selected.id)}
+            onSelect={selectPart}
           />
         )}
       </main>

@@ -137,6 +137,13 @@ export interface Board extends Solid {
   material: string; // Material name
   /** The assembly this part belongs to, if any. */
   assemblyId?: string;
+  /**
+   * Fixed in its assembly, like "(f)" in SolidWorks: mates never move it on
+   * its own and it cannot be dragged or turned; the other parts are mated to
+   * it. The first part put in an assembly is fixed. Moving the whole assembly
+   * still carries it along.
+   */
+  fixed?: boolean;
   /** Sketches drawn on this board's faces, oldest first. */
   sketches?: Sketch[];
   /** Holes, pockets and cutouts. Missing in files saved before Phase 1. */
@@ -206,6 +213,11 @@ export interface Mate {
   /** What it is held against: a board, or a wall. */
   target: MateEnd;
   offset: number;
+  /**
+   * Edge mates only: whether the two edges run the same way (true) or
+   * opposite ways (false). Flipping it turns the part end for end.
+   */
+  aligned?: boolean;
 }
 
 /** A named group of parts that move together and are held together by mates. */

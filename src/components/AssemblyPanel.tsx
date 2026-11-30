@@ -1,4 +1,4 @@
-import { MATE_ICONS, MATE_KIND_LABELS, assemblyParts, attachToWall, endKind, faceOnLabel, mateLabel, type Vec3 } from '../lib/assembly';
+import { MATE_ICONS, MATE_KIND_LABELS, assemblyParts, attachToWall, endKind, faceOnLabel, findAssembly, isFixed, mateLabel, type Vec3 } from '../lib/assembly';
 import type { Assembly, MateEnd, Project } from '../lib/model';
 import type { Action } from '../lib/store';
 import { formatLength, type UnitSystem } from '../lib/units';
@@ -14,6 +14,8 @@ export interface MateState {
   part: MateEnd | null;
   hover: MateEnd | null;
   error: string | null;
+  /** The mate just added, shown on the mate toolbar until OK (the tool stays open for the next pair). */
+  last?: string;
 }
 
 /** A mate pointed at in a list, lit up in the view. */
@@ -161,24 +163,87 @@ export function AssemblyPanel({ project, assembly, unit, addingParts, dispatch, 
 
 const PICK_WORDS = { face: 'face', edge: 'edge', corner: 'corner' } as const;
 
-/** Side panel while a mate is being picked. */
-export function MatePanel({ project, mate, onCancel }: { project: Project; mate: MateState; onCancel: () => void }) {
+/**
+ * Side panel of the Mate tool, like SolidWorks' Mate PropertyManager: pick
+ * two things, the mate type is guessed and the part moves, then the mate
+ * toolbar lets you change the type, flip it or set a gap. ✓ OK keeps it; the
+ * tool stays open for the next pair until Done.
+ */
+export function MatePanel({
+  project,
+  mate,
+  unit,
+  dispatch,
+  setMate,
+  onDone,
+}: {
+  project: Project;
+  mate: MateState;
+  unit: UnitSystem;
+  dispatch: (a: Action) => void;
+  setMate: (m: MateState | null) => void;
+  onDone: () => void;
+}) {
   const kind = mate.part ? PICK_WORDS[endKind(mate.part)] : null;
+  const assembly = findAssembly(project, mate.assemblyId);
+  const last = mate.last ? assembly?.mates.find((m) => m.id === mate.last) : undefined;
+  const fixedPart = assemblyParts(project, mate.assemblyId).find((b) => isFixed(b));
+  const f = (mm: number) => formatLength(mm, unit);
+  const closeLast = () => setMate({ ...mate, last: undefined });
   return (
     <aside className="inspector mate-panel">
-      <h2>Add mate</h2>
+      <h2>🔗 Mate</h2>
+      {last && (
+        <div className="mate-toolbar">
+          <div className="mate-toolbar-head">
+            <span className="mate-icon">{MATE_ICONS[last.kind]}</span> {MATE_KIND_LABELS[last.kind]}
+          </div>
+          <div className="mate-text">{mateLabel(project, last, f)}</div>
+          {(last.kind === 'touch' || last.kind === 'flush') && (
+            <LengthInput
+              label={last.kind === 'touch' ? 'Gap' : 'Offset'}
+              valueMm={last.offset}
+              unit={unit}
+              onCommit={(v) => dispatch({ type: 'updateMate', assemblyId: mate.assemblyId, mateId: last.id, patch: { offset: v } })}
+            />
+          )}
+          <div className="row-actions">
+            <button className="primary" onClick={closeLast} title="Keep this mate">
+              ✓ OK
+            </button>
+            {last.kind !== 'corner' && (
+              <button
+                onClick={() => dispatch({ type: 'flipMate', assemblyId: mate.assemblyId, mateId: last.id })}
+                title={last.kind === 'edge' ? 'Turn the part end for end along the edge' : 'Switch between face to face and flush'}
+              >
+                ⇄ Flip
+              </button>
+            )}
+            <button
+              className="danger"
+              onClick={() => {
+                dispatch({ type: 'cancelMate', assemblyId: mate.assemblyId, mateId: last.id });
+                closeLast();
+              }}
+              title="Take this mate back; the part goes back where it was"
+            >
+              ✕ Undo
+            </button>
+          </div>
+        </div>
+      )}
       <ol className="steps">
         <li className={mate.part ? 'done' : 'now'}>
-          Click a <strong>face</strong>, an <strong>edge</strong> or a <strong>corner</strong> on the part that should move. It must be a part of this assembly.
+          Click a <strong>face</strong>, an <strong>edge</strong> or a <strong>corner</strong> on a part of this assembly.
           {mate.part && <div className="mate-pick">{faceOnLabel(project, mate.part)}</div>}
         </li>
         <li className={mate.part ? 'now' : ''}>
           {kind ? (
             <>
-              Click the <strong>{kind}</strong> to hold it against: on another part, or on a wall.
+              Click the <strong>{kind}</strong> to mate it to: on another part, or on a wall.
             </>
           ) : (
-            'Click the same kind of thing to hold it against: on another part, or on a wall.'
+            'Click the same kind of thing on another part, or on a wall.'
           )}
           {mate.part && mate.hover && <div className="mate-pick faint">{faceOnLabel(project, mate.hover)}</div>}
         </li>
@@ -195,14 +260,16 @@ export function MatePanel({ project, mate, onCancel }: { project: Project; mate:
         </div>
       </div>
       <p className="hint">
-        Two faces end up touching (face to face) or lined up (flush); you can change which and set a gap afterwards. Two edges end up in one straight line. Two corners end up together. If they point different ways, the part turns to line up, like in SolidWorks.
+        The mate type is picked for you: two faces touch (face to face) or line up (flush), two edges go in one line, two corners meet. The part turns to line up if it has to. {fixedPart ? `${fixedPart.name} is fixed (f), so it stays put and the other part moves.` : 'The part you click first moves.'}
       </p>
       {mate.error && <p className="warn">{mate.error}</p>}
       <div className="row-actions">
-        <button onClick={onCancel}>Cancel</button>
+        <button className="primary" onClick={onDone}>
+          Done
+        </button>
       </div>
       <p className="hint" style={{ marginTop: 12 }}>
-        Press <strong>Esc</strong> to cancel{mate.part ? ' the first pick' : ''}.
+        Press <strong>Esc</strong> to {mate.part ? 'clear the first pick' : 'close the Mate tool'}.
       </p>
     </aside>
   );

@@ -36,7 +36,7 @@ import {
   type Solid,
   type Wall,
 } from '../lib/model';
-import { assemblyParts, checkMate, edgeEndsWorld, endGeometry, findAssembly, makeMate, pickMateEnd } from '../lib/assembly';
+import { assemblyParts, checkMate, edgeEndsWorld, endGeometry, findAssembly, isFixed, makeMate, mateOrder, pickMateEnd } from '../lib/assembly';
 import { boxAround, boxCentre, solidCentre } from '../lib/pose';
 import { qAngle, type Quat } from '../lib/quat';
 import type { MateState } from './AssemblyPanel';
@@ -178,15 +178,19 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
       setMate({ ...mate, part: end, error: null });
       return;
     }
-    const part = project.boards.find((b) => b.id === mate.part!.id);
-    if (!part) return;
-    const r = makeMate(part, mate.part, s, end);
+    // A fixed part never moves: if it was picked first, the other part moves instead.
+    const [a, b] = mateOrder(project, mate.part, end);
+    const part = project.boards.find((x) => x.id === a.id);
+    const target = solids.find((x) => x.id === b.id);
+    if (!part || !target) return;
+    const r = makeMate(part, a, target, b);
     if ('error' in r) {
       setMate({ ...mate, error: r.error });
       return;
     }
     dispatch({ type: 'addMate', assemblyId: mate.assemblyId, mate: r.mate });
-    setMate(null);
+    // Like SolidWorks, the Mate tool stays open for the next pair; the mate toolbar shows this one.
+    setMate({ assemblyId: mate.assemblyId, part: null, hover: null, error: null, last: r.mate.id });
   };
 
   /** Hovering while picking a mate lights up the face, edge or corner a click would pick. */
@@ -204,6 +208,7 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
     if (!mate.part) return project.boards.some((b) => b.id === s.id && b.assemblyId === mate.assemblyId);
     const part = project.boards.find((b) => b.id === mate.part!.id);
     return !!part && checkMate(part, mate.part, s, mate.hover).ok;
+    // (Which of the two moves is settled on the click; see mateOrder.)
   })();
   const focused = (() => {
     if (!focusMate) return null;
@@ -305,7 +310,8 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
       onLeave={onLeave}
     />
   );
-  const handles = !sketch && !measure && !mate && !addingTo && !!selGroup && !!selBox && !!pivot;
+  // A fixed part stays put: no arrows or rings on it (move the whole assembly instead).
+  const handles = !sketch && !measure && !mate && !addingTo && !!selGroup && !!selBox && !!pivot && !isFixed(selected ?? undefined);
   const canRotate = !!selected || !!selectedAssembly;
 
   return (
@@ -351,7 +357,7 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
       {mate?.part && solids.some((x) => x.id === mate.part!.id) && (
         <EndHighlight solid={solids.find((x) => x.id === mate.part!.id)!} end={mate.part} color="#2e8b57" />
       )}
-      {!mate && focused && (
+      {(!mate || !mate.part) && focused && (
         <>
           <EndHighlight solid={focused.a} end={focused.m.part} color="#2e8b57" />
           <EndHighlight solid={focused.b} end={focused.m.target} color="#d9822b" />

@@ -15,6 +15,8 @@ interface Props {
   onEditExtrude: (boardId: string) => void;
   /** Turn on the Rotate tool for this part. */
   onRotate: () => void;
+  /** Select something else (the part's assembly). */
+  onSelect: (id: string) => void;
 }
 
 const ORIENTATION_LABELS: Record<string, string> = {
@@ -24,7 +26,7 @@ const ORIENTATION_LABELS: Record<string, string> = {
   leg: 'Upright',
 };
 
-export function Inspector({ project, board, unit, dispatch, onSketch, onEditCut, onEditExtrude, onRotate }: Props) {
+export function Inspector({ project, board, unit, dispatch, onSketch, onEditCut, onEditExtrude, onRotate, onSelect }: Props) {
   if (!board) {
     return (
       <aside className="inspector empty">
@@ -50,6 +52,7 @@ export function Inspector({ project, board, unit, dispatch, onSketch, onEditCut,
     update({ position: p });
   };
   const euler = board.rotation ? qToEuler(board.rotation) : null;
+  const asm = board.assemblyId ? project.assemblies?.find((a) => a.id === board.assemblyId) : undefined;
   const currentOrientation = Object.entries(ORIENTATIONS).find(
     ([, o]) =>
       o.length === board.orientation.length &&
@@ -104,6 +107,23 @@ export function Inspector({ project, board, unit, dispatch, onSketch, onEditCut,
           <option value="__new">New assembly…</option>
         </select>
       </label>
+      {asm && (
+        <div className="fix-row">
+          <span className={`dof${board.fixed ? ' fixed' : ''}`}>{board.fixed ? '(f) Fixed' : '(-) Floating'}</span>
+          <button
+            onClick={() => dispatch({ type: 'setFixed', id: board.id, fixed: !board.fixed })}
+            title={board.fixed ? 'Let mates and the arrows move this part' : 'Keep this part where it is; mates move the other parts to it'}
+          >
+            {board.fixed ? 'Float' : 'Fix'}
+          </button>
+          {board.fixed && (
+            <button className="link" onClick={() => onSelect(asm.id)} title="Select the whole assembly to move or turn it">
+              Move the assembly
+            </button>
+          )}
+        </div>
+      )}
+      {asm && board.fixed && <p className="hint">A fixed part stays put: mates move the other parts to it. Click Float to drag or turn it on its own.</p>}
 
       <h3>Size</h3>
       <p className="hint">
@@ -148,7 +168,7 @@ export function Inspector({ project, board, unit, dispatch, onSketch, onEditCut,
         Picking an orientation above squares the part up again.
       </p>
       <div className="row-actions">
-        <button className="wide" onClick={onRotate} title="Turn this part to any angle with rotation rings (R)">
+        <button className="wide" disabled={!!asm && !!board.fixed} onClick={onRotate} title="Turn this part to any angle with rotation rings (R)">
           🔄 Rotate…
         </button>
         {euler && (
