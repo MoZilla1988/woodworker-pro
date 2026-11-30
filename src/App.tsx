@@ -10,10 +10,10 @@ import { RotatePanel } from './components/RotatePanel';
 import { WallPanel } from './components/WallPanel';
 import { PlanePanel, PlanePickPanel } from './components/PlanePanel';
 import { freshSketch } from './components/sketchActions';
-import { findAssembly, findWall } from './lib/assembly';
+import { findAssembly, findWall, mateAssemblyFor } from './lib/assembly';
 import { buildCutList, cutListCsv } from './lib/cutlist';
 import { findHost, findSketch } from './lib/features';
-import { isProject, newProject, type Project, type SketchShape } from './lib/model';
+import { isProject, newId, newProject, type Project, type SketchShape } from './lib/model';
 import { findPlane, isStandardPlane } from './lib/planes';
 import { exportAssembly } from './lib/subassembly';
 import { useAppState } from './lib/store';
@@ -72,6 +72,19 @@ export default function App() {
     setAddingTo(null);
     setRotating(false);
     setMate({ assemblyId, part: null, hover: null, error: null });
+  };
+  // The toolbar's Mate button: mate in the selected assembly, the selected
+  // part's assembly, or the only one. With no assembly yet, make one (holding
+  // the selected part, if any); loose parts join it as they are mated.
+  const toggleMate = () => {
+    if (mate) return setMate(null);
+    setPlanePick(false);
+    let id = mateAssemblyFor(project, selectedId);
+    if (!id) {
+      id = newId();
+      dispatch({ type: 'createAssembly', boardIds: selected && !selected.assemblyId ? [selected.id] : [], id });
+    } else dispatch({ type: 'select', id });
+    startMate(id);
   };
   // Group the selected part (if any) into a new assembly and open it. With an
   // assembly selected, the new one is made around it, as its sub-assembly.
@@ -256,6 +269,13 @@ export default function App() {
         </button>
         <button className={rotating ? 'active' : ''} onClick={() => (rotating ? setRotating(false) : startRotate())} title="Rotate a part or a whole assembly to any angle (R)">
           🔄 Rotate
+        </button>
+        <button
+          className={mate ? 'active' : ''}
+          onClick={toggleMate}
+          title="Mate parts: click a face, edge or corner on one part, then the one to hold it against. Loose parts join the assembly."
+        >
+          🔗 Mate
         </button>
         <button onClick={newAssembly} title="Group parts into an assembly that moves as one and can be mated to a wall">
           🧩 New assembly

@@ -38,7 +38,7 @@ import {
   type Solid,
   type Wall,
 } from '../lib/model';
-import { allParts, assemblyTreeIds, checkMate, edgeEndsWorld, endGeometry, findAssembly, isFixed, makeMate, mateOrder, pickMateEnd, unitIn } from '../lib/assembly';
+import { allParts, assemblyTreeIds, checkMate, joinForMate, edgeEndsWorld, endGeometry, findAssembly, isFixed, makeMate, mateOrder, pickMateEnd, unitIn } from '../lib/assembly';
 import { findHost } from '../lib/features';
 import { allPlanes, findPlane, isPlane } from '../lib/planes';
 import { boxAround, boxCentre, solidCentre } from '../lib/pose';
@@ -51,6 +51,7 @@ import { SNAP_LABELS, snapScene, snapSketchPoint, type SnapKind, type SnapResult
 import { MEASURE_LABELS, measureText, snapMeasure, type Dimension, type MeasurePoint } from '../lib/measure';
 import type { MeasureState } from './MeasurePanel';
 import { PushPull } from './PushPull';
+import { FacePush } from './FacePush';
 import { freshSketch, isSaved, usesOf } from './sketchActions';
 import type { Action } from '../lib/store';
 import { formatLength, type UnitSystem } from '../lib/units';
@@ -172,6 +173,9 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
     return snapMeasure(solids, b, face, hit, SNAP_PX * mmPerPixel(view.current.camera, hit, view.current.height));
   };
 
+  /** A part in no assembly; picking it for a mate puts it in the one being mated. */
+  const isLoose = (id: string) => project.boards.some((b) => b.id === id && !b.assemblyId);
+
   /** The face, edge or corner under the pointer while picking a mate. */
   const mateEndAt = (s: Solid, e: ThreeEvent<PointerEvent | MouseEvent>): MateEnd | null => {
     const face = faceHit(s, e);
@@ -186,24 +190,27 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
     const end = mateEndAt(s, e);
     if (!end) return;
     if (!mate.part) {
-      if (!unitIn(project, mate.assemblyId, s.id)) {
-        setMate({ ...mate, error: 'First click a face, edge or corner on a part that is in this assembly (it lights up blue).' });
+      if (!unitIn(project, mate.assemblyId, s.id) && !isLoose(s.id)) {
+        setMate({ ...mate, error: 'First click a face, edge or corner on a part of this assembly, or on a part that is in no assembly yet.' });
         return;
       }
       setMate({ ...mate, part: end, error: null });
       return;
     }
+    // Loose parts join the assembly as they are mated.
+    const join = [mate.part.id, end.id].filter((id, i, all) => isLoose(id) && all.indexOf(id) === i);
+    const joined = join.reduce((p, id) => joinForMate(p, mate.assemblyId, id), project);
     // A fixed part never moves: if it was picked first, the other part moves instead.
-    const [a, b] = mateOrder(project, mate.part, end, mate.assemblyId);
-    const part = project.boards.find((x) => x.id === a.id);
-    const target = solids.find((x) => x.id === b.id);
+    const [a, b] = mateOrder(joined, mate.part, end, mate.assemblyId);
+    const part = joined.boards.find((x) => x.id === a.id);
+    const target = [...joined.boards, ...walls].find((x) => x.id === b.id);
     if (!part || !target) return;
     const r = makeMate(part, a, target, b);
     if ('error' in r) {
       setMate({ ...mate, error: r.error });
       return;
     }
-    dispatch({ type: 'addMate', assemblyId: mate.assemblyId, mate: r.mate });
+    dispatch({ type: 'addMate', assemblyId: mate.assemblyId, mate: r.mate, join });
     // Like SolidWorks, the Mate tool stays open for the next pair; the mate toolbar shows this one.
     setMate({ assemblyId: mate.assemblyId, part: null, hover: null, error: null, last: r.mate.id });
   };
@@ -220,7 +227,7 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
     if (!mate?.hover) return true;
     const s = solids.find((x) => x.id === mate.hover!.id);
     if (!s) return true;
-    if (!mate.part) return !!unitIn(project, mate.assemblyId, s.id);
+    if (!mate.part) return !!unitIn(project, mate.assemblyId, s.id) || isLoose(s.id);
     const part = project.boards.find((b) => b.id === mate.part!.id);
     return !!part && checkMate(part, mate.part, s, mate.hover).ok;
     // (Which of the two moves is settled on the click; see mateOrder.)
@@ -418,6 +425,9 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
       <Dimensions dims={project.dimensions ?? []} unit={unit} dispatch={dispatch} />
       {measure && <MeasureLayer measure={measure} unit={unit} />}
 
+      {!sketch && !measure && !mate && !addingTo && !rotating && selected && pivot && (
+        <FacePush key={selected.id} board={selected} others={solids.filter((x) => x.id !== selected.id)} unit={unit} pivot={pivot} dispatch={dispatch} />
+      )}
       {handles && rotating && canRotate && (
         <RotateHandle
           group={selGroup!}
