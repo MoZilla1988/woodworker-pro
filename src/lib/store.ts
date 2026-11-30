@@ -7,6 +7,7 @@ import {
   newId,
   newProject,
   type Board,
+  type FaceRef,
   type Project,
   type Sketch,
 } from './model';
@@ -18,6 +19,7 @@ import {
   deleteAssembly,
   deleteMate,
   findAssembly,
+  joinForMate,
   deleteWall,
   flipMate,
   moveAssembly,
@@ -34,6 +36,7 @@ import {
 import type { Mate, Plane, PlaneRef, Wall } from './model';
 import { addPlane, deletePlane, findPlane, placePlanes, setPlaneOffset, updatePlane } from './planes';
 import { copyAssembly, insertAssembly } from './subassembly';
+import { pushFace } from './resize';
 import { rotateByAngle, rotateTarget, straighten } from './pose';
 import type { Quat, Vec3 } from './quat';
 import type { UnitSystem } from './units';
@@ -69,7 +72,7 @@ export type Action =
   | { type: 'updateWall'; id: string; patch: Partial<Wall> }
   | { type: 'deleteWall'; id: string }
   /** Group parts (and assemblies, as sub-assemblies) into a new assembly and select it. */
-  | { type: 'createAssembly'; boardIds: string[]; name?: string; subIds?: string[] }
+  | { type: 'createAssembly'; boardIds: string[]; name?: string; subIds?: string[]; id?: string }
   /** Put an assembly inside another as a sub-assembly, or back to the top level (null). */
   | { type: 'setAssemblyParent'; id: string; parentId: string | null }
   /** Insert a saved assembly or project as one assembly, inside `parentId` if given. */
@@ -85,7 +88,10 @@ export type Action =
   | { type: 'deleteAssembly'; id: string; keepParts: boolean }
   /** Shift every part of an assembly by the same amount, mm. */
   | { type: 'moveAssembly'; id: string; delta: [number, number, number] }
-  | { type: 'addMate'; assemblyId: string; mate: Mate }
+  /** Add a mate. Loose parts named in `join` are put in the assembly first, in the same step. */
+  | { type: 'addMate'; assemblyId: string; mate: Mate; join?: string[] }
+  /** Push one face of a part out (+ mm) or in (-); the opposite face stays put. */
+  | { type: 'pushFace'; id: string; face: FaceRef; amount: number }
   | { type: 'updateMate'; assemblyId: string; mateId: string; patch: Partial<Pick<Mate, 'offset' | 'kind'>> }
   | { type: 'deleteMate'; assemblyId: string; mateId: string }
   /** Face to face <-> flush, or flip an edge mate end for end. */
@@ -201,7 +207,7 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'deleteWall':
       return commit(state, deleteWall(state.project, action.id), null);
     case 'createAssembly': {
-      const r = createAssembly(state.project, action.boardIds, action.name, action.subIds);
+      const r = createAssembly(state.project, action.boardIds, action.name, action.subIds, action.id);
       return commit(state, r.project, r.assembly.id);
     }
     case 'setAssemblyParent': {
@@ -230,8 +236,18 @@ export function reducer(state: AppState, action: Action): AppState {
       return commit(state, deleteAssembly(state.project, action.id, action.keepParts), null);
     case 'moveAssembly':
       return commit(state, moveAssembly(state.project, action.id, action.delta));
-    case 'addMate':
-      return commit(state, addMate(state.project, action.assemblyId, action.mate), action.assemblyId);
+    case 'addMate': {
+      let next = state.project;
+      for (const id of action.join ?? []) next = joinForMate(next, action.assemblyId, id);
+      return commit(state, addMate(next, action.assemblyId, action.mate), action.assemblyId);
+    }
+    case 'pushFace': {
+      const b = boards.find((x) => x.id === action.id);
+      if (!b) return state;
+      const nb = pushFace(b, action.face, action.amount);
+      if (nb === b) return state;
+      return commit(state, withBoards(state, boards.map((x) => (x.id === b.id ? nb : x))));
+    }
     case 'updateMate':
       return commit(state, updateMate(state.project, action.assemblyId, action.mateId, action.patch));
     case 'flipMate':

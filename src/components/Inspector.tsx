@@ -128,7 +128,7 @@ export function Inspector({ project, board, unit, dispatch, onSketch, onEditCut,
 
       <h3>Size</h3>
       <p className="hint">
-        Length always runs with the grain.
+        Length always runs with the grain. Or drag an orange arrow in the view to stretch one side.
         {board.profile && ' This is a shaped part: its sizes are the rough stock it is cut from, set by its outline.'}
       </p>
       {(['length', 'width', 'thickness'] as const).map((dim, axis) =>

@@ -153,8 +153,8 @@ export function nextAssemblyName(project: Project): string {
  * Make a new assembly holding the given parts (parts leave any assembly they
  * were in) and, optionally, existing assemblies as its sub-assemblies.
  */
-export function createAssembly(project: Project, boardIds: string[], name?: string, subIds: string[] = []): { project: Project; assembly: Assembly } {
-  const assembly: Assembly = { id: newId(), name: name ?? nextAssemblyName(project), mates: [] };
+export function createAssembly(project: Project, boardIds: string[], name?: string, subIds: string[] = [], id = newId()): { project: Project; assembly: Assembly } {
+  const assembly: Assembly = { id, name: name ?? nextAssemblyName(project), mates: [] };
   const ids = new Set(boardIds);
   const subs = new Set(subIds);
   let next: Project = {
@@ -520,6 +520,31 @@ export function mateOrder(project: Project, first: MateEnd, second: MateEnd, ass
   const ub = unitIn(project, asm, b.id);
   if (ua && ub && unitFixed(project, ua) && !unitFixed(project, ub) && JSON.stringify(ua) !== JSON.stringify(ub)) return [second, first];
   return [first, second];
+}
+
+/**
+ * Which assembly the toolbar's Mate button mates in: the selected assembly,
+ * else the assembly of the selected part, else the only top-level assembly
+ * there is (or the first one, when there are several). Null when there are
+ * no assemblies yet: the Mate button then makes one.
+ */
+export function mateAssemblyFor(project: Project, selectedId: string | null): string | null {
+  if (selectedId && findAssembly(project, selectedId)) return selectedId;
+  const part = project.boards.find((b) => b.id === selectedId);
+  if (part?.assemblyId && findAssembly(project, part.assemblyId)) return part.assemblyId;
+  const top = (project.assemblies ?? []).filter((a) => !a.parentId);
+  return top[0]?.id ?? null;
+}
+
+/**
+ * A loose part (in no assembly) that is picked for a mate joins the assembly
+ * being mated, so parts can be mated without adding them first. Parts already
+ * in some assembly, and walls, are left as they are.
+ */
+export function joinForMate(project: Project, assemblyId: string, id: string): Project {
+  const b = project.boards.find((x) => x.id === id);
+  if (!b || b.assemblyId || !findAssembly(project, assemblyId)) return project;
+  return setPartAssembly(project, id, assemblyId);
 }
 
 /**

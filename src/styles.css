@@ -886,3 +886,12 @@ select.mate-kind {
   outline-offset: -2px;
   background: #e5eefb;
 }
+
+/* Push/pull on a whole part */
+.pull-size {
+  color: #333;
+  font-weight: 500;
+}
+.pull-stop {
+  color: #2e7a4a;
+}

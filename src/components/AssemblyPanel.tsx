@@ -296,7 +296,7 @@ export function MatePanel({
   const closeLast = () => setMate({ ...mate, last: undefined });
   return (
     <aside className="inspector mate-panel">
-      <h2>🔗 Mate</h2>
+      <h2>🔗 Mate{assembly ? ` in ${assembly.name}` : ''}</h2>
       {last && (
         <div className="mate-toolbar">
           <div className="mate-toolbar-head">
@@ -338,7 +338,7 @@ export function MatePanel({
       )}
       <ol className="steps">
         <li className={mate.part ? 'done' : 'now'}>
-          Click a <strong>face</strong>, an <strong>edge</strong> or a <strong>corner</strong> on a part of this assembly.
+          Click a <strong>face</strong>, an <strong>edge</strong> or a <strong>corner</strong> on a part of {assembly?.name ?? 'this assembly'}. A loose part joins it.
           {mate.part && <div className="mate-pick">{faceOnLabel(project, mate.part)}</div>}
         </li>
         <li className={mate.part ? 'now' : ''}>
