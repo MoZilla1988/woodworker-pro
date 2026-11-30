@@ -1,5 +1,6 @@
 import { cutCopies, faceLabel } from '../lib/faces';
-import { ORIENTATIONS, type Board, type Cut, type Project } from '../lib/model';
+import { ORIENTATIONS, boardBox, type Board, type Cut, type Project } from '../lib/model';
+import { qToEuler } from '../lib/quat';
 import type { Action } from '../lib/store';
 import { formatLength, type UnitSystem } from '../lib/units';
 import { LengthInput } from './LengthInput';
@@ -12,6 +13,10 @@ interface Props {
   onSketch: () => void;
   onEditCut: (boardId: string, cutId: string) => void;
   onEditExtrude: (boardId: string) => void;
+  /** Turn on the Rotate tool for this part. */
+  onRotate: () => void;
+  /** Select something else (the part's assembly). */
+  onSelect: (id: string) => void;
 }
 
 const ORIENTATION_LABELS: Record<string, string> = {
@@ -21,7 +26,7 @@ const ORIENTATION_LABELS: Record<string, string> = {
   leg: 'Upright',
 };
 
-export function Inspector({ project, board, unit, dispatch, onSketch, onEditCut, onEditExtrude }: Props) {
+export function Inspector({ project, board, unit, dispatch, onSketch, onEditCut, onEditExtrude, onRotate, onSelect }: Props) {
   if (!board) {
     return (
       <aside className="inspector empty">
@@ -29,6 +34,7 @@ export function Inspector({ project, board, unit, dispatch, onSketch, onEditCut,
         <p>Select a board to edit it, or click <strong>Add board</strong>.</p>
         <p className="hint">
           Drag the arrows to move a board. It snaps to the faces of nearby boards and to the floor.
+          Click <strong>🔄 Rotate</strong> (or press R) to turn a part or an assembly to any angle.
           Orbit with the left mouse button or one-finger trackpad drag, pan with right-drag or two
           fingers, zoom with the wheel or pinch.
         </p>
@@ -37,11 +43,16 @@ export function Inspector({ project, board, unit, dispatch, onSketch, onEditCut,
   }
 
   const update = (patch: Partial<Board>) => dispatch({ type: 'update', id: board.id, patch });
+  // Position is the left, bottom, back corner of the box around the part, so
+  // it reads the same whether or not the part is turned.
+  const box = boardBox(board);
   const setPos = (axis: 0 | 1 | 2, mm: number) => {
     const p: [number, number, number] = [...board.position];
-    p[axis] = mm;
+    p[axis] += mm - box.min[axis];
     update({ position: p });
   };
+  const euler = board.rotation ? qToEuler(board.rotation) : null;
+  const asm = board.assemblyId ? project.assemblies?.find((a) => a.id === board.assemblyId) : undefined;
   const currentOrientation = Object.entries(ORIENTATIONS).find(
     ([, o]) =>
       o.length === board.orientation.length &&
@@ -96,6 +107,23 @@ export function Inspector({ project, board, unit, dispatch, onSketch, onEditCut,
           <option value="__new">New assembly…</option>
         </select>
       </label>
+      {asm && (
+        <div className="fix-row">
+          <span className={`dof${board.fixed ? ' fixed' : ''}`}>{board.fixed ? '(f) Fixed' : '(-) Floating'}</span>
+          <button
+            onClick={() => dispatch({ type: 'setFixed', id: board.id, fixed: !board.fixed })}
+            title={board.fixed ? 'Let mates and the arrows move this part' : 'Keep this part where it is; mates move the other parts to it'}
+          >
+            {board.fixed ? 'Float' : 'Fix'}
+          </button>
+          {board.fixed && (
+            <button className="link" onClick={() => onSelect(asm.id)} title="Select the whole assembly to move or turn it">
+              Move the assembly
+            </button>
+          )}
+        </div>
+      )}
+      {asm && board.fixed && <p className="hint">A fixed part stays put: mates move the other parts to it. Click Float to drag or turn it on its own.</p>}
 
       <h3>Size</h3>
       <p className="hint">
@@ -126,19 +154,35 @@ export function Inspector({ project, board, unit, dispatch, onSketch, onEditCut,
           <button
             key={key}
             className={currentOrientation === key ? 'active' : ''}
-            onClick={() => update({ orientation: o })}
+            onClick={() => update({ orientation: o, rotation: undefined })}
           >
             {ORIENTATION_LABELS[key]}
           </button>
         ))}
-        <button onClick={() => dispatch({ type: 'turn', id: board.id })}>Turn 90°</button>
+        <button onClick={() => dispatch({ type: 'turn', id: board.id })} title="A quarter turn about the vertical">
+          Turn 90°
+        </button>
+      </div>
+      <p className="hint">
+        {euler ? `Turned Y ${euler[1]}°, X ${euler[0]}°, Z ${euler[2]}°. ` : ''}
+        Picking an orientation above squares the part up again.
+      </p>
+      <div className="row-actions">
+        <button className="wide" disabled={!!asm && !!board.fixed} onClick={onRotate} title="Turn this part to any angle with rotation rings (R)">
+          🔄 Rotate…
+        </button>
+        {euler && (
+          <button onClick={() => dispatch({ type: 'straighten', id: board.id })} title="Square the part back up, keeping it where it is">
+            Straighten
+          </button>
+        )}
       </div>
 
       <h3>Position</h3>
-      <p className="hint">Left, bottom and back corner of the board.</p>
-      <LengthInput label="X (right)" valueMm={board.position[0]} unit={unit} onCommit={(v) => setPos(0, v)} />
-      <LengthInput label="Y (up)" valueMm={board.position[1]} unit={unit} onCommit={(v) => setPos(1, v)} />
-      <LengthInput label="Z (toward you)" valueMm={board.position[2]} unit={unit} onCommit={(v) => setPos(2, v)} />
+      <p className="hint">Left, bottom and back corner of {euler ? 'the box around the turned board' : 'the board'}.</p>
+      <LengthInput label="X (right)" valueMm={box.min[0]} unit={unit} onCommit={(v) => setPos(0, v)} />
+      <LengthInput label="Y (up)" valueMm={box.min[1]} unit={unit} onCommit={(v) => setPos(1, v)} />
+      <LengthInput label="Z (toward you)" valueMm={box.min[2]} unit={unit} onCommit={(v) => setPos(2, v)} />
 
       {board.source && (
         <>

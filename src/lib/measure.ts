@@ -3,8 +3,8 @@
 // face under the cursor. A measurement can be kept on screen as a dimension.
 // Everything is in world mm.
 
-import { facePointWorld, faceSize, worldToFaceUV, type Vec3 } from './faces';
-import { boardBox, type Board, type FaceRef, type Project, type Solid } from './model';
+import { facePointWorld, faceSize, localPointWorld, localSize, worldToFaceUV, type Vec3 } from './faces';
+import type { Board, FaceRef, Project, Solid } from './model';
 import { snapScene, snapSketchPoint, type SnapKind } from './sketchSnap';
 import { formatLength, type UnitSystem } from './units';
 
@@ -53,17 +53,19 @@ export function snapOnFace(board: Solid, face: FaceRef, hit: Vec3, tol: number):
 
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 
-/** The 8 corners and 12 edge midpoints of a board's box, in world mm. */
+/** The 8 corners and 12 edge midpoints of a board's box, in world mm (turned with the board). */
 export function boxPoints(board: Solid): { p: Vec3; kind: 'corner' | 'midpoint' }[] {
-  const { min, max } = boardBox(board);
+  const size = localSize(board);
   const out: { p: Vec3; kind: 'corner' | 'midpoint' }[] = [];
-  const at = (i: number, axis: number) => (i === 0 ? min[axis] : i === 1 ? max[axis] : (min[axis] + max[axis]) / 2);
+  const at = (i: number, axis: number) => (i === 0 ? 0 : i === 1 ? size[axis] : size[axis] / 2);
+  const tidy = (v: number) => Math.round(v * 1e6) / 1e6;
   for (const i of [0, 1, 2])
     for (const j of [0, 1, 2])
       for (const k of [0, 1, 2]) {
         const mids = Number(i === 2) + Number(j === 2) + Number(k === 2);
         if (mids > 1) continue;
-        out.push({ p: [at(i, 0), at(j, 1), at(k, 2)], kind: mids ? 'midpoint' : 'corner' });
+        const p = localPointWorld(board, [at(i, 0), at(j, 1), at(k, 2)]).map(tidy) as Vec3;
+        out.push({ p, kind: mids ? 'midpoint' : 'corner' });
       }
   return out;
 }

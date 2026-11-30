@@ -9,7 +9,7 @@ import {
   OrbitControls,
   TransformControls,
 } from '@react-three/drei';
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import { BufferAttribute, BufferGeometry, DoubleSide, type Camera, type Group, type PerspectiveCamera } from 'three';
 import type { OrbitControls as OrbitControlsImpl } from 'three-stdlib';
 import {
@@ -29,13 +29,16 @@ import {
   type Board,
   type Box,
   type FaceRef,
+  type MateEnd,
   type ProfilePoint,
   type Project,
   type SketchShape,
   type Solid,
   type Wall,
 } from '../lib/model';
-import { assemblyBox, checkMate, findAssembly, makeMate } from '../lib/assembly';
+import { assemblyParts, checkMate, edgeEndsWorld, endGeometry, findAssembly, isFixed, makeMate, mateOrder, pickMateEnd } from '../lib/assembly';
+import { boxAround, boxCentre, solidCentre } from '../lib/pose';
+import { qAngle, type Quat } from '../lib/quat';
 import type { MateState } from './AssemblyPanel';
 import { repeatShape, type Repeat } from '../lib/pattern';
 import { arcRadius, bulgeThrough, sampleProfile, shapeToProfile, type P2 } from '../lib/profile';
@@ -95,8 +98,16 @@ interface Props {
   setMate: (m: MateState | null) => void;
   /** The assembly that clicked parts join (or leave), or null. */
   addingTo: string | null;
+  /** The Rotate tool is on: the selected part or assembly shows rotation rings instead of arrows. */
+  rotating: boolean;
+  /** Degrees a ring drag jumps by, or null for free turning. */
+  rotateSnap: number | null;
+  /** A mate pointed at in the tree or the assembly panel, shown in the view. */
+  focusMate: { assemblyId: string; mateId: string } | null;
   dispatch: (a: Action) => void;
 }
+
+const sameEnd = (a: MateEnd | null | undefined, b: MateEnd | null | undefined) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
 
 /** How close, in screen pixels, the cursor has to be for something to grab it. */
 const SNAP_PX = 9;
@@ -108,82 +119,104 @@ function mmPerPixel(camera: Camera, point: Vec3, viewHeight: number): number {
   return (2 * dist * Math.tan(fov / 2)) / viewHeight;
 }
 
-export function Viewport({ project, selectedId, unit, sketch, setSketch, measure, setMeasure, mate, setMate, addingTo, dispatch }: Props) {
-  const [selectedGroup, setSelectedGroup] = useState<Group | null>(null);
-  const [asmGroup, setAsmGroup] = useState<Group | null>(null);
+export function Viewport({ project, selectedId, unit, sketch, setSketch, measure, setMeasure, mate, setMate, addingTo, rotating, rotateSnap, focusMate, dispatch }: Props) {
+  // The selection sits in one group around its middle, so it moves and turns as one.
+  const [selGroup, setSelGroup] = useState<Group | null>(null);
   const [hover, setHover] = useState<{ boardId: string; face: FaceRef } | null>(null);
   const selected = project.boards.find((b) => b.id === selectedId) ?? null;
   const walls = project.walls ?? [];
   const selectedWall = walls.find((w) => w.id === selectedId) ?? null;
   const selectedAssembly = selectedId ? findAssembly(project, selectedId) ?? null : null;
-  const asmBox = selectedAssembly ? assemblyBox(project, selectedAssembly.id) : null;
+  const selSolids: Solid[] = selected ? [selected] : selectedAssembly ? assemblyParts(project, selectedAssembly.id) : selectedWall ? [selectedWall] : [];
+  const selIds = new Set(selSolids.map((x) => x.id));
+  const selBox = boxAround(selSolids);
+  const pivot = selBox ? boxCentre(selBox) : null;
   const picking = sketch !== null && sketch.boardId === null;
   const sketchBoard = sketch?.boardId ? project.boards.find((b) => b.id === sketch.boardId) ?? null : null;
   const view = useRef<{ camera: Camera; height: number } | null>(null);
   const solids: Solid[] = [...project.boards, ...walls];
 
   useEffect(() => {
-    if (!picking && !mate) setHover(null);
-  }, [picking, mate]);
+    if (!picking) setHover(null);
+  }, [picking]);
+
+  /** Which face of a board or wall a pointer event hit (the mesh may be turned, so go through world space). */
+  const faceHit = (b: Solid, e: ThreeEvent<PointerEvent | MouseEvent>): FaceRef | null => {
+    const n = e.face?.normal;
+    if (!n) return null;
+    const w = n.clone().transformDirection(e.object.matrixWorld);
+    return faceFromNormal(b, [w.x, w.y, w.z]);
+  };
 
   /** Where the tape measure lands for a pointer event on a board or wall. */
   const measurePoint = (b: Solid, e: ThreeEvent<PointerEvent | MouseEvent>): MeasurePoint | null => {
-    const n = e.face?.normal;
-    if (!n || !view.current) return null;
+    const face = faceHit(b, e);
+    if (!face || !view.current) return null;
     const hit: Vec3 = [e.point.x, e.point.y, e.point.z];
-    const face = faceFromNormal(b, [n.x, n.y, n.z]);
     return snapMeasure(solids, b, face, hit, SNAP_PX * mmPerPixel(view.current.camera, hit, view.current.height));
   };
 
-  /** Which face of a board or wall a pointer event hit. */
-  const faceHit = (b: Solid, e: ThreeEvent<PointerEvent | MouseEvent>): FaceRef | null => {
-    const n = e.face?.normal;
-    return n ? faceFromNormal(b, [n.x, n.y, n.z]) : null;
+  /** The face, edge or corner under the pointer while picking a mate. */
+  const mateEndAt = (s: Solid, e: ThreeEvent<PointerEvent | MouseEvent>): MateEnd | null => {
+    const face = faceHit(s, e);
+    if (!face || !view.current) return null;
+    const hit: Vec3 = [e.point.x, e.point.y, e.point.z];
+    return pickMateEnd(s, face, hit, 1.6 * SNAP_PX * mmPerPixel(view.current.camera, hit, view.current.height));
   };
 
   /** A click on a board or wall while a mate is being picked. */
   const mateClick = (s: Solid, e: ThreeEvent<MouseEvent>) => {
     if (!mate) return;
-    const face = faceHit(s, e);
-    if (!face) return;
+    const end = mateEndAt(s, e);
+    if (!end) return;
     if (!mate.part) {
       const board = project.boards.find((b) => b.id === s.id);
       if (!board || board.assemblyId !== mate.assemblyId) {
-        setMate({ ...mate, error: 'First click a face on a part that is in this assembly.' });
+        setMate({ ...mate, error: 'First click a face, edge or corner on a part that is in this assembly (it lights up blue).' });
         return;
       }
-      setMate({ ...mate, part: { id: s.id, face }, error: null });
+      setMate({ ...mate, part: end, error: null });
       return;
     }
-    const part = project.boards.find((b) => b.id === mate.part!.id);
-    if (!part) return;
-    const r = makeMate(part, mate.part.face, s, face);
+    // A fixed part never moves: if it was picked first, the other part moves instead.
+    const [a, b] = mateOrder(project, mate.part, end);
+    const part = project.boards.find((x) => x.id === a.id);
+    const target = solids.find((x) => x.id === b.id);
+    if (!part || !target) return;
+    const r = makeMate(part, a, target, b);
     if ('error' in r) {
       setMate({ ...mate, error: r.error });
       return;
     }
     dispatch({ type: 'addMate', assemblyId: mate.assemblyId, mate: r.mate });
-    setMate(null);
+    // Like SolidWorks, the Mate tool stays open for the next pair; the mate toolbar shows this one.
+    setMate({ assemblyId: mate.assemblyId, part: null, hover: null, error: null, last: r.mate.id });
   };
 
-  /** Hovering a face while picking a mate shows whether it can be used. */
+  /** Hovering while picking a mate lights up the face, edge or corner a click would pick. */
   const mateHover = (s: Solid, e: ThreeEvent<PointerEvent>) => {
     if (!mate) return;
-    const face = faceHit(s, e);
-    if (!face) return;
-    if (hover?.boardId !== s.id || hover.face.axis !== face.axis || hover.face.side !== face.side) setHover({ boardId: s.id, face });
-    const h = { id: s.id, face };
-    if (mate.hover?.id !== h.id || mate.hover.face.axis !== face.axis || mate.hover.face.side !== face.side) setMate({ ...mate, hover: h });
+    const end = mateEndAt(s, e);
+    if (end && !sameEnd(end, mate.hover)) setMate({ ...mate, hover: end });
   };
 
-  /** Whether the hovered face can finish the mate; drives the highlight colour. */
+  /** Whether the hovered pick can finish the mate; drives the highlight colour. */
   const hoverOk = (() => {
-    if (!mate || !hover) return true;
-    const s = solids.find((x) => x.id === hover.boardId);
+    if (!mate?.hover) return true;
+    const s = solids.find((x) => x.id === mate.hover!.id);
     if (!s) return true;
     if (!mate.part) return project.boards.some((b) => b.id === s.id && b.assemblyId === mate.assemblyId);
     const part = project.boards.find((b) => b.id === mate.part!.id);
-    return !!part && checkMate(part, mate.part.face, s, hover.face).ok;
+    return !!part && checkMate(part, mate.part, s, mate.hover).ok;
+    // (Which of the two moves is settled on the click; see mateOrder.)
+  })();
+  const focused = (() => {
+    if (!focusMate) return null;
+    const m = findAssembly(project, focusMate.assemblyId)?.mates.find((x) => x.id === focusMate.mateId);
+    if (!m) return null;
+    const a = solids.find((x) => x.id === m.part.id);
+    const b = solids.find((x) => x.id === m.target.id);
+    return a && b ? { a, b, m } : null;
   })();
   const samePoint = (a: MeasurePoint | null, b: MeasurePoint | null) =>
     a === b || (!!a && !!b && a.kind === b.kind && a.p.every((v, i) => Math.abs(v - b.p[i]) < 1e-6));
@@ -234,30 +267,58 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
   const onLeave = () => {
     if (measure?.hover) setMeasure({ ...measure, hover: null });
     if (mate?.hover) setMate({ ...mate, hover: null });
-    if (picking || mate) setHover(null);
+    if (picking) setHover(null);
   };
-  const boardMesh = (b: Board, offset?: Vec3) => (
+  const boardMesh = (b: Board, origin?: Vec3) => (
     <BoardMesh
       key={b.id}
       board={b}
-      offset={offset}
+      origin={origin}
       color={materialFor(project, b.material).color}
       selected={!sketch && (b.id === selectedId || (!!selectedAssembly && b.assemblyId === selectedAssembly.id) || (!!addingTo && b.assemblyId === addingTo))}
       dimmed={(!!sketchBoard && b.id !== sketchBoard.id) || (!!addingTo && b.assemblyId !== addingTo)}
-      groupRef={b.id === selectedId ? setSelectedGroup : undefined}
       onClick={(e) => onBoardClick(b, e)}
       onHover={(e) => onBoardHover(b, e)}
       onLeave={onLeave}
     />
   );
-  // Parts of the selected assembly sit in one group so they drag together.
-  const inAsm = (b: Board) => !!selectedAssembly && b.assemblyId === selectedAssembly.id && !!asmBox;
+  const wallMesh = (w: Wall, origin?: Vec3) => (
+    <WallMesh
+      key={w.id}
+      wall={w}
+      origin={origin}
+      selected={w.id === selectedId}
+      onClick={(e) => {
+        e.stopPropagation();
+        if (measure) {
+          const pt = measurePoint(w, e);
+          if (!pt) return;
+          if (!measure.from) setMeasure({ ...measure, from: pt });
+          else {
+            dispatch({ type: 'addDimension', dimension: { id: newId(), a: measure.from.p, b: pt.p } });
+            setMeasure({ ...measure, from: null });
+          }
+        } else if (mate) mateClick(w, e);
+        else if (!sketch && !addingTo) dispatch({ type: 'select', id: w.id });
+      }}
+      onHover={(e) => {
+        if (measure) {
+          const pt = measurePoint(w, e);
+          if (!samePoint(pt, measure.hover)) setMeasure({ ...measure, hover: pt });
+        } else if (mate) mateHover(w, e);
+      }}
+      onLeave={onLeave}
+    />
+  );
+  // A fixed part stays put: no arrows or rings on it (move the whole assembly instead).
+  const handles = !sketch && !measure && !mate && !addingTo && !!selGroup && !!selBox && !!pivot && !isFixed(selected ?? undefined);
+  const canRotate = !!selected || !!selectedAssembly;
 
   return (
     <Canvas
       // Lets the browser tests find things in the 3D scene.
       onCreated={(s) => ((window as unknown as { __r3f: unknown }).__r3f = s)}
-      className={`viewport${picking ? ' picking' : ''}${measure ? ' measuring' : ''}${mate ? ' mating' : ''}${addingTo ? ' adding' : ''}`}
+      className={`viewport${picking ? ' picking' : ''}${measure ? ' measuring' : ''}${mate ? ' mating' : ''}${addingTo ? ' adding' : ''}${rotating ? ' rotating' : ''}`}
       camera={{ position: [1400, 1100, 1600], fov: 40, near: 5, far: 50000 }}
       onPointerMissed={(e) => {
         if (e.button === 0 && !sketch) dispatch({ type: 'select', id: null });
@@ -278,46 +339,29 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
         infiniteGrid
       />
 
-      {shown.filter((b) => !inAsm(b)).map((b) => boardMesh(b))}
-      {asmBox && (
-        <group ref={setAsmGroup} position={asmBox.min}>
-          {shown.filter(inAsm).map((b) => boardMesh(b, [b.position[0] - asmBox.min[0], b.position[1] - asmBox.min[1], b.position[2] - asmBox.min[2]]))}
+      {shown.filter((b) => !selIds.has(b.id)).map((b) => boardMesh(b))}
+      {walls.filter((w) => !selIds.has(w.id)).map((w) => wallMesh(w))}
+      {pivot && (
+        <group ref={setSelGroup} position={pivot}>
+          {shown.filter((b) => selIds.has(b.id)).map((b) => boardMesh(b, pivot))}
+          {selectedWall && wallMesh(selectedWall, pivot)}
         </group>
       )}
-      {walls.map((w) => (
-        <WallMesh
-          key={w.id}
-          wall={w}
-          selected={w.id === selectedId}
-          groupRef={w.id === selectedId ? setSelectedGroup : undefined}
-          onClick={(e) => {
-            e.stopPropagation();
-            if (measure) {
-              const pt = measurePoint(w, e);
-              if (!pt) return;
-              if (!measure.from) setMeasure({ ...measure, from: pt });
-              else {
-                dispatch({ type: 'addDimension', dimension: { id: newId(), a: measure.from.p, b: pt.p } });
-                setMeasure({ ...measure, from: null });
-              }
-            } else if (mate) mateClick(w, e);
-            else if (!sketch && !addingTo) dispatch({ type: 'select', id: w.id });
-          }}
-          onHover={(e) => {
-            if (measure) {
-              const pt = measurePoint(w, e);
-              if (!samePoint(pt, measure.hover)) setMeasure({ ...measure, hover: pt });
-            } else if (mate) mateHover(w, e);
-          }}
-          onLeave={onLeave}
-        />
-      ))}
 
-      {(picking || mate) && hover && solids.some((x) => x.id === hover.boardId) && (
-        <FaceHighlight board={solids.find((x) => x.id === hover.boardId)!} face={hover.face} color={hoverOk ? '#2f6fd6' : '#c0392b'} />
+      {picking && hover && solids.some((x) => x.id === hover.boardId) && (
+        <FaceHighlight board={solids.find((x) => x.id === hover.boardId)!} face={hover.face} />
+      )}
+      {mate?.hover && solids.some((x) => x.id === mate.hover!.id) && (
+        <EndHighlight solid={solids.find((x) => x.id === mate.hover!.id)!} end={mate.hover} color={hoverOk ? '#2f6fd6' : '#c0392b'} />
       )}
       {mate?.part && solids.some((x) => x.id === mate.part!.id) && (
-        <FaceHighlight board={solids.find((x) => x.id === mate.part!.id)!} face={mate.part.face} color="#2e8b57" />
+        <EndHighlight solid={solids.find((x) => x.id === mate.part!.id)!} end={mate.part} color="#2e8b57" />
+      )}
+      {(!mate || !mate.part) && focused && (
+        <>
+          <EndHighlight solid={focused.a} end={focused.m.part} color="#2e8b57" />
+          <EndHighlight solid={focused.b} end={focused.m.target} color="#d9822b" />
+        </>
       )}
 
       {sketchBoard && sketch?.face && (
@@ -328,28 +372,27 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
       <Dimensions dims={project.dimensions ?? []} unit={unit} dispatch={dispatch} />
       {measure && <MeasureLayer measure={measure} unit={unit} />}
 
-      {!sketch && !measure && !mate && !addingTo && selected && selectedGroup && (
-        <MoveHandle
-          box={boardBox(selected)}
-          group={selectedGroup}
-          others={solids.filter((x) => x.id !== selected.id).map(boardBox)}
-          onMove={(p) => dispatch({ type: 'update', id: selected.id, patch: { position: p } })}
+      {handles && rotating && canRotate && (
+        <RotateHandle
+          group={selGroup!}
+          pivot={pivot!}
+          reach={Math.max(...selBox!.max.map((v, i) => v - selBox!.min[i]))}
+          snapDeg={rotateSnap}
+          resetKey={project}
+          onRotate={(q) => dispatch({ type: 'rotate', id: selectedId!, q, pivot: pivot! })}
         />
       )}
-      {!sketch && !measure && !mate && !addingTo && selectedWall && selectedGroup && (
+      {handles && !(rotating && canRotate) && (
         <MoveHandle
-          box={boardBox(selectedWall)}
-          group={selectedGroup}
-          others={solids.filter((x) => x.id !== selectedWall.id).map(boardBox)}
-          onMove={(p) => dispatch({ type: 'updateWall', id: selectedWall.id, patch: { position: p } })}
-        />
-      )}
-      {!sketch && !measure && !mate && !addingTo && selectedAssembly && asmBox && asmGroup && (
-        <MoveHandle
-          box={asmBox}
-          group={asmGroup}
-          others={solids.filter((x) => !('assemblyId' in x && (x as Board).assemblyId === selectedAssembly.id)).map(boardBox)}
-          onMove={(p) => dispatch({ type: 'moveAssembly', id: selectedAssembly.id, delta: [p[0] - asmBox.min[0], p[1] - asmBox.min[1], p[2] - asmBox.min[2]] })}
+          box={selBox!}
+          pivot={pivot!}
+          group={selGroup!}
+          others={solids.filter((x) => !selIds.has(x.id)).map(boardBox)}
+          onMove={(d) => {
+            if (selected) dispatch({ type: 'update', id: selected.id, patch: { position: addV(selected.position, d) } });
+            else if (selectedWall) dispatch({ type: 'updateWall', id: selectedWall.id, patch: { position: addV(selectedWall.position, d) } });
+            else if (selectedAssembly) dispatch({ type: 'moveAssembly', id: selectedAssembly.id, delta: d });
+          }}
         />
       )}
 
@@ -402,24 +445,40 @@ function useCutGeometry(board: Board): { solid: BufferGeometry; edges: BufferGeo
   return geometry;
 }
 
+const addV = (a: Vec3, b: Vec3): Vec3 => [a[0] + b[0], a[1] + b[1], a[2] + b[2]];
+
+/**
+ * Places a board or wall where it really is: its box, turned about its centre.
+ * Children are drawn in the box's own frame, from its min corner. `origin` is
+ * the parent group's place, when it sits inside one.
+ */
+function Posed({ solid, origin, children }: { solid: Solid; origin?: Vec3; children: ReactNode }) {
+  const size = worldSize(solid);
+  const c = solidCentre(solid);
+  const o = origin ?? [0, 0, 0];
+  return (
+    <group position={[c[0] - o[0], c[1] - o[1], c[2] - o[2]]} quaternion={solid.rotation ?? [0, 0, 0, 1]}>
+      <group position={[-size[0] / 2, -size[1] / 2, -size[2] / 2]}>{children}</group>
+    </group>
+  );
+}
+
 function BoardMesh({
   board,
-  offset,
+  origin,
   color,
   selected,
   dimmed,
-  groupRef,
   onClick,
   onHover,
   onLeave,
 }: {
   board: Board;
-  /** Where to draw the board, when it sits inside a parent group (defaults to its world position). */
-  offset?: Vec3;
+  /** The parent group's place, when the board sits inside one (the selection). */
+  origin?: Vec3;
   color: string;
   selected: boolean;
   dimmed: boolean;
-  groupRef?: (g: Group | null) => void;
   onClick: (e: ThreeEvent<MouseEvent>) => void;
   onHover: (e: ThreeEvent<PointerEvent>) => void;
   onLeave: () => void;
@@ -439,7 +498,7 @@ function BoardMesh({
   );
 
   return (
-    <group ref={groupRef} position={offset ?? board.position}>
+    <Posed solid={board} origin={origin}>
       {cutGeometry ? (
         <group key={cutGeometry.solid.uuid}>
           <mesh geometry={cutGeometry.solid} onClick={onClick} onPointerMove={onHover} onPointerOut={onLeave}>
@@ -461,60 +520,64 @@ function BoardMesh({
           <Edges color={edgeColor} lineWidth={selected ? 2 : 1} />
         </mesh>
       )}
-    </group>
+    </Posed>
   );
 }
 
 /** A wall: a plain grey block that parts snap to and assemblies attach to. */
 function WallMesh({
   wall,
+  origin,
   selected,
-  groupRef,
   onClick,
   onHover,
   onLeave,
 }: {
   wall: Wall;
+  origin?: Vec3;
   selected: boolean;
-  groupRef?: (g: Group | null) => void;
   onClick: (e: ThreeEvent<MouseEvent>) => void;
   onHover: (e: ThreeEvent<PointerEvent>) => void;
   onLeave: () => void;
 }) {
   const size = worldSize(wall);
   return (
-    <group ref={groupRef} position={wall.position}>
+    <Posed solid={wall} origin={origin}>
       <mesh position={[size[0] / 2, size[1] / 2, size[2] / 2]} onClick={onClick} onPointerMove={onHover} onPointerOut={onLeave}>
         <boxGeometry args={size} />
         <meshStandardMaterial color="#d8d3cb" roughness={0.95} emissive={selected ? '#2f6fd6' : '#000'} emissiveIntensity={selected ? 0.2 : 0} />
         <Edges color={selected ? '#1d4fa3' : '#9a948a'} lineWidth={selected ? 2 : 1} />
       </mesh>
-    </group>
+    </Posed>
   );
 }
 
 /** Arrow handles that move a board, a wall or a whole assembly, snapping to nearby faces. */
 function MoveHandle({
   box,
+  pivot,
   group,
   others,
   onMove,
 }: {
-  /** The box being moved, at its current place. */
+  /** The box around what is being moved, at its current place. */
   box: Box;
+  /** Where the group sits before the drag. */
+  pivot: Vec3;
   group: Group;
   /** Boxes it snaps to. */
   others: Box[];
-  /** Called with the new min corner when the drag ends. */
-  onMove: (min: Vec3) => void;
+  /** Called with how far it moved when the drag ends. */
+  onMove: (delta: Vec3) => void;
 }) {
-  const size: Vec3 = [box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]];
   const dragging = useRef(false);
 
   const snapped = (): Vec3 => {
-    const min: Vec3 = [group.position.x, group.position.y, group.position.z];
-    const max: Vec3 = [min[0] + size[0], min[1] + size[1], min[2] + size[2]];
-    return snapPosition({ min, max }, others, SNAP_MM);
+    const d: Vec3 = [group.position.x - pivot[0], group.position.y - pivot[1], group.position.z - pivot[2]];
+    const min = addV(box.min, d);
+    const max = addV(box.max, d);
+    const p = snapPosition({ min, max }, others, SNAP_MM);
+    return [p[0] - box.min[0], p[1] - box.min[1], p[2] - box.min[2]];
   };
 
   return (
@@ -525,16 +588,115 @@ function MoveHandle({
       onMouseDown={() => (dragging.current = true)}
       onObjectChange={() => {
         if (!dragging.current) return;
-        const p = snapped();
-        group.position.set(p[0], p[1], p[2]);
+        const d = snapped();
+        group.position.set(pivot[0] + d[0], pivot[1] + d[1], pivot[2] + d[2]);
       }}
       onMouseUp={() => {
         dragging.current = false;
-        const p = snapped().map((v) => Math.round(v * 100) / 100) as Vec3;
-        if (p.some((v, i) => Math.abs(v - box.min[i]) > 1e-6)) onMove(p);
-        else group.position.set(box.min[0], box.min[1], box.min[2]);
+        const d = snapped().map((v) => Math.round(v * 100) / 100) as Vec3;
+        if (d.some((v) => Math.abs(v) > 1e-6)) onMove(d);
+        else group.position.set(pivot[0], pivot[1], pivot[2]);
       }}
     />
+  );
+}
+
+const AXIS_NAMES = ['X', 'Y', 'Z'];
+const DEG = 180 / Math.PI;
+
+/** "30° about Y" for a turn that is about one world axis, else "30°". */
+function describeTurn(q: Quat): string {
+  const angle = qAngle(q);
+  const l = Math.hypot(q[0], q[1], q[2]);
+  if (l < 1e-9) return '0°';
+  const axis = [q[0] / l, q[1] / l, q[2] / l].map((v) => v * Math.sign(q[3] || 1));
+  const i = axis.findIndex((v) => Math.abs(v) > 0.999);
+  const deg = Math.round(angle * 10) / 10;
+  return i >= 0 ? `${axis[i] < 0 ? '−' : ''}${deg}° about ${AXIS_NAMES[i]}` : `${deg}°`;
+}
+
+/**
+ * Rotation rings, like SolidWorks' Rotate Component triad: drag the red, green
+ * or blue ring to turn about X, Y or Z, or the grey ball inside to turn
+ * freely. Turns jump by `snapDeg` when set. The turn is kept when the mouse
+ * is let go, as one undo step.
+ */
+function RotateHandle({
+  group,
+  pivot,
+  reach,
+  snapDeg,
+  resetKey,
+  onRotate,
+}: {
+  group: Group;
+  pivot: Vec3;
+  /** Size of what is turning, mm, so the rings sit round it. */
+  reach: number;
+  snapDeg: number | null;
+  /** Changes once the turned parts are drawn in their new places; the rings then square up again. */
+  resetKey: unknown;
+  onRotate: (q: Quat) => void;
+}) {
+  const dragging = useRef(false);
+  const [label, setLabel] = useState<string | null>(null);
+  const { camera, size } = useThree();
+  // Make the rings about as big as the part on screen (but never tiny).
+  const px = reach / mmPerPixel(camera, pivot, size.height);
+  const gizmoSize = Math.min(2.2, Math.max(0.9, px / 220));
+
+  // Square the group up in the same frame that the parts are drawn turned.
+  useLayoutEffect(() => {
+    group.quaternion.identity();
+  }, [resetKey, group]);
+
+  return (
+    <>
+      <TransformControls
+        object={group}
+        mode="rotate"
+        space="world"
+        size={gizmoSize}
+        rotationSnap={snapDeg ? snapDeg / DEG : null}
+        onMouseDown={() => {
+          dragging.current = true;
+          setLabel('0°');
+        }}
+        onObjectChange={() => {
+          if (!dragging.current) return;
+          const q = group.quaternion;
+          setLabel(describeTurn([q.x, q.y, q.z, q.w]));
+        }}
+        onMouseUp={() => {
+          dragging.current = false;
+          setLabel(null);
+          const q = group.quaternion;
+          const turn: Quat = [q.x, q.y, q.z, q.w];
+          if (qAngle(turn) > 0.01) onRotate(turn);
+          else group.quaternion.identity();
+        }}
+      />
+      {label && (
+        <Html position={pivot} center style={{ pointerEvents: 'none' }} zIndexRange={[20, 0]}>
+          <div className="rotate-tag">{label}</div>
+        </Html>
+      )}
+    </>
+  );
+}
+
+/** Lights up what a mate grabs: a face, an edge (a thick line) or a corner (a dot). */
+function EndHighlight({ solid, end, color }: { solid: Solid; end: MateEnd; color: string }) {
+  if (end.face) return <FaceHighlight board={solid} face={end.face} color={color} />;
+  if (end.edge) {
+    const [a, b] = edgeEndsWorld(solid, end.edge);
+    return <Line raycast={() => null} points={[a, b]} color={color} lineWidth={6} depthTest={false} renderOrder={9} />;
+  }
+  return (
+    <mesh position={endGeometry(solid, end).point} raycast={() => null} renderOrder={9}>
+      <sphereGeometry args={[7, 16, 12]} />
+      <meshBasicMaterial color={color} depthTest={false} />
+    </mesh>
   );
 }
 

@@ -1,19 +1,14 @@
 // Push/pull: drag a sketch along its face's normal. Out of the face extrudes a
 // new part; into the face cuts. Amounts are signed mm: + out, - in.
 
-import { faceAxes, faceNormalWorld, facePointWorld, localSize, localToWorld, type Vec3 } from './faces';
+import { faceAxes, faceNormalWorld, facePointWorld, localDirWorld, localSize, type Vec3 } from './faces';
 import type { Board, FaceRef } from './model';
 import { parseLength, type UnitSystem } from './units';
 
 /** The face's sketch frame in world space: (0, 0) corner, u and v directions, outward normal. */
 export function faceFrame(b: Board, face: FaceRef): { origin: Vec3; u: Vec3; v: Vec3; n: Vec3 } {
   const [ua, va] = faceAxes(face);
-  const unit = (axis: number): Vec3 => {
-    const d: Vec3 = [0, 0, 0];
-    d[axis] = 1;
-    return localToWorld(b, d);
-  };
-  return { origin: facePointWorld(b, face, 0, 0), u: unit(ua), v: unit(va), n: faceNormalWorld(b, face) };
+  return { origin: facePointWorld(b, face, 0, 0), u: localDirWorld(b, ua), v: localDirWorld(b, va), n: faceNormalWorld(b, face) };
 }
 
 /**

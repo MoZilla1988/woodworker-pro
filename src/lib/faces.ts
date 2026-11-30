@@ -3,12 +3,15 @@
 // A board has its own local axes: 0 = length (with the grain), 1 = width,
 // 2 = thickness, each running from 0 to that dimension. Its orientation maps
 // each local axis onto a world axis with no flips, so local (0,0,0) is the
-// board's world min corner. A face is one side of one local axis. A sketch on a
+// board's min corner in its box frame (where it sits before any free
+// rotation; see pose.ts). Functions named "...World" give real world places,
+// turned with the board. A face is one side of one local axis. A sketch on a
 // face uses (u, v): distances along the face's two other local axes, measured
 // from the face's low corner.
 
 import { newId, type Axis, type Board, type Cut, type FaceRef, type ProfilePoint, type Repeat, type SketchShape, type Solid } from './model';
 import { clampRepeat, repeatShape } from './pattern';
+import { dirFromWorld, dirToWorld, fromWorld, rotateSolid, solidCentre, toWorld } from './pose';
 import { isCurvedOrShaped, profileBounds, shapeToProfile, transformProfile } from './profile';
 
 export type Vec3 = [number, number, number];
@@ -72,11 +75,30 @@ export function faceLabel(face: FaceRef): string {
 /** Plain-language names for measuring along each local axis. */
 export const AXIS_MEASURE = ['From end', 'From edge', 'From face'];
 
-/** Unit outward normal of a face in world space. */
+/** Unit outward normal of a face in world space, turned with the board. */
 export function faceNormalWorld(b: Solid, face: FaceRef): Vec3 {
   const n: Vec3 = [0, 0, 0];
   n[worldIndexOf(b, face.axis)] = face.side === 1 ? 1 : -1;
-  return n;
+  return dirToWorld(b, n);
+}
+
+/** A board-local direction (one unit along a local axis) in world space. */
+export function localDirWorld(b: Solid, localAxis: number): Vec3 {
+  const d: Vec3 = [0, 0, 0];
+  d[localAxis] = 1;
+  return dirToWorld(b, localToWorld(b, d));
+}
+
+/** A point in board-local coordinates -> its real world place. */
+export function localPointWorld(b: Solid, p: Vec3): Vec3 {
+  const w = localToWorld(b, p);
+  return toWorld(b, [w[0] + b.position[0], w[1] + b.position[1], w[2] + b.position[2]]);
+}
+
+/** A real world point -> board-local coordinates. */
+export function worldPointLocal(b: Solid, p: Vec3): Vec3 {
+  const q = fromWorld(b, p);
+  return worldToLocal(b, [q[0] - b.position[0], q[1] - b.position[1], q[2] - b.position[2]]);
 }
 
 /**
@@ -89,19 +111,19 @@ export function facePointWorld(b: Solid, face: FaceRef, u: number, v: number, li
   local[ua] = u;
   local[va] = v;
   local[face.axis] = face.side === 1 ? localSize(b)[face.axis] + lift : -lift;
-  const w = localToWorld(b, local);
-  return [w[0] + b.position[0], w[1] + b.position[1], w[2] + b.position[2]];
+  return localPointWorld(b, local);
 }
 
 /** Sketch (u, v) of an absolute world point, projected onto a face's plane. */
 export function worldToFaceUV(b: Solid, face: FaceRef, p: Vec3): [number, number] {
-  const local = worldToLocal(b, [p[0] - b.position[0], p[1] - b.position[1], p[2] - b.position[2]]);
+  const local = worldPointLocal(b, p);
   const [ua, va] = faceAxes(face);
   return [local[ua], local[va]];
 }
 
 /** Which face of a board a ray hit, from the hit's world normal. */
-export function faceFromNormal(b: Solid, normal: Vec3): FaceRef {
+export function faceFromNormal(b: Solid, worldNormal: Vec3): FaceRef {
+  const normal = dirFromWorld(b, worldNormal);
   let wi = 0;
   for (let i = 1; i < 3; i++) if (Math.abs(normal[i]) > Math.abs(normal[wi])) wi = i;
   return { axis: localIndexOf(b, wi) as 0 | 1 | 2, side: normal[wi] > 0 ? 1 : 0 };
@@ -270,7 +292,8 @@ export function extrudeToBoard(
     const swap = dims[na].axis !== WORLD_AXIS[ui];
     nb.profile = { axis, points: transformProfile(outline, -min[0], -min[1], swap) };
   }
-  return nb;
+  // Made in the parent's box frame; a turned parent turns the new part with it.
+  return b.rotation ? rotateSolid(nb, b.rotation, solidCentre(b)) : nb;
 }
 
 /** Normalise a rectangle so w and h are positive. */
