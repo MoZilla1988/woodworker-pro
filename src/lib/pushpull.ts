@@ -35,16 +35,20 @@ export type PullResult =
 
 /**
  * What a push/pull amount means: out = extrude, in = cut (all the way through
- * once it reaches the far side). Tiny amounts mean nothing.
+ * once it reaches the far side). Tiny amounts mean nothing. With `twoWay` (a
+ * sketch on a plane) both directions extrude.
  */
-export function pullResult(amount: number, maxDepth: number): PullResult {
+export function pullResult(amount: number, maxDepth: number, twoWay = false): PullResult {
   if (Math.abs(amount) < 0.5) return null;
+  // On a plane there is nothing to cut: both ways pull out a new part (negative = out of the back).
+  if (twoWay) return { kind: 'extrude', distance: amount };
   if (amount > 0) return { kind: 'extrude', distance: amount };
   return { kind: 'cut', depth: -amount >= maxDepth - 1e-6 ? null : -amount };
 }
 
 /** Keep a drag within what the current job allows (a cut only goes in, an extrude only out). */
-export function clampPull(amount: number, maxDepth: number, only?: 'cut' | 'extrude'): number {
+export function clampPull(amount: number, maxDepth: number, only?: 'cut' | 'extrude', twoWay = false): number {
+  if (twoWay) return amount;
   let a = Math.max(amount, -maxDepth);
   if (only === 'cut') a = Math.min(a, 0);
   if (only === 'extrude') a = Math.max(a, 0);

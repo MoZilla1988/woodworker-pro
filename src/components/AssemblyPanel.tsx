@@ -1,4 +1,19 @@
-import { MATE_ICONS, MATE_KIND_LABELS, assemblyParts, attachToWall, endKind, faceOnLabel, findAssembly, isFixed, mateLabel, type Vec3 } from '../lib/assembly';
+import {
+  MATE_ICONS,
+  MATE_KIND_LABELS,
+  allParts,
+  assemblyParts,
+  assemblyPath,
+  attachToWall,
+  canNest,
+  endKind,
+  faceOnLabel,
+  findAssembly,
+  isFixed,
+  mateLabel,
+  subAssemblies,
+  type Vec3,
+} from '../lib/assembly';
 import type { Assembly, MateEnd, Project } from '../lib/model';
 import type { Action } from '../lib/store';
 import { formatLength, type UnitSystem } from '../lib/units';
@@ -35,11 +50,20 @@ interface Props {
   onFocusMate: (f: MateFocus) => void;
   /** Turn on the Rotate tool for this assembly. */
   onRotate: () => void;
+  /** Save this assembly to a file of its own. */
+  onSave: () => void;
+  /** Insert a saved assembly into this one. */
+  onInsert: () => void;
 }
 
 /** Side panel for a selected assembly: its name, parts and mates. */
-export function AssemblyPanel({ project, assembly, unit, addingParts, dispatch, onAddParts, onAddMate, onSelect, onFocusMate, onRotate }: Props) {
-  const parts = assemblyParts(project, assembly.id);
+export function AssemblyPanel({ project, assembly, unit, addingParts, dispatch, onAddParts, onAddMate, onSelect, onFocusMate, onRotate, onSave, onInsert }: Props) {
+  const direct = assemblyParts(project, assembly.id);
+  // Everything that moves with it, sub-assemblies' parts included.
+  const parts = allParts(project, assembly.id);
+  const subs = subAssemblies(project, assembly.id);
+  const others = (project.assemblies ?? []).filter((a) => a.id !== assembly.id);
+  const parent = assembly.parentId ? findAssembly(project, assembly.parentId) : undefined;
   const walls = project.walls ?? [];
   const f = (mm: number) => formatLength(mm, unit);
   return (
@@ -54,17 +78,45 @@ export function AssemblyPanel({ project, assembly, unit, addingParts, dispatch, 
           onKeyDown={(e) => e.key === 'Enter' && (e.target as HTMLInputElement).blur()}
         />
       </label>
+      <label className="field">
+        <span>Sits in</span>
+        <select
+          value={assembly.parentId ?? ''}
+          onChange={(e) => dispatch({ type: 'setAssemblyParent', id: assembly.id, parentId: e.target.value || null })}
+          title="Put this assembly inside a bigger one as a sub-assembly. It then moves as one unit inside it."
+        >
+          <option value="">Top level (not in another assembly)</option>
+          {others
+            .filter((a) => canNest(project, assembly.id, a.id))
+            .map((a) => (
+              <option key={a.id} value={a.id}>
+                {assemblyPath(project, a.id)}
+              </option>
+            ))}
+        </select>
+      </label>
+      {parent && (
+        <div className="fix-row">
+          <span className={`dof${assembly.fixed ? ' fixed' : ''}`}>{assembly.fixed ? '(f) Fixed' : '(-) Floating'} in {parent.name}</span>
+          <button
+            onClick={() => dispatch({ type: 'setFixed', id: assembly.id, fixed: !assembly.fixed })}
+            title={assembly.fixed ? `Let ${parent.name}'s mates move this sub-assembly` : `Keep this sub-assembly where it is in ${parent.name}`}
+          >
+            {assembly.fixed ? 'Float' : 'Fix'}
+          </button>
+        </div>
+      )}
       <p className="hint">
-        Drag the arrows in the view to move the whole assembly; it snaps to walls, the floor and other parts.
+        Drag the arrows in the view to move the whole assembly{subs.length ? ', sub-assemblies and all' : ''}; it snaps to walls, the floor and other parts.
       </p>
       <button className="wide" disabled={parts.length === 0} onClick={onRotate} title="Turn the whole assembly as one (R)">
         🔄 Rotate the assembly
       </button>
 
-      <h3>Parts ({parts.length})</h3>
-      {parts.length === 0 && <p className="hint">No parts yet. Click <strong>Add parts</strong>, then click parts in the view.</p>}
+      <h3>Parts ({direct.length})</h3>
+      {direct.length === 0 && subs.length === 0 && <p className="hint">No parts yet. Click <strong>Add parts</strong>, then click parts in the view.</p>}
       <ul className="cut-items">
-        {parts.map((b) => (
+        {direct.map((b) => (
           <li key={b.id}>
             <button className="link cut-edit" title="Select this part" onClick={() => onSelect(b.id)}>
               🪵 {b.name}
@@ -79,6 +131,58 @@ export function AssemblyPanel({ project, assembly, unit, addingParts, dispatch, 
         {addingParts ? '✓ Done adding parts' : '+ Add parts'}
       </button>
       {addingParts && <p className="hint edit-note">Click a part in the view to add it. Click a part that is already in the assembly to take it out.</p>}
+
+      <h3>Sub-assemblies ({subs.length})</h3>
+      <p className="hint">An assembly inside this one, like a drawer in a vanity. It moves as one unit; mate any of its parts to move it whole.</p>
+      {subs.length > 0 && (
+        <ul className="cut-items">
+          {subs.map((a) => (
+            <li key={a.id}>
+              <button className="link cut-edit" title="Select this sub-assembly" onClick={() => onSelect(a.id)}>
+                🧩 {a.fixed ? '(f) ' : ''}
+                {a.name}
+              </button>
+              <button
+                className="small danger"
+                title={`Take it out of ${assembly.name} (it stays in the model)`}
+                onClick={() => dispatch({ type: 'setAssemblyParent', id: a.id, parentId: assembly.parentId ?? null })}
+              >
+                ✕
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {others.some((a) => canNest(project, a.id, assembly.id) && a.parentId !== assembly.id) && (
+        <label className="field">
+          <span>Put in</span>
+          <select
+            value=""
+            onChange={(e) => e.target.value && dispatch({ type: 'setAssemblyParent', id: e.target.value, parentId: assembly.id })}
+            title="Put another assembly inside this one. You can also drag it onto this assembly in the feature tree."
+          >
+            <option value="">Choose an assembly…</option>
+            {others
+              .filter((a) => canNest(project, a.id, assembly.id) && a.parentId !== assembly.id)
+              .map((a) => (
+                <option key={a.id} value={a.id}>
+                  {assemblyPath(project, a.id)}
+                </option>
+              ))}
+          </select>
+        </label>
+      )}
+      <div className="row-actions tight">
+        <button onClick={onInsert} title="Insert an assembly saved to a file as a sub-assembly of this one">
+          📥 Insert saved…
+        </button>
+        <button onClick={onSave} title="Save this assembly to its own file, to insert into other projects">
+          💾 Save assembly…
+        </button>
+      </div>
+      <button className="wide" onClick={() => dispatch({ type: 'duplicate', id: assembly.id })} title="A copy of this assembly beside it, in the same place in the tree (Cmd/Ctrl+D)">
+        ⧉ Copy assembly
+      </button>
 
       <h3>Mates ({assembly.mates.length})</h3>
       <p className="hint">
@@ -150,10 +254,10 @@ export function AssemblyPanel({ project, assembly, unit, addingParts, dispatch, 
       )}
 
       <div className="row-actions">
-        <button onClick={() => dispatch({ type: 'deleteAssembly', id: assembly.id, keepParts: true })} title="Remove the assembly but keep its parts">
+        <button onClick={() => dispatch({ type: 'deleteAssembly', id: assembly.id, keepParts: true })} title="Remove the assembly but keep its parts and sub-assemblies (they move up a level)">
           Ungroup
         </button>
-        <button className="danger" onClick={() => dispatch({ type: 'deleteAssembly', id: assembly.id, keepParts: false })} title="Delete the assembly and all its parts">
+        <button className="danger" onClick={() => dispatch({ type: 'deleteAssembly', id: assembly.id, keepParts: false })} title="Delete the assembly with all its parts and sub-assemblies">
           Delete
         </button>
       </div>

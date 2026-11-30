@@ -37,9 +37,92 @@ export function assemblyParts(project: Project, assemblyId: string): Board[] {
   return project.boards.filter((b) => b.assemblyId === assemblyId);
 }
 
+/** The sub-assemblies sitting directly in an assembly, in model order. */
+export function subAssemblies(project: Project, assemblyId: string): Assembly[] {
+  return (project.assemblies ?? []).filter((a) => a.parentId === assemblyId);
+}
+
+/** An assembly and every sub-assembly inside it, at any depth. */
+export function assemblyTreeIds(project: Project, assemblyId: string): Set<string> {
+  const ids = new Set<string>([assemblyId]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const a of project.assemblies ?? []) {
+      if (a.parentId && ids.has(a.parentId) && !ids.has(a.id)) {
+        ids.add(a.id);
+        grew = true;
+      }
+    }
+  }
+  return ids;
+}
+
+/** Every part of an assembly, including the parts of its sub-assemblies. */
+export function allParts(project: Project, assemblyId: string): Board[] {
+  const ids = assemblyTreeIds(project, assemblyId);
+  return project.boards.filter((b) => !!b.assemblyId && ids.has(b.assemblyId));
+}
+
+/** The assemblies an assembly sits in, nearest first. */
+export function parentChain(project: Project, assemblyId: string): Assembly[] {
+  const out: Assembly[] = [];
+  let a = findAssembly(project, assemblyId);
+  const seen = new Set<string>();
+  while (a?.parentId && !seen.has(a.parentId)) {
+    seen.add(a.parentId);
+    a = findAssembly(project, a.parentId);
+    if (a) out.push(a);
+  }
+  return out;
+}
+
+/** The outermost assembly a part or assembly sits in. */
+export function topAssemblyOf(project: Project, assemblyId: string): string {
+  return parentChain(project, assemblyId).at(-1)?.id ?? assemblyId;
+}
+
+/** "Vanity › Drawer": where an assembly sits, outermost first. */
+export function assemblyPath(project: Project, assemblyId: string): string {
+  const a = findAssembly(project, assemblyId);
+  if (!a) return '';
+  return [...parentChain(project, assemblyId).reverse(), a].map((x) => x.name).join(' › ');
+}
+
+/**
+ * What moves as one inside an assembly when a part in it is mated: the part
+ * itself when it sits directly in the assembly, or the sub-assembly (at the
+ * first level down) that holds it. Null when the part is not in the assembly.
+ */
+export type Unit = { kind: 'part'; id: string } | { kind: 'assembly'; id: string };
+
+export function unitIn(project: Project, assemblyId: string, boardId: string): Unit | null {
+  const b = project.boards.find((x) => x.id === boardId);
+  if (!b?.assemblyId) return null;
+  if (b.assemblyId === assemblyId) return { kind: 'part', id: b.id };
+  let a = findAssembly(project, b.assemblyId);
+  const seen = new Set<string>();
+  while (a && !seen.has(a.id)) {
+    seen.add(a.id);
+    if (a.parentId === assemblyId) return { kind: 'assembly', id: a.id };
+    a = a.parentId ? findAssembly(project, a.parentId) : undefined;
+  }
+  return null;
+}
+
+/** The parts of a unit (one part, or every part of a sub-assembly). */
+export function unitParts(project: Project, unit: Unit): Board[] {
+  return unit.kind === 'part' ? project.boards.filter((b) => b.id === unit.id) : allParts(project, unit.id);
+}
+
+/** Whether a unit is fixed in the assembly it sits in. */
+export function unitFixed(project: Project, unit: Unit | null): boolean {
+  if (!unit) return false;
+  return unit.kind === 'part' ? isFixed(project.boards.find((b) => b.id === unit.id)) : !!findAssembly(project, unit.id)?.fixed;
+}
+
 /** The box around all of an assembly's parts, or null when it has none. */
 export function assemblyBox(project: Project, assemblyId: string): Box | null {
-  const parts = assemblyParts(project, assemblyId);
+  const parts = allParts(project, assemblyId);
   if (parts.length === 0) return null;
   const min: Vec3 = [Infinity, Infinity, Infinity];
   const max: Vec3 = [-Infinity, -Infinity, -Infinity];
@@ -66,11 +149,28 @@ export function nextAssemblyName(project: Project): string {
 // ---------------------------------------------------------------------------
 // Changing assemblies
 
-/** Make a new assembly holding the given parts (parts leave any assembly they were in). */
-export function createAssembly(project: Project, boardIds: string[], name?: string): { project: Project; assembly: Assembly } {
+/**
+ * Make a new assembly holding the given parts (parts leave any assembly they
+ * were in) and, optionally, existing assemblies as its sub-assemblies.
+ */
+export function createAssembly(project: Project, boardIds: string[], name?: string, subIds: string[] = []): { project: Project; assembly: Assembly } {
   const assembly: Assembly = { id: newId(), name: name ?? nextAssemblyName(project), mates: [] };
   const ids = new Set(boardIds);
-  let next: Project = { ...project, assemblies: [...(project.assemblies ?? []), assembly] };
+  const subs = new Set(subIds);
+  let next: Project = {
+    ...project,
+    assemblies: [
+      ...(project.assemblies ?? []).map((a) => {
+        if (!subs.has(a.id)) return a;
+        // With no parts, the first sub-assembly in is the fixed one.
+        const na: Assembly = { ...a, parentId: assembly.id };
+        if (ids.size === 0 && subIds[0] === a.id) na.fixed = true;
+        else delete na.fixed;
+        return na;
+      }),
+      assembly,
+    ],
+  };
   // Like SolidWorks, the first part in is fixed; the rest float and get mated to it.
   const first = next.boards.find((b) => ids.has(b.id))?.id;
   next = {
@@ -102,8 +202,47 @@ export function setPartAssembly(project: Project, boardId: string, assemblyId: s
   return dropStaleMates({ ...project, boards });
 }
 
-/** Fix a part in its assembly, or let it float (SolidWorks' Fix / Float). */
+/**
+ * Put an assembly inside another one as a sub-assembly, or take it out to the
+ * top level (null). Refused (nothing changes) when it would end up inside
+ * itself. The first thing put in an empty assembly is fixed.
+ */
+export function setAssemblyParent(project: Project, id: string, parentId: string | null): Project {
+  const a = findAssembly(project, id);
+  if (!a || (a.parentId ?? null) === parentId) return project;
+  if (parentId && (!findAssembly(project, parentId) || assemblyTreeIds(project, id).has(parentId))) return project;
+  const empty = !!parentId && !project.boards.some((b) => b.assemblyId === parentId) && subAssemblies(project, parentId).length === 0;
+  const assemblies = (project.assemblies ?? []).map((x) => {
+    if (x.id !== id) return x;
+    const na: Assembly = { ...x };
+    delete na.fixed;
+    if (parentId) na.parentId = parentId;
+    else delete na.parentId;
+    if (empty) na.fixed = true;
+    return na;
+  });
+  return dropStaleMates({ ...project, assemblies });
+}
+
+/** Whether `id` can be put inside `parentId` (not itself or one of its own sub-assemblies). */
+export function canNest(project: Project, id: string, parentId: string): boolean {
+  return id !== parentId && !assemblyTreeIds(project, id).has(parentId);
+}
+
+/** Fix a part (or a sub-assembly) in its assembly, or let it float (SolidWorks' Fix / Float). */
 export function setFixed(project: Project, boardId: string, fixed: boolean): Project {
+  if (findAssembly(project, boardId)) {
+    return {
+      ...project,
+      assemblies: (project.assemblies ?? []).map((a) => {
+        if (a.id !== boardId) return a;
+        const na = { ...a };
+        if (fixed && a.parentId) na.fixed = true;
+        else delete na.fixed;
+        return na;
+      }),
+    };
+  }
   return {
     ...project,
     boards: project.boards.map((b) => {
@@ -126,33 +265,49 @@ export function renameAssembly(project: Project, id: string, name: string): Proj
 }
 
 /**
- * Remove an assembly. With `keepParts` the parts stay in the model on their
- * own; otherwise they are deleted too.
+ * Remove an assembly. With `keepParts` its parts and sub-assemblies stay,
+ * moving up into the assembly it sat in (or to the top level); otherwise
+ * they are all deleted too, sub-assemblies and their parts included.
  */
 export function deleteAssembly(project: Project, id: string, keepParts: boolean): Project {
+  const gone = findAssembly(project, id);
+  if (!gone) return project;
+  const up = gone.parentId;
+  const tree = assemblyTreeIds(project, id);
   const boards = keepParts
     ? project.boards.map((b) => {
         if (b.assemblyId !== id) return b;
         const nb = { ...b };
-        delete nb.assemblyId;
         delete nb.fixed;
+        if (up) nb.assemblyId = up;
+        else delete nb.assemblyId;
         return nb;
       })
-    : project.boards.filter((b) => b.assemblyId !== id);
-  const assemblies = (project.assemblies ?? []).filter((a) => a.id !== id);
+    : project.boards.filter((b) => !b.assemblyId || !tree.has(b.assemblyId));
+  const assemblies = (project.assemblies ?? [])
+    .filter((a) => (keepParts ? a.id !== id : !tree.has(a.id)))
+    .map((a) => {
+      if (a.parentId !== id) return a;
+      const na = { ...a };
+      delete na.fixed;
+      if (up) na.parentId = up;
+      else delete na.parentId;
+      return na;
+    });
   const next: Project = { ...project, boards };
   if (assemblies.length) next.assemblies = assemblies;
   else delete next.assemblies;
   return dropStaleMates(next);
 }
 
-/** Move every part of an assembly by the same amount. */
+/** Move every part of an assembly, sub-assemblies included, by the same amount. */
 export function moveAssembly(project: Project, id: string, delta: Vec3): Project {
   if (delta.every((d) => d === 0)) return project;
+  const tree = assemblyTreeIds(project, id);
   return {
     ...project,
     boards: project.boards.map((b) =>
-      b.assemblyId === id ? { ...b, position: [b.position[0] + delta[0], b.position[1] + delta[1], b.position[2] + delta[2]] } : b,
+      b.assemblyId && tree.has(b.assemblyId) ? { ...b, position: [b.position[0] + delta[0], b.position[1] + delta[1], b.position[2] + delta[2]] } : b,
     ),
   };
 }
@@ -356,10 +511,14 @@ export function makeMate(part: Solid, partEnd: MateEnd | FaceRef, target: Solid,
  * pick is on the assembly's fixed part and the second on a floating part of
  * the same assembly, they swap so the floating part is the one that moves.
  */
-export function mateOrder(project: Project, first: MateEnd, second: MateEnd): [MateEnd, MateEnd] {
+export function mateOrder(project: Project, first: MateEnd, second: MateEnd, assemblyId?: string): [MateEnd, MateEnd] {
   const a = project.boards.find((b) => b.id === first.id);
   const b = project.boards.find((x) => x.id === second.id);
-  if (isFixed(a) && b && b.assemblyId === a!.assemblyId && !isFixed(b)) return [second, first];
+  const asm = assemblyId ?? a?.assemblyId;
+  if (!asm || !a || !b) return [first, second];
+  const ua = unitIn(project, asm, a.id);
+  const ub = unitIn(project, asm, b.id);
+  if (ua && ub && unitFixed(project, ua) && !unitFixed(project, ub) && JSON.stringify(ua) !== JSON.stringify(ub)) return [second, first];
   return [first, second];
 }
 
@@ -391,7 +550,7 @@ function asEnd(s: Solid, e: MateEnd | FaceRef): MateEnd {
  * the wall. Returns null when the assembly has no parts.
  */
 export function attachToWall(project: Project, assemblyId: string, wall: Wall): Mate | null {
-  const parts = assemblyParts(project, assemblyId);
+  const parts = allParts(project, assemblyId);
   const box = assemblyBox(project, assemblyId);
   if (!box || parts.length === 0) return null;
   // Which side of the wall the assembly is on.
@@ -488,11 +647,17 @@ export function solveMates(project: Project): Project {
         const part = next.boards.find((b) => b.id === m.part.id);
         const target = findSolid(next, m.target.id);
         if (!part || !target) continue;
-        const targetInside = next.boards.some((b) => b.id === m.target.id && b.assemblyId === a.id);
-        // A fixed part is never moved by a mate to another part of its assembly.
-        if (targetInside && isFixed(part)) continue;
-        const key = targetInside ? part.id : `asm:${a.id}`;
-        const ids = targetInside ? new Set([part.id]) : new Set(assemblyParts(next, a.id).map((b) => b.id));
+        // The part moves with its unit: itself, or the sub-assembly it is in.
+        const unit = unitIn(next, a.id, part.id);
+        if (!unit) continue;
+        const targetUnit = unitIn(next, a.id, m.target.id);
+        const targetInside = !!targetUnit;
+        // Both ends in the same sub-assembly: that sub-assembly's own mates hold them.
+        if (targetUnit && JSON.stringify(targetUnit) === JSON.stringify(unit)) continue;
+        // A fixed part (or sub-assembly) is never moved by a mate to another part of its assembly.
+        if (targetInside && unitFixed(next, unit)) continue;
+        const key = targetInside ? `${unit.kind}:${unit.id}` : `asm:${a.id}`;
+        const ids = new Set((targetInside ? unitParts(next, unit) : allParts(next, a.id)).map((b) => b.id));
         // Turn first.
         const p = endGeometry(part, m.part);
         const t = endGeometry(target, m.target);
@@ -512,7 +677,7 @@ export function solveMates(project: Project): Project {
         const shift = mateShift(next, m);
         if (!shift || len(shift) < 1e-4) continue;
         moved = true;
-        next = targetInside ? moveBoard(next, m.part.id, shift) : moveAssembly(next, a.id, shift);
+        next = !targetInside ? moveAssembly(next, a.id, shift) : unit.kind === 'part' ? moveBoard(next, unit.id, shift) : moveAssembly(next, unit.id, shift);
       }
     }
     if (!moved) break;
@@ -548,8 +713,7 @@ function dropStaleMates(project: Project): Project {
   let changed = false;
   const assemblies = project.assemblies.map((a) => {
     const mates = a.mates.filter((m) => {
-      const part = project.boards.find((b) => b.id === m.part.id);
-      return !!part && part.assemblyId === a.id && !!findSolid(project, m.target.id);
+      return !!unitIn(project, a.id, m.part.id) && !!findSolid(project, m.target.id);
     });
     if (mates.length === a.mates.length) return a;
     changed = true;

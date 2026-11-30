@@ -15,6 +15,7 @@ import { sampleProfile, shapeToProfile } from '../lib/profile';
 import { clampPull, depthBehind, faceFrame, parsePull, pullResult, screenPull } from '../lib/pushpull';
 import type { Action } from '../lib/store';
 import { formatForInput, formatLength, type UnitSystem } from '../lib/units';
+import { isPlane } from '../lib/planes';
 import { applyCut, applyExtrude, usesOf } from './sketchActions';
 import type { SketchState } from './Viewport';
 
@@ -43,6 +44,8 @@ export function PushPull({ project, board, sketch, unit, setSketch, dispatch }: 
   const uses = usesOf(project, sketch);
   const only = uses.cut ? 'cut' : uses.extruded.length ? 'extrude' : undefined;
   const amount = sketch.pull ?? startingPull(board, sketch, uses);
+  // On a plane both ways pull out a new part (there is nothing to cut into).
+  const twoWay = isPlane(board);
   const [dragging, setDragging] = useState(false);
   const [text, setText] = useState('');
   const input = useRef<HTMLInputElement>(null);
@@ -65,25 +68,25 @@ export function PushPull({ project, board, sketch, unit, setSketch, dispatch }: 
   // The preview solid: every copy swept along the normal by the amount.
   const preview = useMemo(() => {
     if (Math.abs(amount) < 0.01) return null;
-    const out = amount > 0;
+    const out = amount > 0 || twoWay;
     const geoms = repeatShape(shape, sketch.repeat).map((c) => {
       const pts = sampleProfile(shapeToProfile(c));
       const s = new Shape();
       pts.forEach(([u, v], i) => (i === 0 ? s.moveTo(u, v) : s.lineTo(u, v)));
       return new ExtrudeGeometry(s, { depth: Math.abs(amount), bevelEnabled: false, curveSegments: 1 });
     });
-    const dir = out ? n : ([-n[0], -n[1], -n[2]] as Vec3);
-    const lift = out ? 0.3 : -0.3;
+    const dir = amount > 0 ? n : ([-n[0], -n[1], -n[2]] as Vec3);
+    const lift = amount > 0 ? 0.3 : -0.3;
     const o = facePointWorld(board, face, 0, 0, lift);
     const m = new Matrix4().makeBasis(new Vector3(...frame.u), new Vector3(...frame.v), new Vector3(...dir));
     m.setPosition(o[0], o[1], o[2]);
     return { geoms, matrix: m, out };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [amount, JSON.stringify(shape), JSON.stringify(sketch.repeat), board, face]);
+  }, [amount, JSON.stringify(shape), JSON.stringify(sketch.repeat), board, face, twoWay]);
   useEffect(() => () => preview?.geoms.forEach((g) => g.dispose()), [preview]);
 
   const commit = (a: number) => {
-    const r = pullResult(a, maxDepth);
+    const r = pullResult(a, maxDepth, twoWay);
     if (!r) return;
     const ctx = { project, board, sketch: latest.current, dispatch, setSketch };
     if (r.kind === 'extrude') applyExtrude(ctx, r.distance);
@@ -125,7 +128,7 @@ export function PushPull({ project, board, sketch, unit, setSketch, dispatch }: 
       const mmPerPx = (2 * dist * Math.tan(fov / 2)) / size.height;
       let a = a0 + screenPull(e.clientX - x0, e.clientY - y0, [tx - bx, ty - by], AX, mmPerPx);
       a = Math.round(a / step) * step;
-      a = clampPull(a, maxDepth, only);
+      a = clampPull(a, maxDepth, only, twoWay);
       setSketch({ ...latest.current, pull: a });
     };
     const onUp = () => {
@@ -141,11 +144,15 @@ export function PushPull({ project, board, sketch, unit, setSketch, dispatch }: 
     window.addEventListener('pointerup', onUp);
   };
 
-  const r = pullResult(amount, maxDepth);
+  const r = pullResult(amount, maxDepth, twoWay);
   const label = !r
-    ? 'Drag ↕ to push or pull'
+    ? twoWay
+      ? 'Drag ↕ to extrude either way'
+      : 'Drag ↕ to push or pull'
     : r.kind === 'extrude'
-      ? `↑ Extrude ${formatLength(r.distance, unit)}`
+      ? r.distance < 0
+        ? `↓ Extrude ${formatLength(-r.distance, unit)} (reversed)`
+        : `↑ Extrude ${formatLength(r.distance, unit)}`
       : r.depth === null
         ? '↓ Cut all the way through'
         : `↓ Cut ${formatLength(r.depth, unit)} deep`;
@@ -209,7 +216,7 @@ export function PushPull({ project, board, sketch, unit, setSketch, dispatch }: 
               onSubmit={(e) => {
                 e.preventDefault();
                 const a = parsePull(text, unit, amount);
-                if (a !== null) commit(clampPull(a, maxDepth, only));
+                if (a !== null) commit(clampPull(a, maxDepth, only, twoWay));
               }}
             >
               <input

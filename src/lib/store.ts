@@ -17,10 +17,12 @@ import {
   createAssembly,
   deleteAssembly,
   deleteMate,
+  findAssembly,
   deleteWall,
   flipMate,
   moveAssembly,
   setFixed,
+  setAssemblyParent,
   newWall,
   pruneMates,
   renameAssembly,
@@ -29,7 +31,9 @@ import {
   updateMate,
   updateWall,
 } from './assembly';
-import type { Mate, Wall } from './model';
+import type { Mate, Plane, PlaneRef, Wall } from './model';
+import { addPlane, deletePlane, findPlane, placePlanes, setPlaneOffset, updatePlane } from './planes';
+import { copyAssembly, insertAssembly } from './subassembly';
 import { rotateByAngle, rotateTarget, straighten } from './pose';
 import type { Quat, Vec3 } from './quat';
 import type { UnitSystem } from './units';
@@ -64,8 +68,17 @@ export type Action =
   | { type: 'addWall' }
   | { type: 'updateWall'; id: string; patch: Partial<Wall> }
   | { type: 'deleteWall'; id: string }
-  /** Group parts into a new assembly and select it. */
-  | { type: 'createAssembly'; boardIds: string[]; name?: string }
+  /** Group parts (and assemblies, as sub-assemblies) into a new assembly and select it. */
+  | { type: 'createAssembly'; boardIds: string[]; name?: string; subIds?: string[] }
+  /** Put an assembly inside another as a sub-assembly, or back to the top level (null). */
+  | { type: 'setAssemblyParent'; id: string; parentId: string | null }
+  /** Insert a saved assembly or project as one assembly, inside `parentId` if given. */
+  | { type: 'insertAssembly'; source: Project; parentId: string | null }
+  /** Make a reference plane offset from another plane or from a face of a part. */
+  | { type: 'addPlane'; ref: Exclude<PlaneRef, { kind: 'standard' }> }
+  | { type: 'setPlaneOffset'; id: string; offset: number }
+  | { type: 'updatePlane'; id: string; patch: Partial<Pick<Plane, 'name' | 'material'>> }
+  | { type: 'deletePlane'; id: string }
   | { type: 'renameAssembly'; id: string; name: string }
   /** Put a part in an assembly, or take it out (null). */
   | { type: 'setPartAssembly'; boardId: string; assemblyId: string | null }
@@ -106,7 +119,7 @@ const UNIT_KEY = 'woodworker-pro:unit';
 function commit(state: AppState, project: Project, selectedId = state.selectedId): AppState {
   return {
     ...state,
-    project: solveMates(pruneMates(project)),
+    project: placePlanes(solveMates(pruneMates(project))),
     past: [...state.past, state.project].slice(-HISTORY_LIMIT),
     future: [],
     selectedId,
@@ -188,9 +201,27 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'deleteWall':
       return commit(state, deleteWall(state.project, action.id), null);
     case 'createAssembly': {
-      const r = createAssembly(state.project, action.boardIds, action.name);
+      const r = createAssembly(state.project, action.boardIds, action.name, action.subIds);
       return commit(state, r.project, r.assembly.id);
     }
+    case 'setAssemblyParent': {
+      const next = setAssemblyParent(state.project, action.id, action.parentId);
+      return next === state.project ? state : commit(state, next);
+    }
+    case 'insertAssembly': {
+      const r = insertAssembly(state.project, action.source, action.parentId);
+      return r ? commit(state, r.project, r.assemblyId) : state;
+    }
+    case 'addPlane': {
+      const r = addPlane(state.project, action.ref);
+      return commit(state, r.project, r.plane.id);
+    }
+    case 'setPlaneOffset':
+      return commit(state, setPlaneOffset(state.project, action.id, action.offset));
+    case 'updatePlane':
+      return commit(state, updatePlane(state.project, action.id, (p) => ({ ...p, ...action.patch })));
+    case 'deletePlane':
+      return commit(state, deletePlane(state.project, action.id), null);
     case 'renameAssembly':
       return commit(state, renameAssembly(state.project, action.id, action.name));
     case 'setPartAssembly':
@@ -216,6 +247,10 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'deleteMate':
       return commit(state, deleteMate(state.project, action.assemblyId, action.mateId));
     case 'duplicate': {
+      if (findAssembly(state.project, action.id)) {
+        const r = copyAssembly(state.project, action.id);
+        return r ? commit(state, r.project, r.assemblyId) : state;
+      }
       const src = boards.find((b) => b.id === action.id);
       if (!src) return state;
       const copy: Board = {
@@ -290,7 +325,10 @@ export function reducer(state: AppState, action: Action): AppState {
 export function hasId(project: Project, id: string | null): boolean {
   return (
     !!id &&
-    (project.boards.some((b) => b.id === id) || !!project.walls?.some((w) => w.id === id) || !!project.assemblies?.some((a) => a.id === id))
+    (project.boards.some((b) => b.id === id) ||
+      !!project.walls?.some((w) => w.id === id) ||
+      !!project.assemblies?.some((a) => a.id === id) ||
+      !!findPlane(project, id))
   );
 }
 

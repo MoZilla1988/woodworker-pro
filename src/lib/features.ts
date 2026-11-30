@@ -8,6 +8,16 @@
 import { cutCopies, cutKind, extrudeToBoard, faceLabel, newCut, normalizeShape } from './faces';
 import { newId, type Board, type Cut, type FaceRef, type Project, type Repeat, type Sketch, type SketchShape } from './model';
 import { repeatShape } from './pattern';
+import { allPlanes, findPlane, isPlane, updatePlane } from './planes';
+
+/**
+ * What a sketch can be drawn on: a board, or a reference plane. A plane is a
+ * board-shaped block with no thickness, so the same code serves both.
+ */
+export function findHost(project: Project, id: string | null | undefined): Board | undefined {
+  if (!id) return undefined;
+  return project.boards.find((b) => b.id === id) ?? findPlane(project, id);
+}
 
 export interface ExtrudeSpec {
   parent: Board;
@@ -28,9 +38,11 @@ export function buildExtrude(spec: ExtrudeSpec, nextNumber: number, existing: Bo
   const group = existing[0]?.source?.group ?? newId();
   const old = [...existing].sort((a, b) => (a.source?.index ?? 0) - (b.source?.index ?? 0));
   let n = nextNumber;
+  // A negative distance (only from a plane) goes out of the plane's other side.
+  const face: FaceRef = spec.distance < 0 ? { axis: spec.face.axis, side: spec.face.side === 1 ? 0 : 1 } : spec.face;
   return repeatShape(spec.shape, spec.repeat).map((shape, index) => {
     const prev = old[index];
-    const nb = extrudeToBoard(spec.parent, spec.face, shape, spec.distance, prev?.name ?? `Part ${n++}`);
+    const nb = extrudeToBoard(spec.parent, face, shape, Math.abs(spec.distance), prev?.name ?? `Part ${n++}`);
     const repeat = spec.repeat && repeatShape(spec.shape, spec.repeat).length > 1 ? spec.repeat : undefined;
     nb.source = { boardId: spec.parent.id, face: spec.face, shape: spec.shape, distance: spec.distance, group, index };
     if (spec.sketchId) nb.source.sketchId = spec.sketchId;
@@ -58,7 +70,7 @@ export function extrudeGroup(project: Project, group: string): Board[] {
 /** The next free sketch name, numbered across the whole project. */
 export function nextSketchName(project: Project): string {
   let max = 0;
-  for (const b of project.boards) {
+  for (const b of [...project.boards, ...allPlanes(project)]) {
     for (const s of b.sketches ?? []) {
       const m = /^Sketch (\d+)$/.exec(s.name);
       if (m) max = Math.max(max, Number(m[1]));
@@ -68,7 +80,7 @@ export function nextSketchName(project: Project): string {
 }
 
 export function findSketch(project: Project, boardId: string, sketchId: string): Sketch | undefined {
-  return project.boards.find((b) => b.id === boardId)?.sketches?.find((s) => s.id === sketchId);
+  return findHost(project, boardId)?.sketches?.find((s) => s.id === sketchId);
 }
 
 /** What a sketch has been used for: a cut into its board, or an extrude out of it. */
@@ -79,7 +91,7 @@ export interface SketchUses {
 }
 
 export function sketchUses(project: Project, boardId: string, sketchId: string): SketchUses {
-  const board = project.boards.find((b) => b.id === boardId);
+  const board = findHost(project, boardId);
   return {
     cut: board?.cuts?.find((c) => c.sketchId === sketchId),
     extruded: project.boards
@@ -88,10 +100,13 @@ export function sketchUses(project: Project, boardId: string, sketchId: string):
   };
 }
 
-const withBoard = (project: Project, boardId: string, fn: (b: Board) => Board): Project => ({
-  ...project,
-  boards: project.boards.map((b) => (b.id === boardId ? fn(b) : b)),
-});
+/** Change a board, or a plane, that sketches are kept on. */
+const withBoard = (project: Project, boardId: string, fn: (b: Board) => Board): Project => {
+  if (!project.boards.some((b) => b.id === boardId) && findPlane(project, boardId)) {
+    return updatePlane(project, boardId, (p) => ({ ...fn(p), kind: 'plane', ref: p.ref, face: p.face }));
+  }
+  return { ...project, boards: project.boards.map((b) => (b.id === boardId ? fn(b) : b)) };
+};
 
 /** A clean copy of a sketch as it should be stored. */
 function cleanSketch(sketch: Sketch): Sketch {
@@ -118,7 +133,7 @@ export function saveSketch(project: Project, boardId: string, sketch: Sketch): P
     next = replaceCut(next, boardId, { ...newCut(clean.face, clean.shape, uses.cut.depth, clean.repeat), id: uses.cut.id, sketchId: clean.id });
   }
   if (uses.extruded.length) {
-    const parent = next.boards.find((b) => b.id === boardId)!;
+    const parent = findHost(next, boardId)!;
     const spec: ExtrudeSpec = { parent, face: clean.face, shape: clean.shape, distance: uses.extruded[0].source!.distance, repeat: clean.repeat, sketchId: clean.id };
     next = replaceGroup(next, uses.extruded[0].source!.group, buildExtrude(spec, nextPartNumber(next), uses.extruded));
   }
@@ -141,8 +156,10 @@ export function extrudeSketch(project: Project, boardId: string, sketch: Sketch,
   const clean = cleanSketch(sketch);
   if (!clean.shape) return project;
   const saved = saveSketch(project, boardId, clean);
-  const parent = saved.boards.find((b) => b.id === boardId);
+  const parent = findHost(saved, boardId);
   if (!parent) return project;
+  // Only a plane, which has nothing behind it, can extrude out of its back (a negative distance).
+  if (distance < 0 && !isPlane(parent)) return project;
   const prev = sketchUses(saved, boardId, clean.id).extruded;
   const spec: ExtrudeSpec = { parent, face: clean.face, shape: clean.shape, distance, repeat: clean.repeat, sketchId: clean.id };
   const boards = buildExtrude(spec, nextPartNumber(saved), prev);
@@ -258,40 +275,54 @@ export function cutTitle(b: Board, c: Cut, format?: (mm: number) => string): str
   return `${shaped}${n > 1 ? ` ×${n}` : ''}${format ? depth : ` (${faceLabel(c.face)})`}`;
 }
 
+/** An extrude distance in words; a negative one went out of the back of its plane. */
+function distanceText(d: number, format: (mm: number) => string): string {
+  return d < 0 ? `${format(-d)} reversed` : format(d);
+}
+
+/** Each sketch on a part or plane, with the cut or extrude made from it as children. */
+function sketchNodes(project: Project, b: Board, format: (mm: number) => string): FeatureNode[] {
+  const plane = isPlane(b);
+  return (b.sketches ?? []).map((s): FeatureNode => {
+    const uses = sketchUses(project, b.id, s.id);
+    const children: FeatureNode[] = [];
+    if (uses.cut) children.push({ kind: 'cut', boardId: b.id, cutId: uses.cut.id, sketchId: s.id, label: cutTitle(b, uses.cut, format) });
+    if (uses.extruded.length) {
+      const made = uses.extruded.map((e) => e.name).join(', ');
+      children.push({
+        kind: 'extrude',
+        boardId: b.id,
+        sketchId: s.id,
+        group: uses.extruded[0].source!.group,
+        label: `${plane ? 'Boss-extrude' : 'Extrude'} ${distanceText(uses.extruded[0].source!.distance, format)} → ${made}`,
+      });
+    }
+    const note = !s.shape ? 'empty' : children.length === 0 ? 'not used yet' : null;
+    return { kind: 'sketch', boardId: b.id, sketchId: s.id, label: plane ? s.name : `${s.name} (${faceLabel(s.face)})`, note, children };
+  });
+}
+
 /** Parts in model order: the board or extrude it starts from, then each sketch with what was made from it. */
 export function featureTree(project: Project, format: (mm: number) => string): PartNode[] {
-  const names = new Map(project.boards.map((b) => [b.id, b.name]));
-  const sketchName = (boardId: string, sketchId: string | undefined) =>
-    sketchId ? project.boards.find((b) => b.id === boardId)?.sketches?.find((s) => s.id === sketchId)?.name : undefined;
+  const sketchName = (boardId: string, sketchId: string | undefined) => (sketchId ? findSketch(project, boardId, sketchId)?.name : undefined);
   return project.boards.map((b) => {
     const src = b.source;
+    const host = src ? findHost(project, src.boardId) : undefined;
     const first: FeatureNode = src
       ? {
           kind: 'made',
           boardId: b.id,
-          label: names.has(src.boardId)
-            ? `Extruded ${format(src.distance)} from ${sketchName(src.boardId, src.sketchId) ?? 'a sketch'} on ${names.get(src.boardId)}`
-            : `Extruded ${format(src.distance)} from a deleted part`,
-          sketch: src.sketchId && names.has(src.boardId) ? { boardId: src.boardId, sketchId: src.sketchId } : null,
+          label: host
+            ? `Extruded ${distanceText(src.distance, format)} from ${sketchName(src.boardId, src.sketchId) ?? 'a sketch'} on ${host.name}`
+            : `Extruded ${distanceText(src.distance, format)} from a deleted part or plane`,
+          sketch: src.sketchId && host ? { boardId: src.boardId, sketchId: src.sketchId } : null,
         }
       : { kind: 'stock', boardId: b.id, label: `Board ${format(b.length)} × ${format(b.width)} × ${format(b.thickness)}` };
-    const sketches = (b.sketches ?? []).map((s): FeatureNode => {
-      const uses = sketchUses(project, b.id, s.id);
-      const children: FeatureNode[] = [];
-      if (uses.cut) children.push({ kind: 'cut', boardId: b.id, cutId: uses.cut.id, sketchId: s.id, label: cutTitle(b, uses.cut, format) });
-      if (uses.extruded.length) {
-        const made = uses.extruded.map((e) => e.name).join(', ');
-        children.push({
-          kind: 'extrude',
-          boardId: b.id,
-          sketchId: s.id,
-          group: uses.extruded[0].source!.group,
-          label: `Extrude ${format(uses.extruded[0].source!.distance)} → ${made}`,
-        });
-      }
-      const note = !s.shape ? 'empty' : children.length === 0 ? 'not used yet' : null;
-      return { kind: 'sketch', boardId: b.id, sketchId: s.id, label: `${s.name} (${faceLabel(s.face)})`, note, children };
-    });
-    return { boardId: b.id, name: b.name, features: [first, ...sketches] };
+    return { boardId: b.id, name: b.name, features: [first, ...sketchNodes(project, b, format)] };
   });
+}
+
+/** Each plane (Front, Top, Right, then the user's) with the sketches drawn on it. */
+export function planeTree(project: Project, format: (mm: number) => string): PartNode[] {
+  return allPlanes(project).map((p) => ({ boardId: p.id, name: p.name, features: sketchNodes(project, p, format) }));
 }

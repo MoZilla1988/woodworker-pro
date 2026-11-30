@@ -30,13 +30,17 @@ import {
   type Box,
   type FaceRef,
   type MateEnd,
+  type Plane,
+  type PlaneRef,
   type ProfilePoint,
   type Project,
   type SketchShape,
   type Solid,
   type Wall,
 } from '../lib/model';
-import { assemblyParts, checkMate, edgeEndsWorld, endGeometry, findAssembly, isFixed, makeMate, mateOrder, pickMateEnd } from '../lib/assembly';
+import { allParts, assemblyTreeIds, checkMate, edgeEndsWorld, endGeometry, findAssembly, isFixed, makeMate, mateOrder, pickMateEnd, unitIn } from '../lib/assembly';
+import { findHost } from '../lib/features';
+import { allPlanes, findPlane, isPlane } from '../lib/planes';
 import { boxAround, boxCentre, solidCentre } from '../lib/pose';
 import { qAngle, type Quat } from '../lib/quat';
 import type { MateState } from './AssemblyPanel';
@@ -104,6 +108,9 @@ interface Props {
   rotateSnap: number | null;
   /** A mate pointed at in the tree or the assembly panel, shown in the view. */
   focusMate: { assemblyId: string; mateId: string } | null;
+  /** Picking what a new plane is made from (a plane or a face), or false. */
+  planePick: boolean;
+  onPickPlane: (ref: Exclude<PlaneRef, { kind: 'standard' }>) => void;
   dispatch: (a: Action) => void;
 }
 
@@ -119,7 +126,7 @@ function mmPerPixel(camera: Camera, point: Vec3, viewHeight: number): number {
   return (2 * dist * Math.tan(fov / 2)) / viewHeight;
 }
 
-export function Viewport({ project, selectedId, unit, sketch, setSketch, measure, setMeasure, mate, setMate, addingTo, rotating, rotateSnap, focusMate, dispatch }: Props) {
+export function Viewport({ project, selectedId, unit, sketch, setSketch, measure, setMeasure, mate, setMate, addingTo, rotating, rotateSnap, focusMate, planePick, onPickPlane, dispatch }: Props) {
   // The selection sits in one group around its middle, so it moves and turns as one.
   const [selGroup, setSelGroup] = useState<Group | null>(null);
   const [hover, setHover] = useState<{ boardId: string; face: FaceRef } | null>(null);
@@ -127,18 +134,27 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
   const walls = project.walls ?? [];
   const selectedWall = walls.find((w) => w.id === selectedId) ?? null;
   const selectedAssembly = selectedId ? findAssembly(project, selectedId) ?? null : null;
-  const selSolids: Solid[] = selected ? [selected] : selectedAssembly ? assemblyParts(project, selectedAssembly.id) : selectedWall ? [selectedWall] : [];
+  const selSolids: Solid[] = selected ? [selected] : selectedAssembly ? allParts(project, selectedAssembly.id) : selectedWall ? [selectedWall] : [];
+  const selTree = selectedAssembly ? assemblyTreeIds(project, selectedAssembly.id) : null;
+  const addTree = addingTo ? assemblyTreeIds(project, addingTo) : null;
+  const selectedPlane = findPlane(project, selectedId);
+  const [hoverPlane, setHoverPlane] = useState<string | null>(null);
   const selIds = new Set(selSolids.map((x) => x.id));
   const selBox = boxAround(selSolids);
   const pivot = selBox ? boxCentre(selBox) : null;
   const picking = sketch !== null && sketch.boardId === null;
-  const sketchBoard = sketch?.boardId ? project.boards.find((b) => b.id === sketch.boardId) ?? null : null;
+  const sketchBoard = findHost(project, sketch?.boardId) ?? null;
+  // Planes show while choosing where to sketch or what a new plane is made from, and when one is selected.
+  const shownPlanes = picking || planePick ? allPlanes(project) : selectedPlane && !sketch ? [selectedPlane] : [];
   const view = useRef<{ camera: Camera; height: number } | null>(null);
   const solids: Solid[] = [...project.boards, ...walls];
 
   useEffect(() => {
-    if (!picking) setHover(null);
-  }, [picking]);
+    if (!picking && !planePick) {
+      setHover(null);
+      setHoverPlane(null);
+    }
+  }, [picking, planePick]);
 
   /** Which face of a board or wall a pointer event hit (the mesh may be turned, so go through world space). */
   const faceHit = (b: Solid, e: ThreeEvent<PointerEvent | MouseEvent>): FaceRef | null => {
@@ -170,8 +186,7 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
     const end = mateEndAt(s, e);
     if (!end) return;
     if (!mate.part) {
-      const board = project.boards.find((b) => b.id === s.id);
-      if (!board || board.assemblyId !== mate.assemblyId) {
+      if (!unitIn(project, mate.assemblyId, s.id)) {
         setMate({ ...mate, error: 'First click a face, edge or corner on a part that is in this assembly (it lights up blue).' });
         return;
       }
@@ -179,7 +194,7 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
       return;
     }
     // A fixed part never moves: if it was picked first, the other part moves instead.
-    const [a, b] = mateOrder(project, mate.part, end);
+    const [a, b] = mateOrder(project, mate.part, end, mate.assemblyId);
     const part = project.boards.find((x) => x.id === a.id);
     const target = solids.find((x) => x.id === b.id);
     if (!part || !target) return;
@@ -205,7 +220,7 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
     if (!mate?.hover) return true;
     const s = solids.find((x) => x.id === mate.hover!.id);
     if (!s) return true;
-    if (!mate.part) return project.boards.some((b) => b.id === s.id && b.assemblyId === mate.assemblyId);
+    if (!mate.part) return !!unitIn(project, mate.assemblyId, s.id);
     const part = project.boards.find((b) => b.id === mate.part!.id);
     return !!part && checkMate(part, mate.part, s, mate.hover).ok;
     // (Which of the two moves is settled on the click; see mateOrder.)
@@ -240,6 +255,9 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
       }
     } else if (mate) {
       mateClick(b, e);
+    } else if (planePick) {
+      const face = faceHit(b, e);
+      if (face) onPickPlane({ kind: 'face', boardId: b.id, face, offset: 0 });
     } else if (addingTo) {
       dispatch({ type: 'setPartAssembly', boardId: b.id, assemblyId: b.assemblyId === addingTo ? null : addingTo });
     } else if (picking) {
@@ -258,7 +276,8 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
       return;
     }
     if (mate) return mateHover(b, e);
-    if (!picking || !e.face) return;
+    if ((!picking && !planePick) || !e.face) return;
+    if (hoverPlane) setHoverPlane(null);
     const face = faceHit(b, e)!;
     if (hover?.boardId !== b.id || hover.face.axis !== face.axis || hover.face.side !== face.side) {
       setHover({ boardId: b.id, face });
@@ -267,7 +286,16 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
   const onLeave = () => {
     if (measure?.hover) setMeasure({ ...measure, hover: null });
     if (mate?.hover) setMate({ ...mate, hover: null });
-    if (picking) setHover(null);
+    if (picking || planePick) setHover(null);
+  };
+  const onPlaneClick = (pl: Plane, e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    if (picking) {
+      dispatch({ type: 'select', id: pl.id });
+      setSketch(freshSketch(project, pl.id, pl.face, sketch!.tool));
+    } else if (planePick) {
+      onPickPlane({ kind: 'offset', planeId: pl.id, offset: unit === 'in' ? 4 * 25.4 : 100 });
+    }
   };
   const boardMesh = (b: Board, origin?: Vec3) => (
     <BoardMesh
@@ -275,8 +303,8 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
       board={b}
       origin={origin}
       color={materialFor(project, b.material).color}
-      selected={!sketch && (b.id === selectedId || (!!selectedAssembly && b.assemblyId === selectedAssembly.id) || (!!addingTo && b.assemblyId === addingTo))}
-      dimmed={(!!sketchBoard && b.id !== sketchBoard.id) || (!!addingTo && b.assemblyId !== addingTo)}
+      selected={!sketch && (b.id === selectedId || (!!selTree && !!b.assemblyId && selTree.has(b.assemblyId)) || (!!addTree && !!b.assemblyId && addTree.has(b.assemblyId)))}
+      dimmed={(!!sketchBoard && b.id !== sketchBoard.id) || (!!addTree && !(b.assemblyId && addTree.has(b.assemblyId)))}
       onClick={(e) => onBoardClick(b, e)}
       onHover={(e) => onBoardHover(b, e)}
       onLeave={onLeave}
@@ -318,10 +346,10 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
     <Canvas
       // Lets the browser tests find things in the 3D scene.
       onCreated={(s) => ((window as unknown as { __r3f: unknown }).__r3f = s)}
-      className={`viewport${picking ? ' picking' : ''}${measure ? ' measuring' : ''}${mate ? ' mating' : ''}${addingTo ? ' adding' : ''}${rotating ? ' rotating' : ''}`}
+      className={`viewport${picking || planePick ? ' picking' : ''}${measure ? ' measuring' : ''}${mate ? ' mating' : ''}${addingTo ? ' adding' : ''}${rotating ? ' rotating' : ''}`}
       camera={{ position: [1400, 1100, 1600], fov: 40, near: 5, far: 50000 }}
       onPointerMissed={(e) => {
-        if (e.button === 0 && !sketch) dispatch({ type: 'select', id: null });
+        if (e.button === 0 && !sketch && !planePick) dispatch({ type: 'select', id: null });
       }}
     >
       <color attach="background" args={['#f4f1ec']} />
@@ -348,7 +376,22 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
         </group>
       )}
 
-      {picking && hover && solids.some((x) => x.id === hover.boardId) && (
+      {shownPlanes.map((pl) => (
+        <PlaneMesh
+          key={pl.id}
+          plane={pl}
+          lit={hoverPlane === pl.id || (!picking && !planePick)}
+          onClick={(e) => onPlaneClick(pl, e)}
+          onHover={(e) => {
+            e.stopPropagation();
+            if (hover) setHover(null);
+            if (hoverPlane !== pl.id) setHoverPlane(pl.id);
+          }}
+          onLeave={() => setHoverPlane(null)}
+          pickable={picking || planePick}
+        />
+      ))}
+      {(picking || planePick) && hover && !hoverPlane && solids.some((x) => x.id === hover.boardId) && (
         <FaceHighlight board={solids.find((x) => x.id === hover.boardId)!} face={hover.face} />
       )}
       {mate?.hover && solids.some((x) => x.id === mate.hover!.id) && (
@@ -364,6 +407,9 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
         </>
       )}
 
+      {sketchBoard && isPlane(sketchBoard) && sketch?.face && (
+        <PlaneMesh plane={sketchBoard} lit={false} pickable={false} onClick={() => undefined} onHover={() => undefined} onLeave={() => undefined} />
+      )}
       {sketchBoard && sketch?.face && (
         <SketchLayer board={sketchBoard} sketch={sketch} unit={unit} setSketch={setSketch} project={project} dispatch={dispatch} />
       )}
@@ -715,6 +761,68 @@ function faceQuad(board: Solid, face: FaceRef, margin: number, lift: number): Bu
   return g;
 }
 
+/** How big a plane with no size of its own (Front, Top, Right) is drawn, mm. */
+const PLANE_DRAW = 1200;
+
+/**
+ * A reference plane, drawn like SolidWorks does: a see-through square with a
+ * border and its name. Planes with no size are drawn centred on their origin.
+ */
+function PlaneMesh({
+  plane,
+  lit,
+  pickable,
+  onClick,
+  onHover,
+  onLeave,
+}: {
+  plane: Plane;
+  lit: boolean;
+  pickable: boolean;
+  onClick: (e: ThreeEvent<MouseEvent>) => void;
+  onHover: (e: ThreeEvent<PointerEvent>) => void;
+  onLeave: () => void;
+}) {
+  const [fu, fv] = faceSize(plane, plane.face);
+  const sized = fu > 1 && fv > 1;
+  const [u0, v0, u1, v1] = sized ? [0, 0, fu, fv] : [-PLANE_DRAW / 2, -PLANE_DRAW / 2, PLANE_DRAW / 2, PLANE_DRAW / 2];
+  const corners = useMemo(
+    () => [
+      facePointWorld(plane, plane.face, u0, v0),
+      facePointWorld(plane, plane.face, u1, v0),
+      facePointWorld(plane, plane.face, u1, v1),
+      facePointWorld(plane, plane.face, u0, v1),
+    ],
+    [plane, u0, v0, u1, v1],
+  );
+  const geometry = useMemo(() => {
+    const g = new BufferGeometry();
+    g.setAttribute('position', new BufferAttribute(new Float32Array(corners.flat()), 3));
+    g.setIndex([0, 1, 2, 0, 2, 3]);
+    return g;
+  }, [corners]);
+  useEffect(() => () => geometry.dispose(), [geometry]);
+  const color = lit ? '#2f6fd6' : '#7c93b8';
+  return (
+    <group>
+      <mesh
+        geometry={geometry}
+        raycast={pickable ? undefined : () => null}
+        onClick={onClick}
+        onPointerMove={onHover}
+        onPointerOut={onLeave}
+        renderOrder={2}
+      >
+        <meshBasicMaterial color={color} transparent opacity={lit ? 0.22 : 0.08} side={DoubleSide} depthWrite={false} />
+      </mesh>
+      <Line raycast={() => null} points={[...corners, corners[0]]} color={color} lineWidth={lit ? 2 : 1} />
+      <Html position={corners[3]} style={{ pointerEvents: 'none' }} zIndexRange={[12, 0]}>
+        <div className={`plane-tag${lit ? ' lit' : ''}`}>{plane.name}</div>
+      </Html>
+    </group>
+  );
+}
+
 function FaceHighlight({ board, face, color = '#2f6fd6' }: { board: Solid; face: FaceRef; color?: string }) {
   const geometry = useMemo(() => faceQuad(board, face, 0, 0.4), [board, face]);
   return (
@@ -734,7 +842,8 @@ function AimAtFace({ board, face }: { board: Board; face: FaceRef }) {
     const [fu, fv] = faceSize(board, face);
     const center = facePointWorld(board, face, fu / 2, fv / 2);
     const n = faceNormalWorld(board, face);
-    const dist = Math.max(fu, fv, 150) * 1.9;
+    // A plane has no size of its own: step back far enough to draw a cabinet on it.
+    const dist = Math.max(fu, fv, isPlane(board) ? 900 : 150) * 1.9;
     // Nudge off the exact pole so the orbit camera keeps its up direction.
     const nudge = Math.abs(n[1]) > 0.5 ? 0.02 * dist : 0;
     c.target.set(center[0], center[1], center[2]);
@@ -815,7 +924,7 @@ function SketchLayer({
   dispatch: (a: Action) => void;
 }) {
   const face = sketch.face!;
-  const plane = useMemo(() => faceQuad(board, face, 600, 0.5), [board, face]);
+  const plane = useMemo(() => faceQuad(board, face, isPlane(board) ? 5000 : 600, 0.5), [board, face]);
   const faceOnly = useMemo(() => faceQuad(board, face, 0, 0.45), [board, face]);
   const start = useRef<[number, number] | null>(null);
   const [cursor, setCursor] = useState<P2 | null>(null);
