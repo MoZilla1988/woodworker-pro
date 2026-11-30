@@ -1,4 +1,5 @@
 import { MM_PER_INCH, formatLength, type UnitSystem } from './units';
+import { assemblyPath } from './assembly';
 import { materialFor, type Board, type Project, type StockKind } from './model';
 import { cutSummary } from './faces';
 
@@ -58,7 +59,7 @@ function cutKey(b: Board): string {
  */
 export function buildCutList(project: Project): CutListRow[] {
   const rows = new Map<string, CutListRow>();
-  const assemblyName = (b: Board) => project.assemblies?.find((a) => a.id === b.assemblyId)?.name ?? '';
+  const assemblyName = (b: Board) => (b.assemblyId ? assemblyPath(project, b.assemblyId) : '');
   for (const b of project.boards) {
     const k = [b.material, key(b.thickness), key(b.width), key(b.length), cutKey(b), assemblyName(b)].join('|');
     const row = rows.get(k);

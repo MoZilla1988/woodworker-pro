@@ -220,11 +220,45 @@ export interface Mate {
   aligned?: boolean;
 }
 
-/** A named group of parts that move together and are held together by mates. */
+/**
+ * A named group of parts that move together and are held together by mates.
+ * An assembly can sit inside a bigger one as a sub-assembly (`parentId`),
+ * like a drawer inside a vanity: it moves as one unit in its parent, and the
+ * parent's mates move it whole.
+ */
 export interface Assembly {
   id: string;
   name: string;
   mates: Mate[];
+  /** The assembly this one sits inside, if it is a sub-assembly. */
+  parentId?: string;
+  /** Fixed in its parent assembly, like a fixed part: the parent's mates never move it. */
+  fixed?: boolean;
+}
+
+/**
+ * How a reference plane is placed, like SolidWorks' planes:
+ * - "standard": one of the three planes through the origin.
+ * - "offset": parallel to another plane, `offset` mm along its normal.
+ * - "face": on a face of a part, `offset` mm out from it. It follows the part.
+ */
+export type PlaneRef =
+  | { kind: 'standard'; which: 'front' | 'top' | 'right' }
+  | { kind: 'offset'; planeId: string; offset: number }
+  | { kind: 'face'; boardId: string; face: FaceRef; offset: number };
+
+/**
+ * A flat reference plane to sketch on in free space. It is a block with no
+ * thickness, so sketches on a plane work exactly like sketches on a board
+ * face: (0, 0) is its low corner. The standard planes have no size at all, so
+ * their (0, 0) is the origin; a plane made on a face is the size of the face. Planes are never parts: they are not in the
+ * cut list. `material` is what parts extruded from its sketches are made of.
+ */
+export interface Plane extends Board {
+  kind: 'plane';
+  ref: PlaneRef;
+  /** The side sketches go on; extrudes come out of it along its normal. */
+  face: FaceRef;
 }
 
 export interface Project {
@@ -238,6 +272,11 @@ export interface Project {
   walls?: Wall[];
   /** Named groups of parts; parts point at theirs with `assemblyId`. */
   assemblies?: Assembly[];
+  /**
+   * Reference planes. The Front, Top and Right planes are always there (see
+   * planes.ts); they are only stored once something is sketched on them.
+   */
+  planes?: Plane[];
 }
 
 export const DEFAULT_MATERIALS: Material[] = [

@@ -83,13 +83,23 @@ export function boxCentre(b: Box): Vec3 {
   return [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2];
 }
 
+/** Every part of an assembly and of the sub-assemblies inside it. */
+function partsInTree(project: Project, id: string): Board[] {
+  const ids = new Set([id]);
+  for (let grew = true; grew; ) {
+    grew = false;
+    for (const a of project.assemblies ?? []) if (a.parentId && ids.has(a.parentId) && !ids.has(a.id)) (ids.add(a.id), (grew = true));
+  }
+  return project.boards.filter((b) => !!b.assemblyId && ids.has(b.assemblyId));
+}
+
 /**
  * The parts a rotate acts on: one part, or every part of an assembly.
  * Empty when the id is neither.
  */
 export function rotateTargets(project: Project, id: string): Board[] {
   const asm = project.assemblies?.some((a) => a.id === id);
-  return asm ? project.boards.filter((b) => b.assemblyId === id) : project.boards.filter((b) => b.id === id);
+  return asm ? partsInTree(project, id) : project.boards.filter((b) => b.id === id);
 }
 
 /** The point a part or an assembly turns about: the middle of its box. */
