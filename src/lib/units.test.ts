@@ -27,7 +27,14 @@ describe('parseLength', () => {
     expect(parseLength('3/4', 'mm')).toBeCloseTo(0.75 * IN);
   });
 
-  it.each(['', 'abc', '3/0', '1/2/3', '-'])('rejects %j', (text) => {
+  it('accepts a leading minus for positions', () => {
+    expect(parseLength('-12', 'in')).toBeCloseTo(-12 * IN);
+    expect(parseLength('-1 1/2"', 'in')).toBeCloseTo(-1.5 * IN);
+    expect(parseLength('- 25mm', 'in')).toBe(-25);
+    expect(parseLength('-4', 'mm')).toBe(-4);
+  });
+
+  it.each(['', 'abc', '3/0', '1/2/3', '-', '--2'])('rejects %j', (text) => {
     expect(parseLength(text, 'in')).toBeNull();
   });
 });

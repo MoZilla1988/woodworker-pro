@@ -12,6 +12,8 @@ export interface CutListRow {
   names: string[];
   /** Holes, pockets and cutouts, e.g. "2 holes, 1 pocket". */
   notes: string;
+  /** The assembly the parts belong to, or '' for loose parts. */
+  assembly: string;
 }
 
 export interface MaterialTotal {
@@ -56,8 +58,9 @@ function cutKey(b: Board): string {
  */
 export function buildCutList(project: Project): CutListRow[] {
   const rows = new Map<string, CutListRow>();
+  const assemblyName = (b: Board) => project.assemblies?.find((a) => a.id === b.assemblyId)?.name ?? '';
   for (const b of project.boards) {
-    const k = [b.material, key(b.thickness), key(b.width), key(b.length), cutKey(b)].join('|');
+    const k = [b.material, key(b.thickness), key(b.width), key(b.length), cutKey(b), assemblyName(b)].join('|');
     const row = rows.get(k);
     if (row) {
       row.quantity += 1;
@@ -72,6 +75,7 @@ export function buildCutList(project: Project): CutListRow[] {
         length: b.length,
         names: [b.name],
         notes: cutSummary(b),
+        assembly: assemblyName(b),
       });
     }
   }
@@ -99,12 +103,19 @@ export function materialTotals(rows: CutListRow[]): MaterialTotal[] {
   return [...totals.values()];
 }
 
+/** Whether any part is in an assembly, so the list needs an Assembly column. */
+export function hasAssemblies(rows: CutListRow[]): boolean {
+  return rows.some((r) => r.assembly);
+}
+
 export function cutListCsv(rows: CutListRow[], unit: UnitSystem): string {
-  const header = ['Qty', 'Part', 'Material', 'Thickness', 'Width', 'Length', 'Notes'];
+  const withAsm = hasAssemblies(rows);
+  const header = ['Qty', 'Part', ...(withAsm ? ['Assembly'] : []), 'Material', 'Thickness', 'Width', 'Length', 'Notes'];
   const lines = rows.map((r) =>
     [
       String(r.quantity),
       r.names.join(' / '),
+      ...(withAsm ? [r.assembly] : []),
       r.material,
       formatLength(r.thickness, unit),
       formatLength(r.width, unit),

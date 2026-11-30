@@ -71,3 +71,18 @@ describe('cutListCsv', () => {
     );
   });
 });
+
+describe('assemblies in the cut list', () => {
+  it('keeps identical parts from different assemblies on separate rows and adds a column', async () => {
+    const { createAssembly } = await import('./assembly');
+    const p = newProject();
+    const mk = (id: string) => ({ id, name: id, material: 'Pine', length: 500, width: 100, thickness: 19, position: [0, 0, 0] as [number, number, number], orientation: ORIENTATIONS.flat });
+    p.boards = [mk('a'), mk('b'), mk('c')];
+    const { project } = createAssembly(p, ['a', 'b'], 'Vanity');
+    const rows = buildCutList(project);
+    expect(rows.map((r) => [r.quantity, r.assembly])).toEqual(expect.arrayContaining([[2, 'Vanity'], [1, '']]));
+    const csv = cutListCsv(rows, 'mm');
+    expect(csv.split('\r\n')[0]).toBe('Qty,Part,Assembly,Material,Thickness,Width,Length,Notes');
+    expect(cutListCsv(buildCutList(p), 'mm').split('\r\n')[0]).toBe('Qty,Part,Material,Thickness,Width,Length,Notes');
+  });
+});

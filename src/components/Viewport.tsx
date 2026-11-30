@@ -27,11 +27,16 @@ import {
   newId,
   worldSize,
   type Board,
+  type Box,
   type FaceRef,
   type ProfilePoint,
   type Project,
   type SketchShape,
+  type Solid,
+  type Wall,
 } from '../lib/model';
+import { assemblyBox, checkMate, findAssembly, makeMate } from '../lib/assembly';
+import type { MateState } from './AssemblyPanel';
 import { repeatShape, type Repeat } from '../lib/pattern';
 import { arcRadius, bulgeThrough, sampleProfile, shapeToProfile, type P2 } from '../lib/profile';
 import { snapPosition } from '../lib/snap';
@@ -85,6 +90,11 @@ interface Props {
   setSketch: (s: SketchState | null) => void;
   measure: MeasureState | null;
   setMeasure: (m: MeasureState | null) => void;
+  /** A mate being picked, or null. */
+  mate: MateState | null;
+  setMate: (m: MateState | null) => void;
+  /** The assembly that clicked parts join (or leave), or null. */
+  addingTo: string | null;
   dispatch: (a: Action) => void;
 }
 
@@ -98,26 +108,83 @@ function mmPerPixel(camera: Camera, point: Vec3, viewHeight: number): number {
   return (2 * dist * Math.tan(fov / 2)) / viewHeight;
 }
 
-export function Viewport({ project, selectedId, unit, sketch, setSketch, measure, setMeasure, dispatch }: Props) {
+export function Viewport({ project, selectedId, unit, sketch, setSketch, measure, setMeasure, mate, setMate, addingTo, dispatch }: Props) {
   const [selectedGroup, setSelectedGroup] = useState<Group | null>(null);
+  const [asmGroup, setAsmGroup] = useState<Group | null>(null);
   const [hover, setHover] = useState<{ boardId: string; face: FaceRef } | null>(null);
   const selected = project.boards.find((b) => b.id === selectedId) ?? null;
+  const walls = project.walls ?? [];
+  const selectedWall = walls.find((w) => w.id === selectedId) ?? null;
+  const selectedAssembly = selectedId ? findAssembly(project, selectedId) ?? null : null;
+  const asmBox = selectedAssembly ? assemblyBox(project, selectedAssembly.id) : null;
   const picking = sketch !== null && sketch.boardId === null;
   const sketchBoard = sketch?.boardId ? project.boards.find((b) => b.id === sketch.boardId) ?? null : null;
   const view = useRef<{ camera: Camera; height: number } | null>(null);
+  const solids: Solid[] = [...project.boards, ...walls];
 
   useEffect(() => {
-    if (!picking) setHover(null);
-  }, [picking]);
+    if (!picking && !mate) setHover(null);
+  }, [picking, mate]);
 
-  /** Where the tape measure lands for a pointer event on a board. */
-  const measurePoint = (b: Board, e: ThreeEvent<PointerEvent | MouseEvent>): MeasurePoint | null => {
+  /** Where the tape measure lands for a pointer event on a board or wall. */
+  const measurePoint = (b: Solid, e: ThreeEvent<PointerEvent | MouseEvent>): MeasurePoint | null => {
     const n = e.face?.normal;
     if (!n || !view.current) return null;
     const hit: Vec3 = [e.point.x, e.point.y, e.point.z];
     const face = faceFromNormal(b, [n.x, n.y, n.z]);
-    return snapMeasure(project.boards, b, face, hit, SNAP_PX * mmPerPixel(view.current.camera, hit, view.current.height));
+    return snapMeasure(solids, b, face, hit, SNAP_PX * mmPerPixel(view.current.camera, hit, view.current.height));
   };
+
+  /** Which face of a board or wall a pointer event hit. */
+  const faceHit = (b: Solid, e: ThreeEvent<PointerEvent | MouseEvent>): FaceRef | null => {
+    const n = e.face?.normal;
+    return n ? faceFromNormal(b, [n.x, n.y, n.z]) : null;
+  };
+
+  /** A click on a board or wall while a mate is being picked. */
+  const mateClick = (s: Solid, e: ThreeEvent<MouseEvent>) => {
+    if (!mate) return;
+    const face = faceHit(s, e);
+    if (!face) return;
+    if (!mate.part) {
+      const board = project.boards.find((b) => b.id === s.id);
+      if (!board || board.assemblyId !== mate.assemblyId) {
+        setMate({ ...mate, error: 'First click a face on a part that is in this assembly.' });
+        return;
+      }
+      setMate({ ...mate, part: { id: s.id, face }, error: null });
+      return;
+    }
+    const part = project.boards.find((b) => b.id === mate.part!.id);
+    if (!part) return;
+    const r = makeMate(part, mate.part.face, s, face);
+    if ('error' in r) {
+      setMate({ ...mate, error: r.error });
+      return;
+    }
+    dispatch({ type: 'addMate', assemblyId: mate.assemblyId, mate: r.mate });
+    setMate(null);
+  };
+
+  /** Hovering a face while picking a mate shows whether it can be used. */
+  const mateHover = (s: Solid, e: ThreeEvent<PointerEvent>) => {
+    if (!mate) return;
+    const face = faceHit(s, e);
+    if (!face) return;
+    if (hover?.boardId !== s.id || hover.face.axis !== face.axis || hover.face.side !== face.side) setHover({ boardId: s.id, face });
+    const h = { id: s.id, face };
+    if (mate.hover?.id !== h.id || mate.hover.face.axis !== face.axis || mate.hover.face.side !== face.side) setMate({ ...mate, hover: h });
+  };
+
+  /** Whether the hovered face can finish the mate; drives the highlight colour. */
+  const hoverOk = (() => {
+    if (!mate || !hover) return true;
+    const s = solids.find((x) => x.id === hover.boardId);
+    if (!s) return true;
+    if (!mate.part) return project.boards.some((b) => b.id === s.id && b.assemblyId === mate.assemblyId);
+    const part = project.boards.find((b) => b.id === mate.part!.id);
+    return !!part && checkMate(part, mate.part.face, s, hover.face).ok;
+  })();
   const samePoint = (a: MeasurePoint | null, b: MeasurePoint | null) =>
     a === b || (!!a && !!b && a.kind === b.kind && a.p.every((v, i) => Math.abs(v - b.p[i]) < 1e-6));
 
@@ -128,11 +195,69 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
     .filter((b) => !hiddenIds.has(b.id))
     .map((b) => (uses.cut && b.id === sketch?.boardId ? { ...b, cuts: (b.cuts ?? []).filter((c) => c.id !== uses.cut!.id) } : b));
 
+  const onBoardClick = (b: Board, e: ThreeEvent<MouseEvent>) => {
+    e.stopPropagation();
+    if (measure) {
+      const pt = measurePoint(b, e);
+      if (!pt) return;
+      if (!measure.from) setMeasure({ ...measure, from: pt });
+      else {
+        dispatch({ type: 'addDimension', dimension: { id: newId(), a: measure.from.p, b: pt.p } });
+        setMeasure({ ...measure, from: null });
+      }
+    } else if (mate) {
+      mateClick(b, e);
+    } else if (addingTo) {
+      dispatch({ type: 'setPartAssembly', boardId: b.id, assemblyId: b.assemblyId === addingTo ? null : addingTo });
+    } else if (picking) {
+      const face = faceHit(b, e);
+      if (!face) return;
+      dispatch({ type: 'select', id: b.id });
+      setSketch(freshSketch(project, b.id, face, sketch!.tool));
+    } else if (!sketch) {
+      dispatch({ type: 'select', id: b.id });
+    }
+  };
+  const onBoardHover = (b: Board, e: ThreeEvent<PointerEvent>) => {
+    if (measure) {
+      const pt = measurePoint(b, e);
+      if (!samePoint(pt, measure.hover)) setMeasure({ ...measure, hover: pt });
+      return;
+    }
+    if (mate) return mateHover(b, e);
+    if (!picking || !e.face) return;
+    const face = faceHit(b, e)!;
+    if (hover?.boardId !== b.id || hover.face.axis !== face.axis || hover.face.side !== face.side) {
+      setHover({ boardId: b.id, face });
+    }
+  };
+  const onLeave = () => {
+    if (measure?.hover) setMeasure({ ...measure, hover: null });
+    if (mate?.hover) setMate({ ...mate, hover: null });
+    if (picking || mate) setHover(null);
+  };
+  const boardMesh = (b: Board, offset?: Vec3) => (
+    <BoardMesh
+      key={b.id}
+      board={b}
+      offset={offset}
+      color={materialFor(project, b.material).color}
+      selected={!sketch && (b.id === selectedId || (!!selectedAssembly && b.assemblyId === selectedAssembly.id) || (!!addingTo && b.assemblyId === addingTo))}
+      dimmed={(!!sketchBoard && b.id !== sketchBoard.id) || (!!addingTo && b.assemblyId !== addingTo)}
+      groupRef={b.id === selectedId ? setSelectedGroup : undefined}
+      onClick={(e) => onBoardClick(b, e)}
+      onHover={(e) => onBoardHover(b, e)}
+      onLeave={onLeave}
+    />
+  );
+  // Parts of the selected assembly sit in one group so they drag together.
+  const inAsm = (b: Board) => !!selectedAssembly && b.assemblyId === selectedAssembly.id && !!asmBox;
+
   return (
     <Canvas
       // Lets the browser tests find things in the 3D scene.
       onCreated={(s) => ((window as unknown as { __r3f: unknown }).__r3f = s)}
-      className={`viewport${picking ? ' picking' : ''}${measure ? ' measuring' : ''}`}
+      className={`viewport${picking ? ' picking' : ''}${measure ? ' measuring' : ''}${mate ? ' mating' : ''}${addingTo ? ' adding' : ''}`}
       camera={{ position: [1400, 1100, 1600], fov: 40, near: 5, far: 50000 }}
       onPointerMissed={(e) => {
         if (e.button === 0 && !sketch) dispatch({ type: 'select', id: null });
@@ -153,56 +278,46 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
         infiniteGrid
       />
 
-      {shown.map((b) => (
-        <BoardMesh
-          key={b.id}
-          board={b}
-          color={materialFor(project, b.material).color}
-          selected={!sketch && b.id === selectedId}
-          dimmed={!!sketchBoard && b.id !== sketchBoard.id}
-          groupRef={b.id === selectedId ? setSelectedGroup : undefined}
+      {shown.filter((b) => !inAsm(b)).map((b) => boardMesh(b))}
+      {asmBox && (
+        <group ref={setAsmGroup} position={asmBox.min}>
+          {shown.filter(inAsm).map((b) => boardMesh(b, [b.position[0] - asmBox.min[0], b.position[1] - asmBox.min[1], b.position[2] - asmBox.min[2]]))}
+        </group>
+      )}
+      {walls.map((w) => (
+        <WallMesh
+          key={w.id}
+          wall={w}
+          selected={w.id === selectedId}
+          groupRef={w.id === selectedId ? setSelectedGroup : undefined}
           onClick={(e) => {
             e.stopPropagation();
             if (measure) {
-              const pt = measurePoint(b, e);
+              const pt = measurePoint(w, e);
               if (!pt) return;
               if (!measure.from) setMeasure({ ...measure, from: pt });
               else {
                 dispatch({ type: 'addDimension', dimension: { id: newId(), a: measure.from.p, b: pt.p } });
                 setMeasure({ ...measure, from: null });
               }
-            } else if (picking) {
-              const n = e.face?.normal;
-              if (!n) return;
-              const face = faceFromNormal(b, [n.x, n.y, n.z]);
-              dispatch({ type: 'select', id: b.id });
-              setSketch(freshSketch(project, b.id, face, sketch!.tool));
-            } else if (!sketch) {
-              dispatch({ type: 'select', id: b.id });
-            }
+            } else if (mate) mateClick(w, e);
+            else if (!sketch && !addingTo) dispatch({ type: 'select', id: w.id });
           }}
           onHover={(e) => {
             if (measure) {
-              const pt = measurePoint(b, e);
+              const pt = measurePoint(w, e);
               if (!samePoint(pt, measure.hover)) setMeasure({ ...measure, hover: pt });
-              return;
-            }
-            if (!picking || !e.face) return;
-            const n = e.face.normal;
-            const face = faceFromNormal(b, [n.x, n.y, n.z]);
-            if (hover?.boardId !== b.id || hover.face.axis !== face.axis || hover.face.side !== face.side) {
-              setHover({ boardId: b.id, face });
-            }
+            } else if (mate) mateHover(w, e);
           }}
-          onLeave={() => {
-            if (measure?.hover) setMeasure({ ...measure, hover: null });
-            if (picking) setHover(null);
-          }}
+          onLeave={onLeave}
         />
       ))}
 
-      {picking && hover && (
-        <FaceHighlight board={project.boards.find((b) => b.id === hover.boardId)!} face={hover.face} />
+      {(picking || mate) && hover && solids.some((x) => x.id === hover.boardId) && (
+        <FaceHighlight board={solids.find((x) => x.id === hover.boardId)!} face={hover.face} color={hoverOk ? '#2f6fd6' : '#c0392b'} />
+      )}
+      {mate?.part && solids.some((x) => x.id === mate.part!.id) && (
+        <FaceHighlight board={solids.find((x) => x.id === mate.part!.id)!} face={mate.part.face} color="#2e8b57" />
       )}
 
       {sketchBoard && sketch?.face && (
@@ -213,8 +328,29 @@ export function Viewport({ project, selectedId, unit, sketch, setSketch, measure
       <Dimensions dims={project.dimensions ?? []} unit={unit} dispatch={dispatch} />
       {measure && <MeasureLayer measure={measure} unit={unit} />}
 
-      {!sketch && !measure && selected && selectedGroup && (
-        <MoveHandle board={selected} group={selectedGroup} project={project} dispatch={dispatch} />
+      {!sketch && !measure && !mate && !addingTo && selected && selectedGroup && (
+        <MoveHandle
+          box={boardBox(selected)}
+          group={selectedGroup}
+          others={solids.filter((x) => x.id !== selected.id).map(boardBox)}
+          onMove={(p) => dispatch({ type: 'update', id: selected.id, patch: { position: p } })}
+        />
+      )}
+      {!sketch && !measure && !mate && !addingTo && selectedWall && selectedGroup && (
+        <MoveHandle
+          box={boardBox(selectedWall)}
+          group={selectedGroup}
+          others={solids.filter((x) => x.id !== selectedWall.id).map(boardBox)}
+          onMove={(p) => dispatch({ type: 'updateWall', id: selectedWall.id, patch: { position: p } })}
+        />
+      )}
+      {!sketch && !measure && !mate && !addingTo && selectedAssembly && asmBox && asmGroup && (
+        <MoveHandle
+          box={asmBox}
+          group={asmGroup}
+          others={solids.filter((x) => !('assemblyId' in x && (x as Board).assemblyId === selectedAssembly.id)).map(boardBox)}
+          onMove={(p) => dispatch({ type: 'moveAssembly', id: selectedAssembly.id, delta: [p[0] - asmBox.min[0], p[1] - asmBox.min[1], p[2] - asmBox.min[2]] })}
+        />
       )}
 
       <OrbitControls makeDefault target={[300, 200, 0]} enableRotate={!sketch?.face} />
@@ -268,6 +404,7 @@ function useCutGeometry(board: Board): { solid: BufferGeometry; edges: BufferGeo
 
 function BoardMesh({
   board,
+  offset,
   color,
   selected,
   dimmed,
@@ -277,6 +414,8 @@ function BoardMesh({
   onLeave,
 }: {
   board: Board;
+  /** Where to draw the board, when it sits inside a parent group (defaults to its world position). */
+  offset?: Vec3;
   color: string;
   selected: boolean;
   dimmed: boolean;
@@ -300,7 +439,7 @@ function BoardMesh({
   );
 
   return (
-    <group ref={groupRef} position={board.position}>
+    <group ref={groupRef} position={offset ?? board.position}>
       {cutGeometry ? (
         <group key={cutGeometry.solid.uuid}>
           <mesh geometry={cutGeometry.solid} onClick={onClick} onPointerMove={onHover} onPointerOut={onLeave}>
@@ -326,21 +465,51 @@ function BoardMesh({
   );
 }
 
-/** Arrow handles that move the selected board, snapping to nearby faces. */
-function MoveHandle({
-  board,
-  group,
-  project,
-  dispatch,
+/** A wall: a plain grey block that parts snap to and assemblies attach to. */
+function WallMesh({
+  wall,
+  selected,
+  groupRef,
+  onClick,
+  onHover,
+  onLeave,
 }: {
-  board: Board;
-  group: Group;
-  project: Project;
-  dispatch: (a: Action) => void;
+  wall: Wall;
+  selected: boolean;
+  groupRef?: (g: Group | null) => void;
+  onClick: (e: ThreeEvent<MouseEvent>) => void;
+  onHover: (e: ThreeEvent<PointerEvent>) => void;
+  onLeave: () => void;
 }) {
-  const size = worldSize(board);
+  const size = worldSize(wall);
+  return (
+    <group ref={groupRef} position={wall.position}>
+      <mesh position={[size[0] / 2, size[1] / 2, size[2] / 2]} onClick={onClick} onPointerMove={onHover} onPointerOut={onLeave}>
+        <boxGeometry args={size} />
+        <meshStandardMaterial color="#d8d3cb" roughness={0.95} emissive={selected ? '#2f6fd6' : '#000'} emissiveIntensity={selected ? 0.2 : 0} />
+        <Edges color={selected ? '#1d4fa3' : '#9a948a'} lineWidth={selected ? 2 : 1} />
+      </mesh>
+    </group>
+  );
+}
+
+/** Arrow handles that move a board, a wall or a whole assembly, snapping to nearby faces. */
+function MoveHandle({
+  box,
+  group,
+  others,
+  onMove,
+}: {
+  /** The box being moved, at its current place. */
+  box: Box;
+  group: Group;
+  /** Boxes it snaps to. */
+  others: Box[];
+  /** Called with the new min corner when the drag ends. */
+  onMove: (min: Vec3) => void;
+}) {
+  const size: Vec3 = [box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]];
   const dragging = useRef(false);
-  const others = project.boards.filter((b) => b.id !== board.id).map(boardBox);
 
   const snapped = (): Vec3 => {
     const min: Vec3 = [group.position.x, group.position.y, group.position.z];
@@ -362,16 +531,15 @@ function MoveHandle({
       onMouseUp={() => {
         dragging.current = false;
         const p = snapped().map((v) => Math.round(v * 100) / 100) as Vec3;
-        if (p.some((v, i) => v !== board.position[i])) {
-          dispatch({ type: 'update', id: board.id, patch: { position: p } });
-        }
+        if (p.some((v, i) => Math.abs(v - box.min[i]) > 1e-6)) onMove(p);
+        else group.position.set(box.min[0], box.min[1], box.min[2]);
       }}
     />
   );
 }
 
 /** A flat quad over a face, from sketch coordinates. */
-function faceQuad(board: Board, face: FaceRef, margin: number, lift: number): BufferGeometry {
+function faceQuad(board: Solid, face: FaceRef, margin: number, lift: number): BufferGeometry {
   const [fu, fv] = faceSize(board, face);
   const corners = [
     facePointWorld(board, face, -margin, -margin, lift),
@@ -385,11 +553,11 @@ function faceQuad(board: Board, face: FaceRef, margin: number, lift: number): Bu
   return g;
 }
 
-function FaceHighlight({ board, face }: { board: Board; face: FaceRef }) {
+function FaceHighlight({ board, face, color = '#2f6fd6' }: { board: Solid; face: FaceRef; color?: string }) {
   const geometry = useMemo(() => faceQuad(board, face, 0, 0.4), [board, face]);
   return (
     <mesh geometry={geometry} raycast={() => null}>
-      <meshBasicMaterial color="#2f6fd6" transparent opacity={0.35} side={DoubleSide} depthWrite={false} />
+      <meshBasicMaterial color={color} transparent opacity={0.35} side={DoubleSide} depthWrite={false} />
     </mesh>
   );
 }

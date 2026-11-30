@@ -12,6 +12,23 @@ import {
   type Sketch,
 } from './model';
 import { addDimension, clearDimensions, removeDimension, type Dimension } from './measure';
+import {
+  addMate,
+  addWall,
+  createAssembly,
+  deleteAssembly,
+  deleteMate,
+  deleteWall,
+  moveAssembly,
+  newWall,
+  pruneMates,
+  renameAssembly,
+  setPartAssembly,
+  solveMates,
+  updateMate,
+  updateWall,
+} from './assembly';
+import type { Mate, Wall } from './model';
 import type { UnitSystem } from './units';
 
 export interface AppState {
@@ -40,6 +57,21 @@ export type Action =
   | { type: 'removeDimension'; id: string }
   | { type: 'clearDimensions' }
   | { type: 'update'; id: string; patch: Partial<Board> }
+  /** Stand a wall behind the model. */
+  | { type: 'addWall' }
+  | { type: 'updateWall'; id: string; patch: Partial<Wall> }
+  | { type: 'deleteWall'; id: string }
+  /** Group parts into a new assembly and select it. */
+  | { type: 'createAssembly'; boardIds: string[]; name?: string }
+  | { type: 'renameAssembly'; id: string; name: string }
+  /** Put a part in an assembly, or take it out (null). */
+  | { type: 'setPartAssembly'; boardId: string; assemblyId: string | null }
+  | { type: 'deleteAssembly'; id: string; keepParts: boolean }
+  /** Shift every part of an assembly by the same amount, mm. */
+  | { type: 'moveAssembly'; id: string; delta: [number, number, number] }
+  | { type: 'addMate'; assemblyId: string; mate: Mate }
+  | { type: 'updateMate'; assemblyId: string; mateId: string; patch: Partial<Pick<Mate, 'offset' | 'kind'>> }
+  | { type: 'deleteMate'; assemblyId: string; mateId: string }
   | { type: 'delete'; id: string }
   | { type: 'duplicate'; id: string }
   | { type: 'turn'; id: string }
@@ -54,10 +86,11 @@ const HISTORY_LIMIT = 100;
 const STORAGE_KEY = 'woodworker-pro:autosave';
 const UNIT_KEY = 'woodworker-pro:unit';
 
+/** Keep a change, solving mates so parts held to each other or to a wall stay put. */
 function commit(state: AppState, project: Project, selectedId = state.selectedId): AppState {
   return {
     ...state,
-    project,
+    project: solveMates(pruneMates(project)),
     past: [...state.past, state.project].slice(-HISTORY_LIMIT),
     future: [],
     selectedId,
@@ -130,6 +163,32 @@ export function reducer(state: AppState, action: Action): AppState {
       const next = boards.filter((b) => b.id !== action.id);
       return commit(state, withBoards(state, next), null);
     }
+    case 'addWall': {
+      const wall = newWall(state.project);
+      return commit(state, addWall(state.project, wall), wall.id);
+    }
+    case 'updateWall':
+      return commit(state, updateWall(state.project, action.id, action.patch));
+    case 'deleteWall':
+      return commit(state, deleteWall(state.project, action.id), null);
+    case 'createAssembly': {
+      const r = createAssembly(state.project, action.boardIds, action.name);
+      return commit(state, r.project, r.assembly.id);
+    }
+    case 'renameAssembly':
+      return commit(state, renameAssembly(state.project, action.id, action.name));
+    case 'setPartAssembly':
+      return commit(state, setPartAssembly(state.project, action.boardId, action.assemblyId));
+    case 'deleteAssembly':
+      return commit(state, deleteAssembly(state.project, action.id, action.keepParts), null);
+    case 'moveAssembly':
+      return commit(state, moveAssembly(state.project, action.id, action.delta));
+    case 'addMate':
+      return commit(state, addMate(state.project, action.assemblyId, action.mate), action.assemblyId);
+    case 'updateMate':
+      return commit(state, updateMate(state.project, action.assemblyId, action.mateId, action.patch));
+    case 'deleteMate':
+      return commit(state, deleteMate(state.project, action.assemblyId, action.mateId));
     case 'duplicate': {
       const src = boards.find((b) => b.id === action.id);
       if (!src) return state;
@@ -170,7 +229,7 @@ export function reducer(state: AppState, action: Action): AppState {
         project: prev,
         past: state.past.slice(0, -1),
         future: [state.project, ...state.future],
-        selectedId: prev.boards.some((b) => b.id === state.selectedId) ? state.selectedId : null,
+        selectedId: hasId(prev, state.selectedId) ? state.selectedId : null,
       };
     }
     case 'redo': {
@@ -181,7 +240,7 @@ export function reducer(state: AppState, action: Action): AppState {
         project: next,
         past: [...state.past, state.project],
         future: rest,
-        selectedId: next.boards.some((b) => b.id === state.selectedId) ? state.selectedId : null,
+        selectedId: hasId(next, state.selectedId) ? state.selectedId : null,
       };
     }
     case 'load':
@@ -191,6 +250,14 @@ export function reducer(state: AppState, action: Action): AppState {
     case 'unit':
       return { ...state, unit: action.unit };
   }
+}
+
+/** Whether a selection (a part, a wall or an assembly) still exists in a project. */
+export function hasId(project: Project, id: string | null): boolean {
+  return (
+    !!id &&
+    (project.boards.some((b) => b.id === id) || !!project.walls?.some((w) => w.id === id) || !!project.assemblies?.some((a) => a.id === id))
+  );
 }
 
 function initialState(): AppState {

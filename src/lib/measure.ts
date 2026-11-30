@@ -4,7 +4,7 @@
 // Everything is in world mm.
 
 import { facePointWorld, faceSize, worldToFaceUV, type Vec3 } from './faces';
-import { boardBox, type Board, type FaceRef, type Project } from './model';
+import { boardBox, type Board, type FaceRef, type Project, type Solid } from './model';
 import { snapScene, snapSketchPoint, type SnapKind } from './sketchSnap';
 import { formatLength, type UnitSystem } from './units';
 
@@ -38,7 +38,7 @@ export const MEASURE_LABELS: Record<MeasureSnap, string> = {
  * Snap a point hit on a board's face to the face's corners, midpoints, centre
  * or edges when one is within `tol` mm; otherwise the point stays where it is.
  */
-export function snapOnFace(board: Board, face: FaceRef, hit: Vec3, tol: number): MeasurePoint {
+export function snapOnFace(board: Solid, face: FaceRef, hit: Vec3, tol: number): MeasurePoint {
   const uv = worldToFaceUV(board, face, hit);
   const [fu, fv] = faceSize(board, face);
   const scene = snapScene([fu, fv], []);
@@ -54,7 +54,7 @@ export function snapOnFace(board: Board, face: FaceRef, hit: Vec3, tol: number):
 const clamp = (x: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, x));
 
 /** The 8 corners and 12 edge midpoints of a board's box, in world mm. */
-export function boxPoints(board: Board): { p: Vec3; kind: 'corner' | 'midpoint' }[] {
+export function boxPoints(board: Solid): { p: Vec3; kind: 'corner' | 'midpoint' }[] {
   const { min, max } = boardBox(board);
   const out: { p: Vec3; kind: 'corner' | 'midpoint' }[] = [];
   const at = (i: number, axis: number) => (i === 0 ? min[axis] : i === 1 ? max[axis] : (min[axis] + max[axis]) / 2);
@@ -74,10 +74,10 @@ export function boxPoints(board: Board): { p: Vec3; kind: 'corner' | 'midpoint' 
  * meet grabs the cursor whichever face was hit; otherwise the point snaps
  * within the face it hit.
  */
-export function snapMeasure(boards: Board[], hitBoard: Board, face: FaceRef, hit: Vec3, tol: number): MeasurePoint {
+export function snapMeasure(boards: Solid[], hitBoard: Solid, face: FaceRef, hit: Vec3, tol: number): MeasurePoint {
   let best: MeasurePoint | null = null;
   let bestD = tol;
-  for (const b of boards) {
+  for (const b of boards as Board[]) {
     for (const pt of boxPoints(b)) {
       const d = distance(hit, pt.p);
       const better = d < bestD - 1e-6 || (Math.abs(d - bestD) <= 1e-6 && best?.kind === 'midpoint' && pt.kind === 'corner');

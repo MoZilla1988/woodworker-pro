@@ -18,6 +18,13 @@ export const MM_PER_INCH = 25.4;
 export function parseLength(text: string, defaultUnit: UnitSystem): number | null {
   const s = text.trim().toLowerCase().replace(/\s+/g, ' ');
   if (!s) return null;
+  // A leading minus is allowed for positions, e.g. a wall standing behind the model.
+  if (s.startsWith('-')) {
+    const rest = s.slice(1).trim();
+    if (rest.startsWith('-')) return null;
+    const mm = parseLength(rest, defaultUnit);
+    return mm === null ? null : -mm;
+  }
 
   const metric = s.match(/^(\d+(?:\.\d+)?|\.\d+)\s*(mm|cm|m)$/);
   if (metric) {

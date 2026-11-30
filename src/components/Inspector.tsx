@@ -77,6 +77,26 @@ export function Inspector({ project, board, unit, dispatch, onSketch, onEditCut,
         </select>
       </label>
 
+      <label className="field">
+        <span>Assembly</span>
+        <select
+          value={board.assemblyId && project.assemblies?.some((a) => a.id === board.assemblyId) ? board.assemblyId : ''}
+          onChange={(e) => {
+            if (e.target.value === '__new') dispatch({ type: 'createAssembly', boardIds: [board.id] });
+            else dispatch({ type: 'setPartAssembly', boardId: board.id, assemblyId: e.target.value || null });
+          }}
+          title="The assembly this part belongs to"
+        >
+          <option value="">None (loose part)</option>
+          {(project.assemblies ?? []).map((a) => (
+            <option key={a.id} value={a.id}>
+              {a.name}
+            </option>
+          ))}
+          <option value="__new">New assembly…</option>
+        </select>
+      </label>
+
       <h3>Size</h3>
       <p className="hint">
         Length always runs with the grain.

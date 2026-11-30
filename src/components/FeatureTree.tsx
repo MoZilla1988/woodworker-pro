@@ -1,6 +1,7 @@
 import { useState } from 'react';
+import { mateLabel } from '../lib/assembly';
 import { faceLabel } from '../lib/faces';
-import { featureTree, type FeatureNode } from '../lib/features';
+import { featureTree, type FeatureNode, type PartNode } from '../lib/features';
 import type { Project } from '../lib/model';
 import type { Action } from '../lib/store';
 import { formatLength, type UnitSystem } from '../lib/units';
@@ -14,19 +15,31 @@ interface Props {
   unit: UnitSystem;
   dispatch: (a: Action) => void;
   onEditSketch: (boardId: string, sketchId: string) => void;
-  onSelect: (boardId: string) => void;
+  /** Select a part, a wall or an assembly by id. */
+  onSelect: (id: string) => void;
 }
 
 const ICONS: Record<FeatureNode['kind'], string> = { stock: '▭', made: '⬆', sketch: '✎', cut: '◌', extrude: '⬆' };
 
 /**
- * Every part, and under it the board it starts from and each sketch with the
- * cut or extrude made from it, oldest first, like the feature tree in
- * SolidWorks. Click a sketch (or what was made from it) to edit the sketch.
+ * Walls, then each assembly with its parts and mates, then the loose parts.
+ * Under every part: the board it starts from and each sketch with the cut or
+ * extrude made from it, oldest first, like the feature tree in SolidWorks.
+ * Click a sketch (or what was made from it) to edit the sketch.
  */
 export function FeatureTree({ project, selectedId, sketch, unit, dispatch, onEditSketch, onSelect }: Props) {
   const [closed, setClosed] = useState<Set<string>>(new Set());
-  const tree = featureTree(project, (mm) => formatLength(mm, unit));
+  const format = (mm: number) => formatLength(mm, unit);
+  const tree = featureTree(project, format);
+  const assemblies = project.assemblies ?? [];
+  const walls = project.walls ?? [];
+  const byAssembly = new Map<string, PartNode[]>();
+  const loose: PartNode[] = [];
+  for (const part of tree) {
+    const asm = project.boards.find((b) => b.id === part.boardId)?.assemblyId;
+    if (asm && assemblies.some((a) => a.id === asm)) byAssembly.set(asm, [...(byAssembly.get(asm) ?? []), part]);
+    else loose.push(part);
+  }
   const sketchBoard = sketch?.boardId ? project.boards.find((b) => b.id === sketch.boardId) : undefined;
   const editingId = sketchBoard && sketch && isSaved(sketchBoard, sketch) ? sketch.sketchId : undefined;
   // A new sketch that is not kept yet still shows under its part while it is drawn.
@@ -87,37 +100,89 @@ export function FeatureTree({ project, selectedId, sketch, unit, dispatch, onEdi
     );
   };
 
+  const renderPart = (part: PartNode) => {
+    const open = !closed.has(part.boardId);
+    return (
+      <li key={part.boardId}>
+        <div className={`tree-part${part.boardId === selectedId && !sketch ? ' selected' : ''}`}>
+          <button className="twisty" aria-label={open ? 'Collapse' : 'Expand'} onClick={() => toggle(part.boardId)}>
+            {open ? '▾' : '▸'}
+          </button>
+          <button className="tree-label" onClick={() => onSelect(part.boardId)} title="Select this part">
+            🪵 {part.name}
+          </button>
+        </div>
+        {open && (
+          <ul>
+            {part.features.map(renderNode)}
+            {drawing?.boardId === part.boardId && (
+              <li className="tree-feature editing" title="The sketch you are drawing now. It is kept once you cut, extrude or click Done.">
+                <div className="tree-row">
+                  <span className="tree-label">
+                    <span className="tree-icon">✎</span> {drawing.name} ({faceLabel(drawing.face)})
+                    <span className="tree-note"> · {drawing.empty ? 'drawing…' : 'not kept yet'}</span>
+                  </span>
+                </div>
+              </li>
+            )}
+          </ul>
+        )}
+      </li>
+    );
+  };
+
   return (
     <aside className="feature-tree" aria-label="Feature tree">
       <h2>Feature tree</h2>
       <div className="tree-root" title="Project">
         📁 {project.name}
       </div>
-      {tree.length === 0 && <p className="hint">Add a board to start. Each part, sketch, extrude and cut shows up here.</p>}
+      {tree.length === 0 && walls.length === 0 && <p className="hint">Add a board to start. Each part, sketch, extrude and cut shows up here.</p>}
       <ul className="tree">
-        {tree.map((part) => {
-          const open = !closed.has(part.boardId);
+        {walls.map((w) => (
+          <li key={w.id}>
+            <div className={`tree-part wall${w.id === selectedId && !sketch ? ' selected' : ''}`}>
+              <span className="twisty" />
+              <button className="tree-label" onClick={() => onSelect(w.id)} title="Select this wall to move or resize it">
+                🧱 {w.name}
+              </button>
+            </div>
+          </li>
+        ))}
+        {assemblies.map((a) => {
+          const open = !closed.has(a.id);
+          const parts = byAssembly.get(a.id) ?? [];
           return (
-            <li key={part.boardId}>
-              <div className={`tree-part${part.boardId === selectedId && !sketch ? ' selected' : ''}`}>
-                <button className="twisty" aria-label={open ? 'Collapse' : 'Expand'} onClick={() => toggle(part.boardId)}>
+            <li key={a.id}>
+              <div className={`tree-part tree-asm${a.id === selectedId && !sketch ? ' selected' : ''}`}>
+                <button className="twisty" aria-label={open ? 'Collapse' : 'Expand'} onClick={() => toggle(a.id)}>
                   {open ? '▾' : '▸'}
                 </button>
-                <button className="tree-label" onClick={() => onSelect(part.boardId)} title="Select this part">
-                  🪵 {part.name}
+                <button className="tree-label" onClick={() => onSelect(a.id)} title="Select this assembly to move it, add parts or mates">
+                  🧩 {a.name}
+                  <span className="tree-note"> · {parts.length} {parts.length === 1 ? 'part' : 'parts'}</span>
                 </button>
               </div>
               {open && (
                 <ul>
-                  {part.features.map(renderNode)}
-                  {drawing?.boardId === part.boardId && (
-                    <li className="tree-feature editing" title="The sketch you are drawing now. It is kept once you cut, extrude or click Done.">
-                      <div className="tree-row">
-                        <span className="tree-label">
-                          <span className="tree-icon">✎</span> {drawing.name} ({faceLabel(drawing.face)})
-                          <span className="tree-note"> · {drawing.empty ? 'drawing…' : 'not kept yet'}</span>
-                        </span>
-                      </div>
+                  {parts.map(renderPart)}
+                  {a.mates.length > 0 && (
+                    <li>
+                      <div className="tree-mates">🔗 Mates</div>
+                      <ul>
+                        {a.mates.map((m) => (
+                          <li key={m.id} className="tree-feature">
+                            <div className="tree-row">
+                              <button className="tree-label" title="Open the assembly to change this mate" onClick={() => onSelect(a.id)}>
+                                <span className="tree-icon">⇥</span> {mateLabel(project, m, format)}
+                              </button>
+                              <button className="small danger tree-x" title="Remove this mate" onClick={() => dispatch({ type: 'deleteMate', assemblyId: a.id, mateId: m.id })}>
+                                ✕
+                              </button>
+                            </div>
+                          </li>
+                        ))}
+                      </ul>
                     </li>
                   )}
                 </ul>
@@ -125,8 +190,9 @@ export function FeatureTree({ project, selectedId, sketch, unit, dispatch, onEdi
             </li>
           );
         })}
+        {loose.map(renderPart)}
       </ul>
-      <p className="hint tree-foot">Click a sketch to change it; the cut or part made from it rebuilds. Assemblies will show here too once they are added.</p>
+      <p className="hint tree-foot">Click a sketch to change it; the cut or part made from it rebuilds. Click <strong>🧩 New assembly</strong> in the toolbar to group parts into a vanity or cabinet that moves as one, then mate it to a wall.</p>
     </aside>
   );
 }
