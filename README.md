@@ -12,6 +12,8 @@ It runs in Chrome, Safari, Edge or Firefox on Mac and Windows.
 - Switch the whole app between inches and millimetres.
 - Stand boards up as side panels, backs or uprights, or turn them 90°.
 - Move boards with the arrow handles; they snap to the faces of nearby boards and to the floor. Or type an exact position.
+- **Rotate** (🔄 Rotate, or press R): turn a part, or a whole assembly as one, to any angle by dragging the red, green or blue ring (like SolidWorks' Rotate Component), with 5°/15°/45°/90° snaps, or type an angle and pick the axis. Sizes and the cut list never change when a part is turned.
+- **Mates** hold parts together, or against a wall: two faces (face to face or flush, with a gap), two edges in line, or two corners together. A part that points the wrong way turns to line up. Each assembly's mates are listed in a Mates folder in the feature tree; point at one to see it in the view.
 - **Sketch on a face:** click ✏ Sketch (or press S), click any face of a board, and draw a rectangle or circle. Type exact positions and sizes.
 - **Cut** a sketch into the board as a hole, pocket, dado, notch or cutout, to a depth or all the way through.
 - **Extrude** a rectangle out of a face as a new board, like a rail or a leg.

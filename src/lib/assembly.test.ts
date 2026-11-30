@@ -81,16 +81,21 @@ describe('walls', () => {
 });
 
 describe('mates', () => {
-  it('tells face-to-face from flush and refuses faces that look different ways', () => {
+  it('tells face-to-face from flush, and needs two of the same kind of thing', () => {
     const p = vanity();
     const [back, top] = p.boards;
+    const f = (b: { id: string }, axis: 0 | 1 | 2, side: 0 | 1) => ({ id: b.id, face: { axis, side } });
     // The back panel's bottom (-y) against the top's top (+y): facing each other.
-    expect(checkMate(back, { axis: 1, side: 0 }, top, { axis: 2, side: 1 })).toMatchObject({ ok: true, kind: 'touch', axis: 1 });
+    expect(checkMate(back, f(back, 1, 0), top, f(top, 2, 1))).toMatchObject({ ok: true, kind: 'touch' });
     // Both left ends look along -x: flush.
-    expect(checkMate(back, { axis: 0, side: 0 }, top, { axis: 0, side: 0 })).toMatchObject({ ok: true, kind: 'flush', axis: 0 });
-    // Back panel's front (+z) against the top's left end (-x): no.
-    expect(checkMate(back, { axis: 2, side: 1 }, top, { axis: 0, side: 0 })).toMatchObject({ ok: false });
-    expect(checkMate(back, { axis: 2, side: 1 }, back, { axis: 0, side: 0 })).toMatchObject({ ok: false });
+    expect(checkMate(back, f(back, 0, 0), top, f(top, 0, 0))).toMatchObject({ ok: true, kind: 'flush' });
+    // Faces at right angles can be mated now: the part turns to face the target.
+    expect(checkMate(back, f(back, 2, 1), top, f(top, 0, 0))).toMatchObject({ ok: true, kind: 'touch' });
+    expect(checkMate(back, f(back, 2, 1), back, f(back, 0, 0))).toMatchObject({ ok: false });
+    // A face and an edge do not go together.
+    expect(checkMate(back, f(back, 2, 1), top, { id: top.id, edge: { axis: 0, sides: [1, 1] } })).toMatchObject({ ok: false });
+    expect(checkMate(back, { id: back.id, edge: { axis: 0, sides: [0, 0] } }, top, { id: top.id, edge: { axis: 0, sides: [1, 1] } })).toMatchObject({ ok: true, kind: 'edge' });
+    expect(checkMate(back, { id: back.id, corner: [0, 0, 0] }, top, { id: top.id, corner: [1, 1, 1] })).toMatchObject({ ok: true, kind: 'corner' });
   });
 
   it('moves one part against another inside the assembly', () => {

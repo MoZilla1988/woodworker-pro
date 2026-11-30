@@ -6,7 +6,6 @@ import {
   isProject,
   newId,
   newProject,
-  turnedOrientation,
   type Board,
   type Project,
   type Sketch,
@@ -29,6 +28,8 @@ import {
   updateWall,
 } from './assembly';
 import type { Mate, Wall } from './model';
+import { rotateByAngle, rotateTarget, straighten } from './pose';
+import type { Quat, Vec3 } from './quat';
 import type { UnitSystem } from './units';
 
 export interface AppState {
@@ -74,7 +75,14 @@ export type Action =
   | { type: 'deleteMate'; assemblyId: string; mateId: string }
   | { type: 'delete'; id: string }
   | { type: 'duplicate'; id: string }
+  /** Turn a part a quarter turn about the vertical. */
   | { type: 'turn'; id: string }
+  /** Turn a part, or a whole assembly as one, by a quaternion about a pivot (default: its middle). */
+  | { type: 'rotate'; id: string; q: Quat; pivot?: Vec3 }
+  /** Turn a part or assembly by some degrees about a world axis (0 = X, 1 = Y, 2 = Z). */
+  | { type: 'rotateBy'; id: string; axis: 0 | 1 | 2; degrees: number }
+  /** Square a turned part or assembly back up. */
+  | { type: 'straighten'; id: string }
   | { type: 'select'; id: string | null }
   | { type: 'undo' }
   | { type: 'redo' }
@@ -213,11 +221,19 @@ export function reducer(state: AppState, action: Action): AppState {
       }
       return commit(state, withBoards(state, [...boards, copy]), copy.id);
     }
-    case 'turn': {
-      const next = boards.map((b) =>
-        b.id === action.id ? { ...b, orientation: turnedOrientation(b.orientation) } : b,
-      );
-      return commit(state, withBoards(state, next));
+    case 'turn':
+      return commit(state, rotateByAngle(state.project, action.id, 1, 90));
+    case 'rotate': {
+      const next = rotateTarget(state.project, action.id, action.q, action.pivot);
+      return next === state.project ? state : commit(state, next);
+    }
+    case 'rotateBy': {
+      const next = rotateByAngle(state.project, action.id, action.axis, action.degrees);
+      return next === state.project ? state : commit(state, next);
+    }
+    case 'straighten': {
+      const next = straighten(state.project, action.id);
+      return next === state.project ? state : commit(state, next);
     }
     case 'select':
       return { ...state, selectedId: action.id };

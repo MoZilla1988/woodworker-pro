@@ -5,10 +5,12 @@
 // every change so the parts stay put when something they depend on moves.
 // Everything here is pure: it takes a project and returns a new one.
 
-import { faceLabel, faceNormalWorld, localIndexOf, worldIndexOf } from './faces';
-import { boardBox, newId, worldSize, type Assembly, type Board, type Box, type FaceOn, type FaceRef, type Mate, type Project, type Solid, type Wall } from './model';
+import { faceAxes, faceLabel, faceNormalWorld, facePointWorld, faceSize, localDirWorld, localPointWorld, localSize, worldToFaceUV } from './faces';
+import { boardBox, newId, type Assembly, type Board, type Box, type CornerRef, type EdgeRef, type FaceRef, type Mate, type MateEnd, type Project, type Solid, type Wall } from './model';
+import { rotateBoards } from './pose';
+import { IDENTITY, dot, len, qAboutAxisToward, qAngle, qFromUnitVectors, scale, sub, type Quat, type Vec3 } from './quat';
 
-export type Vec3 = [number, number, number];
+export type { Vec3 };
 
 // ---------------------------------------------------------------------------
 // Looking things up
@@ -176,54 +178,180 @@ export function faceNameOn(s: Solid, face: FaceRef): string {
 // ---------------------------------------------------------------------------
 // Mates
 
-/** World coordinate of a face's plane along its axis. */
-export function facePlane(s: Solid, face: FaceRef): number {
-  const w = worldIndexOf(s, face.axis);
-  return s.position[w] + (face.side === 1 ? worldSize(s)[w] : 0);
+/** Side names along each local axis, as a woodworker would say them. */
+const SIDE_WORDS = [
+  ['left', 'right'],
+  ['back', 'front'],
+  ['bottom', 'top'],
+];
+
+/** "Top/front edge": the two faces that meet at an edge (thickness, width, length order). */
+export function edgeLabel(edge: EdgeRef): string {
+  const others = [0, 1, 2].filter((a) => a !== edge.axis);
+  const words = others.map((a, i) => ({ a, w: SIDE_WORDS[a][edge.sides[i]] })).sort((p, q) => q.a - p.a).map((x) => x.w);
+  const t = words.join('/');
+  return `${t[0].toUpperCase()}${t.slice(1)} edge`;
 }
 
-export type MateCheck = { ok: true; kind: Mate['kind']; axis: number } | { ok: false; reason: string };
+/** "Top/front/left corner". */
+export function cornerLabel(corner: CornerRef): string {
+  const t = [2, 1, 0].map((a) => SIDE_WORDS[a][corner[a]]).join('/');
+  return `${t[0].toUpperCase()}${t.slice(1)} corner`;
+}
+
+/** What one end of a mate is called on its own: "Top face", "Top/front edge", "Bottom/back/left corner". */
+export function endName(s: Solid, end: MateEnd): string {
+  if (end.face) return faceNameOn(s, end.face);
+  if (end.edge) return edgeLabel(end.edge);
+  if (end.corner) return cornerLabel(end.corner);
+  return 'nothing';
+}
+
+export type EndKind = 'face' | 'edge' | 'corner';
+
+export function endKind(end: MateEnd): EndKind {
+  return end.face ? 'face' : end.edge ? 'edge' : 'corner';
+}
+
+/** The two ends of an edge in board-local coordinates. */
+function edgeLocal(s: Solid, edge: EdgeRef): [Vec3, Vec3] {
+  const size = localSize(s);
+  const others = [0, 1, 2].filter((a) => a !== edge.axis);
+  const p: Vec3 = [0, 0, 0];
+  others.forEach((a, i) => (p[a] = edge.sides[i] * size[a]));
+  const q: Vec3 = [...p];
+  q[edge.axis] = size[edge.axis];
+  return [p, q];
+}
 
 /**
- * Whether two faces can be mated, and how. Faces that look along different
- * world axes cannot be held against each other.
+ * Where a mate end really is: a point on it (a face's centre, an edge's
+ * middle, the corner) and, for faces and edges, its direction (a face's
+ * outward normal, or the way an edge runs). World mm.
  */
-export function checkMate(part: Solid, partFace: FaceRef, target: Solid, targetFace: FaceRef): MateCheck {
-  if (part.id === target.id) return { ok: false, reason: 'Pick a face on a different part or on a wall.' };
-  const a = faceNormalWorld(part, partFace);
-  const b = faceNormalWorld(target, targetFace);
-  const axis = a.findIndex((v) => v !== 0);
-  if (b[axis] === 0) return { ok: false, reason: 'Those two faces do not look the same way. Turn the part first, or pick another face.' };
-  return { ok: true, kind: a[axis] === -b[axis] ? 'touch' : 'flush', axis };
+export function endGeometry(s: Solid, end: MateEnd): { point: Vec3; dir: Vec3 | null } {
+  if (end.face) {
+    const [fu, fv] = faceSize(s, end.face);
+    return { point: facePointWorld(s, end.face, fu / 2, fv / 2), dir: faceNormalWorld(s, end.face) };
+  }
+  if (end.edge) {
+    const [a, b] = edgeLocal(s, end.edge);
+    return { point: localPointWorld(s, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]), dir: localDirWorld(s, end.edge.axis) };
+  }
+  const size = localSize(s);
+  const c = end.corner ?? [0, 0, 0];
+  return { point: localPointWorld(s, [c[0] * size[0], c[1] * size[1], c[2] * size[2]]), dir: null };
 }
 
-/** Build a mate between two faces, or explain why it cannot be made. */
-export function makeMate(part: Solid, partFace: FaceRef, target: Solid, targetFace: FaceRef, offset = 0): { mate: Mate } | { error: string } {
-  const check = checkMate(part, partFace, target, targetFace);
+/** The two ends of an edge in world mm, for drawing it. */
+export function edgeEndsWorld(s: Solid, edge: EdgeRef): [Vec3, Vec3] {
+  const [a, b] = edgeLocal(s, edge);
+  return [localPointWorld(s, a), localPointWorld(s, b)];
+}
+
+/**
+ * What a click on a face picks for a mate: the corner when the click is within
+ * `tol` mm of one, else the edge when within `tol` of one, else the face. On a
+ * narrow face the border zones are at most a quarter of its width.
+ */
+export function pickMateEnd(s: Solid, face: FaceRef, hit: Vec3, tol: number): MateEnd {
+  const [ua, va] = faceAxes(face);
+  const [fu, fv] = faceSize(s, face);
+  const [u, v] = worldToFaceUV(s, face, hit);
+  // On a narrow face (a board's edge) the border zones shrink so its middle still picks the face.
+  const tu = Math.min(tol, fu / 4);
+  const tv = Math.min(tol, fv / 4);
+  const nearU: 0 | 1 | null = u <= tu ? 0 : u >= fu - tu ? 1 : null;
+  const nearV: 0 | 1 | null = v <= tv ? 0 : v >= fv - tv ? 1 : null;
+  if (nearU !== null && nearV !== null) {
+    const c: CornerRef = [0, 0, 0];
+    c[ua] = nearU;
+    c[va] = nearV;
+    c[face.axis] = face.side;
+    return { id: s.id, corner: c };
+  }
+  // An edge along v (u is at an end) or along u (v is at an end).
+  const edgeOn = (along: number, otherAxis: number, otherSide: 0 | 1): EdgeRef => {
+    const sides: [0 | 1, 0 | 1] = [0, 0];
+    const others = [0, 1, 2].filter((a) => a !== along);
+    others.forEach((a, i) => (sides[i] = a === face.axis ? face.side : a === otherAxis ? otherSide : 0));
+    return { axis: along as 0 | 1 | 2, sides };
+  };
+  const du = nearU === null ? Infinity : nearU === 0 ? u : fu - u;
+  const dv = nearV === null ? Infinity : nearV === 0 ? v : fv - v;
+  if (nearU !== null && du <= dv) return { id: s.id, edge: edgeOn(va, ua, nearU) };
+  if (nearV !== null) return { id: s.id, edge: edgeOn(ua, va, nearV) };
+  return { id: s.id, face };
+}
+
+export type MateCheck = { ok: true; kind: Mate['kind'] } | { ok: false; reason: string };
+
+const KIND_WORDS: Record<EndKind, string> = { face: 'a face', edge: 'an edge', corner: 'a corner' };
+
+/**
+ * Whether two picks can be mated, and how: two faces (face to face when they
+ * look at or across each other, flush when they look the same way), two
+ * edges, or two corners.
+ */
+export function checkMate(part: Solid, partEnd: MateEnd, target: Solid, targetEnd: MateEnd): MateCheck {
+  if (part.id === target.id) return { ok: false, reason: 'Pick something on a different part or on a wall.' };
+  const a = endKind(partEnd);
+  const b = endKind(targetEnd);
+  if (a !== b) return { ok: false, reason: `You picked ${KIND_WORDS[a]} first, so pick ${KIND_WORDS[a]} again (not ${KIND_WORDS[b]}).` };
+  if (a === 'edge') return { ok: true, kind: 'edge' };
+  if (a === 'corner') return { ok: true, kind: 'corner' };
+  const n = faceNormalWorld(part, partEnd.face!);
+  const m = faceNormalWorld(target, targetEnd.face!);
+  return { ok: true, kind: dot(n, m) > 1e-6 ? 'flush' : 'touch' };
+}
+
+/** Build a mate between two picks, or explain why it cannot be made. */
+export function makeMate(part: Solid, partEnd: MateEnd | FaceRef, target: Solid, targetEnd: MateEnd | FaceRef, offset = 0): { mate: Mate } | { error: string } {
+  const pe = asEnd(part, partEnd);
+  const te = asEnd(target, targetEnd);
+  const check = checkMate(part, pe, target, te);
   if (!check.ok) return { error: check.reason };
-  return { mate: { id: newId(), kind: check.kind, part: { id: part.id, face: partFace }, target: { id: target.id, face: targetFace }, offset } };
+  return { mate: { id: newId(), kind: check.kind, part: pe, target: te, offset: check.kind === 'touch' || check.kind === 'flush' ? offset : 0 } };
+}
+
+function asEnd(s: Solid, e: MateEnd | FaceRef): MateEnd {
+  return 'axis' in e && 'side' in e ? { id: s.id, face: e as FaceRef } : (e as MateEnd);
 }
 
 /**
  * The one-click way to put an assembly against a wall: the wall's room-facing
- * side is mated face to face with the part of the assembly nearest to it.
- * Returns null when the assembly has no parts.
+ * side is mated face to face with the part face nearest to it that looks at
+ * the wall. Returns null when the assembly has no parts.
  */
 export function attachToWall(project: Project, assemblyId: string, wall: Wall): Mate | null {
   const parts = assemblyParts(project, assemblyId);
   const box = assemblyBox(project, assemblyId);
   if (!box || parts.length === 0) return null;
-  // The wall's thickness axis in the world, and which side of the wall the assembly is on.
-  const w = worldIndexOf(wall, 2);
-  const centre = (box.min[w] + box.max[w]) / 2;
-  const wallMid = wall.position[w] + worldSize(wall)[w] / 2;
-  const side: 0 | 1 = centre >= wallMid ? 1 : 0;
+  // Which side of the wall the assembly is on.
+  const front = faceNormalWorld(wall, { axis: 2, side: 1 });
+  const centre: Vec3 = [(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, (box.min[2] + box.max[2]) / 2];
+  const wallMid = endGeometry(wall, { id: wall.id, face: { axis: 2, side: 0 } }).point;
+  const wallMidFront = endGeometry(wall, { id: wall.id, face: { axis: 2, side: 1 } }).point;
+  const mid: Vec3 = [(wallMid[0] + wallMidFront[0]) / 2, (wallMid[1] + wallMidFront[1]) / 2, (wallMid[2] + wallMidFront[2]) / 2];
+  const side: 0 | 1 = dot(sub(centre, mid), front) >= 0 ? 1 : 0;
   const wallFace: FaceRef = { axis: 2, side };
-  // The part face closest to the wall: the assembly's extreme face on that axis, looking at the wall.
-  const want = side === 1 ? box.min[w] : box.max[w];
-  const part = parts.find((b) => Math.abs((side === 1 ? boardBox(b).min[w] : boardBox(b).max[w]) - want) < 1e-6) ?? parts[0];
-  const partFace: FaceRef = { axis: localIndexOf(part, w) as 0 | 1 | 2, side: side === 1 ? 0 : 1 };
-  const r = makeMate(part, partFace, wall, wallFace, 0);
+  const n = faceNormalWorld(wall, wallFace);
+  // The part face that looks most squarely at the wall, nearest to it.
+  let best: { part: Board; face: FaceRef; d: number; facing: number } | null = null;
+  for (const part of parts) {
+    for (const axis of [0, 1, 2] as const)
+      for (const fs of [0, 1] as const) {
+        const face: FaceRef = { axis, side: fs };
+        const g = endGeometry(part, { id: part.id, face });
+        const facing = -dot(g.dir!, n);
+        if (facing < 0.5) continue;
+        // Nearest to the wall: the face's lowest reach along n.
+        const d = dot(g.point, n);
+        if (!best || facing > best.facing + 1e-6 || (Math.abs(facing - best.facing) <= 1e-6 && d < best.d - 1e-6)) best = { part, face, d, facing };
+      }
+  }
+  if (!best) return null;
+  const r = makeMate(best.part, best.face, wall, wallFace, 0);
   return 'mate' in r ? r.mate : null;
 }
 
@@ -243,40 +371,76 @@ function withAssembly(project: Project, id: string, fn: (a: Assembly) => Assembl
   return { ...project, assemblies: (project.assemblies ?? []).map((a) => (a.id === id ? fn(a) : a)) };
 }
 
-/**
- * How far the mated part has to move along the mate's axis so its face sits
- * where the mate says, or null when either side is gone.
- */
-export function mateShift(project: Project, mate: Mate): { axis: number; shift: number } | null {
-  const part = project.boards.find((b) => b.id === mate.part.id);
-  const target = findSolid(project, mate.target.id);
-  if (!part || !target) return null;
-  const check = checkMate(part, mate.part.face, target, mate.target.face);
-  if (!check.ok) return null;
-  const n = faceNormalWorld(target, mate.target.face);
-  const want = facePlane(target, mate.target.face) + n[check.axis] * mate.offset;
-  return { axis: check.axis, shift: want - facePlane(part, mate.part.face) };
+/** The direction a mate wants the part's face or edge to point, or null for corners. */
+function wantedDir(mate: Mate, partDir: Vec3 | null, targetDir: Vec3 | null): Vec3 | null {
+  if (!partDir || !targetDir) return null;
+  if (mate.kind === 'touch') return scale(targetDir, -1);
+  if (mate.kind === 'flush') return targetDir;
+  if (mate.kind === 'edge') return dot(partDir, targetDir) >= 0 ? targetDir : scale(targetDir, -1);
+  return null;
 }
 
 /**
- * Move parts so every mate holds. Mates are applied in order; a mate whose
- * target is outside the part's assembly carries the whole assembly along, one
- * inside it moves just the part. Repeats a few times so chains settle.
+ * How far the mated part has to move so the mate holds, assuming it already
+ * points the right way. Null when either side is gone.
+ */
+export function mateShift(project: Project, mate: Mate): Vec3 | null {
+  const part = project.boards.find((b) => b.id === mate.part.id);
+  const target = findSolid(project, mate.target.id);
+  if (!part || !target) return null;
+  const p = endGeometry(part, mate.part);
+  const t = endGeometry(target, mate.target);
+  const gap = sub(t.point, p.point);
+  if (mate.kind === 'corner') return gap;
+  if (mate.kind === 'edge') return sub(gap, scale(t.dir!, dot(gap, t.dir!)));
+  // Faces: move along the target's normal until the part face's plane is `offset` out from it.
+  return scale(t.dir!, mate.offset + dot(gap, t.dir!));
+}
+
+/**
+ * Move and turn parts so every mate holds. Mates are applied in order; a mate
+ * whose target is outside the part's assembly carries the whole assembly
+ * along, one inside it moves just the part. A face or edge that does not
+ * point the right way first turns the part (or assembly) about the face or
+ * edge, by the smallest turn that lines it up. Once a part has been lined up
+ * by one mate, later mates only turn it about that direction so they do not
+ * undo it. Repeats a few times so chains settle.
  */
 export function solveMates(project: Project): Project {
   if (!project.assemblies?.some((a) => a.mates.length)) return project;
   let next = project;
-  for (let pass = 0; pass < 4; pass++) {
+  for (let pass = 0; pass < 16; pass++) {
     let moved = false;
+    // Directions already lined up this pass, per thing that moves.
+    const locks = new Map<string, Vec3[]>();
     for (const a of next.assemblies ?? []) {
       for (const m of a.mates) {
-        const r = mateShift(next, m);
-        if (!r || Math.abs(r.shift) < 1e-6) continue;
-        moved = true;
-        const delta: Vec3 = [0, 0, 0];
-        delta[r.axis] = r.shift;
+        const part = next.boards.find((b) => b.id === m.part.id);
+        const target = findSolid(next, m.target.id);
+        if (!part || !target) continue;
         const targetInside = next.boards.some((b) => b.id === m.target.id && b.assemblyId === a.id);
-        next = targetInside ? moveBoard(next, m.part.id, delta) : moveAssembly(next, a.id, delta);
+        const key = targetInside ? part.id : `asm:${a.id}`;
+        const ids = targetInside ? new Set([part.id]) : new Set(assemblyParts(next, a.id).map((b) => b.id));
+        // Turn first.
+        const p = endGeometry(part, m.part);
+        const t = endGeometry(target, m.target);
+        const want = wantedDir(m, p.dir, t.dir);
+        if (want && p.dir) {
+          const held = locks.get(key) ?? [];
+          let q: Quat = IDENTITY;
+          if (held.length === 0) q = qFromUnitVectors(p.dir, want);
+          else if (held.length === 1) q = qAboutAxisToward(held[0], p.dir, want);
+          if (qAngle(q) > 1e-6) {
+            next = rotateBoards(next, ids, q, p.point);
+            moved = true;
+          }
+          if (!held.some((h) => Math.abs(dot(h, want)) > 1 - 1e-6)) locks.set(key, [...held, want]);
+        }
+        // Then slide.
+        const shift = mateShift(next, m);
+        if (!shift || len(shift) < 1e-4) continue;
+        moved = true;
+        next = targetInside ? moveBoard(next, m.part.id, shift) : moveAssembly(next, a.id, shift);
       }
     }
     if (!moved) break;
@@ -330,14 +494,28 @@ export function mateLabel(project: Project, mate: Mate, format: (mm: number) => 
   const part = project.boards.find((b) => b.id === mate.part.id);
   const target = findSolid(project, mate.target.id);
   if (!part || !target) return 'Mate (something it needs was deleted)';
-  const verb = mate.kind === 'touch' ? (mate.offset ? `${format(mate.offset)} from` : 'touches') : mate.offset ? `flush, ${format(mate.offset)} off` : 'flush with';
-  return `${part.name} ${faceLabel(mate.part.face).toLowerCase()} ${verb} ${target.name} ${faceNameOn(target, mate.target.face).toLowerCase()}`;
+  const verb =
+    mate.kind === 'touch'
+      ? mate.offset
+        ? `${format(mate.offset)} from`
+        : 'touches'
+      : mate.kind === 'flush'
+        ? mate.offset
+          ? `flush, ${format(mate.offset)} off`
+          : 'flush with'
+        : mate.kind === 'edge'
+          ? 'in line with'
+          : 'meets';
+  return `${part.name} ${endName(part, mate.part).toLowerCase()} ${verb} ${target.name} ${endName(target, mate.target).toLowerCase()}`;
 }
 
-export const MATE_KIND_LABELS: Record<Mate['kind'], string> = { touch: 'Face to face', flush: 'Flush' };
+export const MATE_KIND_LABELS: Record<Mate['kind'], string> = { touch: 'Face to face', flush: 'Flush', edge: 'Edge to edge', corner: 'Corner to corner' };
 
-/** What a mate target's face is called when picking: "Back wall: front (room side)". */
-export function faceOnLabel(project: Project, on: FaceOn): string {
+/** A small symbol per mate kind, for lists and the feature tree. */
+export const MATE_ICONS: Record<Mate['kind'], string> = { touch: '▮▮', flush: '▭', edge: '⟋', corner: '⌟' };
+
+/** What a mate end is called when picking: "Back wall: front (room side)", "Top: top/front edge". */
+export function faceOnLabel(project: Project, on: MateEnd): string {
   const s = findSolid(project, on.id);
-  return s ? `${s.name}: ${faceNameOn(s, on.face).toLowerCase()}` : 'deleted';
+  return s ? `${s.name}: ${endName(s, on).toLowerCase()}` : 'deleted';
 }

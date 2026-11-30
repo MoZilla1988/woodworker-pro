@@ -691,3 +691,138 @@ button.small {
 .hint.edit-note {
   color: var(--text);
 }
+
+/* Rotate tool */
+.rotate-tag {
+  background: #1d2733;
+  color: #fff;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 3px 8px;
+  border-radius: 5px;
+  white-space: nowrap;
+  transform: translateY(-46px);
+}
+.rotate-what {
+  font-weight: 600;
+  margin: 0 0 8px;
+}
+.rotate-now {
+  font-variant-numeric: tabular-nums;
+  margin: 0 0 8px;
+}
+.axis-x {
+  color: #d23c2e;
+  font-weight: 600;
+}
+.axis-y {
+  color: #2f9a44;
+  font-weight: 600;
+}
+.axis-z {
+  color: #2f6fd6;
+  font-weight: 600;
+}
+.segmented.small-seg button {
+  padding: 4px 7px;
+  font-size: 12px;
+  margin-left: -1px;
+}
+.angle-input {
+  width: 80px;
+}
+.angle-input.invalid {
+  border-color: #c0392b;
+}
+.field .unit {
+  color: var(--muted);
+}
+.turn-grid {
+  display: grid;
+  gap: 6px;
+  margin: 4px 0 6px;
+}
+.turn-row {
+  display: grid;
+  grid-template-columns: 28px 1fr 1fr;
+  gap: 6px;
+  align-items: center;
+}
+.axis-chip {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  color: #fff !important;
+  font-size: 12px;
+}
+.axis-chip.axis-x {
+  background: #d23c2e;
+}
+.axis-chip.axis-y {
+  background: #2f9a44;
+}
+.axis-chip.axis-z {
+  background: #2f6fd6;
+}
+
+/* Mates */
+.mate-icon {
+  display: inline-block;
+  min-width: 18px;
+  color: #2e8b57;
+  font-size: 11px;
+  letter-spacing: -2px;
+}
+.mate-list li:hover {
+  background: #eef4fd;
+}
+.mate-legend {
+  display: grid;
+  gap: 4px;
+  font-size: 12px;
+  margin: 4px 0 8px;
+}
+.mate-legend .swatch {
+  display: inline-block;
+  vertical-align: middle;
+  margin-right: 4px;
+  background: #2f6fd6;
+}
+.mate-legend .swatch.face {
+  width: 14px;
+  height: 10px;
+  opacity: 0.5;
+}
+.mate-legend .swatch.edge {
+  width: 14px;
+  height: 3px;
+}
+.mate-legend .swatch.corner {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+}
+select.mate-kind {
+  color: inherit;
+  font-size: 12px;
+  padding: 2px 4px;
+}
+.tree-mates-folder .tree-label {
+  color: #3d5f46;
+}
+.tree-empty {
+  color: var(--muted);
+  font-style: italic;
+}
+.tree-feature:hover > .tree-row {
+  background: #eef4fd;
+}
+.snap-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 8px;
+  font-size: 13px;
+}

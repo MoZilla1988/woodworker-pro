@@ -5,7 +5,8 @@ import { Inspector } from './components/Inspector';
 import { MeasurePanel, type MeasureState } from './components/MeasurePanel';
 import { SketchPanel } from './components/SketchPanel';
 import { Viewport, type SketchState } from './components/Viewport';
-import { AssemblyPanel, MatePanel, type MateState } from './components/AssemblyPanel';
+import { AssemblyPanel, MatePanel, type MateFocus, type MateState } from './components/AssemblyPanel';
+import { RotatePanel } from './components/RotatePanel';
 import { WallPanel } from './components/WallPanel';
 import { findAssembly, findWall } from './lib/assembly';
 import { buildCutList, cutListCsv } from './lib/cutlist';
@@ -40,10 +41,23 @@ export default function App() {
   // A mate being picked in the view, and the assembly that clicked parts join.
   const [mate, setMate] = useState<MateState | null>(null);
   const [addingTo, setAddingTo] = useState<string | null>(null);
+  const [focusMate, setFocusMate] = useState<MateFocus>(null);
+  // The Rotate tool, and how far a ring drag jumps (degrees, null = free).
+  const [rotating, setRotating] = useState(false);
+  const [rotateSnap, setRotateSnap] = useState<number | null>(15);
+  const startRotate = (id?: string) => {
+    setSketch(null);
+    setMeasure(null);
+    setMate(null);
+    setAddingTo(null);
+    if (id) dispatch({ type: 'select', id });
+    setRotating(true);
+  };
   const startMate = (assemblyId: string) => {
     setSketch(null);
     setMeasure(null);
     setAddingTo(null);
+    setRotating(false);
     setMate({ assemblyId, part: null, hover: null, error: null });
   };
   // Group the selected part (if any) into a new assembly and open it.
@@ -56,6 +70,7 @@ export default function App() {
   };
   const sketchBoard = sketch?.boardId ? project.boards.find((b) => b.id === sketch.boardId) ?? null : null;
   const startSketch = () => {
+    setRotating(false);
     setMeasure(null);
     setMate(null);
     setAddingTo(null);
@@ -64,6 +79,7 @@ export default function App() {
   // The tape measure; null when it is not in use.
   const [measure, setMeasure] = useState<MeasureState | null>(null);
   const startMeasure = () => {
+    setRotating(false);
     setSketch(null);
     setMate(null);
     setAddingTo(null);
@@ -126,7 +142,8 @@ export default function App() {
         else if (selectedAssembly) dispatch({ type: 'deleteAssembly', id: selectedId, keepParts: false });
         else dispatch({ type: 'delete', id: selectedId });
       } else if (k === 'escape') {
-        if (mate?.part) setMate({ ...mate, part: null, error: null });
+        if (rotating) setRotating(false);
+        else if (mate?.part) setMate({ ...mate, part: null, error: null });
         else if (mate) setMate(null);
         else if (addingTo) setAddingTo(null);
         else if (measure?.from) setMeasure({ ...measure, from: null });
@@ -138,11 +155,14 @@ export default function App() {
       } else if (k === 'm' && !mod) {
         if (measure) setMeasure(null);
         else startMeasure();
+      } else if (k === 'r' && !mod && !sketch) {
+        if (rotating) setRotating(false);
+        else startRotate();
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [dispatch, selectedId, sketch, measure, mate, addingTo, selectedWall, selectedAssembly]);
+  }, [dispatch, selectedId, sketch, measure, mate, addingTo, selectedWall, selectedAssembly, rotating]);
 
   const openFile = async (file: File) => {
     try {
@@ -174,6 +194,9 @@ export default function App() {
         </button>
         <button className={measure ? 'active' : ''} onClick={() => (measure ? setMeasure(null) : startMeasure())} title="Measure between two points (M)">
           📏 Measure
+        </button>
+        <button className={rotating ? 'active' : ''} onClick={() => (rotating ? setRotating(false) : startRotate())} title="Rotate a part or a whole assembly to any angle (R)">
+          🔄 Rotate
         </button>
         <button onClick={newAssembly} title="Group parts into an assembly that moves as one and can be mated to a wall">
           🧩 New assembly
@@ -236,6 +259,7 @@ export default function App() {
           dispatch={dispatch}
           onEditSketch={editSketch}
           onSelect={selectPart}
+          onFocusMate={setFocusMate}
         />
         <Viewport
           project={project}
@@ -248,12 +272,25 @@ export default function App() {
           mate={mate}
           setMate={setMate}
           addingTo={addingTo}
+          rotating={rotating}
+          rotateSnap={rotateSnap}
+          focusMate={focusMate}
           dispatch={dispatch}
         />
         {measure ? (
           <MeasurePanel project={project} measure={measure} unit={unit} dispatch={dispatch} onDone={() => setMeasure(null)} />
         ) : mate ? (
           <MatePanel project={project} mate={mate} onCancel={() => setMate(null)} />
+        ) : rotating && !selectedWall ? (
+          <RotatePanel
+            project={project}
+            targetId={selected?.id ?? selectedAssembly?.id ?? null}
+            snap={rotateSnap}
+            setSnap={setRotateSnap}
+            dispatch={dispatch}
+            onSelect={selectPart}
+            onDone={() => setRotating(false)}
+          />
         ) : selectedAssembly ? (
           <AssemblyPanel
             project={project}
@@ -264,6 +301,8 @@ export default function App() {
             onAddParts={(on) => setAddingTo(on ? selectedAssembly.id : null)}
             onAddMate={() => startMate(selectedAssembly.id)}
             onSelect={selectPart}
+            onFocusMate={setFocusMate}
+            onRotate={() => startRotate(selectedAssembly.id)}
           />
         ) : selectedWall ? (
           <WallPanel wall={selectedWall} unit={unit} dispatch={dispatch} />
@@ -285,6 +324,7 @@ export default function App() {
             onSketch={startSketch}
             onEditCut={editCut}
             onEditExtrude={editExtrude}
+            onRotate={() => selected && startRotate(selected.id)}
           />
         )}
       </main>

@@ -1,4 +1,5 @@
 import type { Dimension } from './measure';
+import { qRotate, type Quat } from './quat';
 
 // The project model. Every part is a board: a rectangular block with a length
 // (always along the grain), a width and a thickness. Lengths are in mm.
@@ -110,8 +111,10 @@ export interface ExtrudeSource {
 }
 
 /**
- * Anything placed in the model as an axis-aligned block: a board, or a wall.
- * Local axes 0, 1, 2 are length, width and thickness (see faces.ts).
+ * Anything placed in the model as a block: a board, or a wall. Local axes
+ * 0, 1, 2 are length, width and thickness (see faces.ts). `position` and
+ * `orientation` place the block square to the world; `rotation`, when set,
+ * then turns it about its own centre to any angle.
  */
 export interface Solid {
   id: string;
@@ -122,6 +125,12 @@ export interface Solid {
   /** Minimum corner of the block's box in world space, mm. */
   position: [number, number, number];
   orientation: Orientation;
+  /**
+   * A free turn about the block's centre, as a quaternion [x, y, z, w],
+   * applied after `orientation`. Missing means not turned. Sizes never
+   * change with it, so the cut list is the same however a part is turned.
+   */
+  rotation?: Quat;
 }
 
 export interface Board extends Solid {
@@ -155,22 +164,47 @@ export interface FaceOn {
 }
 
 /**
- * A mate holds a face of one part at a set distance from a face of something
- * else: another part, or a wall. Both faces must look along the same world
- * axis. When they look at each other the parts touch ("face to face"); when
- * they look the same way the faces line up ("flush"). `offset` is the gap in
- * mm, measured outward from the target face (face to face) or along the target
- * face's normal (flush). The mated part moves; the target stays. When the
- * target is outside the assembly the whole assembly moves with the part, so a
- * mate to a wall carries the whole vanity to the wall.
+ * One straight edge of a block: it runs along local `axis`, where the faces
+ * on `sides` of the other two local axes (in increasing order) meet.
+ */
+export interface EdgeRef {
+  axis: 0 | 1 | 2;
+  sides: [0 | 1, 0 | 1];
+}
+
+/** One corner of a block: which side of each local axis (length, width, thickness). */
+export type CornerRef = [0 | 1, 0 | 1, 0 | 1];
+
+/** What one end of a mate grabs: a face, an edge or a corner of a board or wall. */
+export interface MateEnd {
+  id: string;
+  face?: FaceRef;
+  edge?: EdgeRef;
+  corner?: CornerRef;
+}
+
+/**
+ * A mate holds something on one part against something on another part or a
+ * wall, like a SolidWorks mate:
+ * - "touch" (face to face): the faces look at each other and touch, `offset`
+ *   mm apart.
+ * - "flush": the faces look the same way and line up, `offset` mm along the
+ *   target face's normal.
+ * - "edge": the two edges line up in one straight line (the part can still
+ *   slide along it).
+ * - "corner": the two corners meet at one point.
+ * Faces and edges that are not already lined up turn the part so they are.
+ * The mated part moves; the target stays. When the target is outside the
+ * assembly the whole assembly moves (and turns) with the part, so a mate to a
+ * wall carries the whole vanity to the wall.
  */
 export interface Mate {
   id: string;
-  kind: 'touch' | 'flush';
+  kind: 'touch' | 'flush' | 'edge' | 'corner';
   /** The part that moves (always in the assembly). */
-  part: FaceOn;
+  part: MateEnd;
   /** What it is held against: a board, or a wall. */
-  target: FaceOn;
+  target: MateEnd;
   offset: number;
 }
 
@@ -237,11 +271,31 @@ export interface Box {
   max: [number, number, number];
 }
 
+/**
+ * The box square to the world that holds a board or wall, turned or not.
+ * For a part that is not turned this is exactly its block.
+ */
 export function boardBox(b: Solid): Box {
   const s = worldSize(b);
+  if (!b.rotation) {
+    return {
+      min: [...b.position] as [number, number, number],
+      max: [b.position[0] + s[0], b.position[1] + s[1], b.position[2] + s[2]],
+    };
+  }
+  // Half of the turned box's reach along each world axis.
+  const half: [number, number, number] = [0, 0, 0];
+  for (let i = 0; i < 3; i++) {
+    const axis: [number, number, number] = [0, 0, 0];
+    axis[i] = s[i] / 2;
+    const r = qRotate(b.rotation, axis);
+    for (let j = 0; j < 3; j++) half[j] += Math.abs(r[j]);
+  }
+  const tidy = (v: number) => Math.round(v * 1e6) / 1e6;
+  const c = [0, 1, 2].map((i) => b.position[i] + s[i] / 2);
   return {
-    min: [...b.position] as [number, number, number],
-    max: [b.position[0] + s[0], b.position[1] + s[1], b.position[2] + s[2]],
+    min: [0, 1, 2].map((i) => tidy(c[i] - half[i])) as [number, number, number],
+    max: [0, 1, 2].map((i) => tidy(c[i] + half[i])) as [number, number, number],
   };
 }
 

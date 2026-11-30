@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { mateLabel } from '../lib/assembly';
+import { MATE_ICONS, MATE_KIND_LABELS, mateLabel } from '../lib/assembly';
+import type { MateFocus } from './AssemblyPanel';
 import { faceLabel } from '../lib/faces';
 import { featureTree, type FeatureNode, type PartNode } from '../lib/features';
 import type { Project } from '../lib/model';
@@ -17,6 +18,8 @@ interface Props {
   onEditSketch: (boardId: string, sketchId: string) => void;
   /** Select a part, a wall or an assembly by id. */
   onSelect: (id: string) => void;
+  /** Light a mate up in the view while the pointer is over it. */
+  onFocusMate: (f: MateFocus) => void;
 }
 
 const ICONS: Record<FeatureNode['kind'], string> = { stock: '▭', made: '⬆', sketch: '✎', cut: '◌', extrude: '⬆' };
@@ -27,7 +30,7 @@ const ICONS: Record<FeatureNode['kind'], string> = { stock: '▭', made: '⬆', 
  * extrude made from it, oldest first, like the feature tree in SolidWorks.
  * Click a sketch (or what was made from it) to edit the sketch.
  */
-export function FeatureTree({ project, selectedId, sketch, unit, dispatch, onEditSketch, onSelect }: Props) {
+export function FeatureTree({ project, selectedId, sketch, unit, dispatch, onEditSketch, onSelect, onFocusMate }: Props) {
   const [closed, setClosed] = useState<Set<string>>(new Set());
   const format = (mm: number) => formatLength(mm, unit);
   const tree = featureTree(project, format);
@@ -166,15 +169,31 @@ export function FeatureTree({ project, selectedId, sketch, unit, dispatch, onEdi
               {open && (
                 <ul>
                   {parts.map(renderPart)}
-                  {a.mates.length > 0 && (
-                    <li>
-                      <div className="tree-mates">🔗 Mates</div>
+                  <li>
+                    <div className="tree-part tree-mates-folder">
+                      <button className="twisty" aria-label={closed.has(`mates-${a.id}`) ? 'Expand' : 'Collapse'} onClick={() => toggle(`mates-${a.id}`)}>
+                        {closed.has(`mates-${a.id}`) ? '▸' : '▾'}
+                      </button>
+                      <button className="tree-label" title="The mates that hold this assembly's parts together and to walls" onClick={() => onSelect(a.id)}>
+                        📂 Mates<span className="tree-note"> · {a.mates.length}</span>
+                      </button>
+                    </div>
+                    {!closed.has(`mates-${a.id}`) && (
                       <ul>
-                        {a.mates.map((m) => (
-                          <li key={m.id} className="tree-feature">
+                        {a.mates.length === 0 && (
+                          <li className="tree-feature">
                             <div className="tree-row">
-                              <button className="tree-label" title="Open the assembly to change this mate" onClick={() => onSelect(a.id)}>
-                                <span className="tree-icon">⇥</span> {mateLabel(project, m, format)}
+                              <button className="tree-label tree-empty" title="Select the assembly, then click Add mate" onClick={() => onSelect(a.id)}>
+                                No mates yet
+                              </button>
+                            </div>
+                          </li>
+                        )}
+                        {a.mates.map((m) => (
+                          <li key={m.id} className="tree-feature" onMouseEnter={() => onFocusMate({ assemblyId: a.id, mateId: m.id })} onMouseLeave={() => onFocusMate(null)}>
+                            <div className="tree-row">
+                              <button className="tree-label" title={`${MATE_KIND_LABELS[m.kind]} mate. Click to open the assembly and change it.`} onClick={() => onSelect(a.id)}>
+                                <span className="tree-icon mate-icon">{MATE_ICONS[m.kind]}</span> {mateLabel(project, m, format)}
                               </button>
                               <button className="small danger tree-x" title="Remove this mate" onClick={() => dispatch({ type: 'deleteMate', assemblyId: a.id, mateId: m.id })}>
                                 ✕
@@ -183,8 +202,8 @@ export function FeatureTree({ project, selectedId, sketch, unit, dispatch, onEdi
                           </li>
                         ))}
                       </ul>
-                    </li>
-                  )}
+                    )}
+                  </li>
                 </ul>
               )}
             </li>
