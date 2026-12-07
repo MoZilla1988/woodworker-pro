@@ -1,0 +1,778 @@
+// The project model, laid out like SolidWorks documents: parts, assemblies
+// and drawings. A part is an ordered list of features (sketches, extrudes,
+// fillets ...) exactly as they show in the feature tree. All lengths are mm.
+
+import type { Quat, Vec3 } from './quat';
+import { setDimension } from './sketch/solver';
+
+export type Id = string;
+
+// ---------------------------------------------------------------- materials
+
+export type StockKind = 'sheet' | 'solid';
+
+export interface Material {
+  name: string;
+  kind: StockKind;
+  color: string;
+}
+
+export const DEFAULT_MATERIALS: Material[] = [
+  { name: '3/4" Plywood', kind: 'sheet', color: '#e3c99a' },
+  { name: '1/2" Plywood', kind: 'sheet', color: '#e8d3aa' },
+  { name: '1/4" Plywood', kind: 'sheet', color: '#eddcb9' },
+  { name: '18mm Baltic Birch', kind: 'sheet', color: '#f0dfbf' },
+  { name: 'White Oak', kind: 'solid', color: '#c9a66b' },
+  { name: 'Walnut', kind: 'solid', color: '#7a5434' },
+  { name: 'Hard Maple', kind: 'solid', color: '#ecd9b0' },
+  { name: 'Cherry', kind: 'solid', color: '#b36f45' },
+  { name: 'Pine', kind: 'solid', color: '#e9cf8f' },
+  { name: 'Steel', kind: 'solid', color: '#b9bec4' },
+  { name: 'Brass', kind: 'solid', color: '#c9a94f' },
+];
+
+// ---------------------------------------------------------------- geometry references
+
+/**
+ * A remembered face, edge or corner of a part. Shapes are rebuilt from the
+ * feature list every time something changes, so a reference stores what the
+ * thing looked like when it was picked and is matched again to the closest
+ * face, edge or corner after each rebuild.
+ */
+export interface FaceSig {
+  kind: 'plane' | 'cylinder' | 'other';
+  /** A point in the middle of the face. */
+  p: Vec3;
+  /** Outward normal (planes), or the axis direction (cylinders). */
+  n: Vec3;
+  /** Cylinder radius. */
+  r?: number;
+}
+
+export interface EdgeSig {
+  kind: 'line' | 'circle' | 'other';
+  a: Vec3;
+  b: Vec3;
+  /** Middle of the edge. */
+  m: Vec3;
+}
+
+export type GeoRef =
+  | { t: 'face'; sig: FaceSig }
+  | { t: 'edge'; sig: EdgeSig }
+  | { t: 'vertex'; p: Vec3 }
+  | { t: 'plane'; plane: PlaneRef }
+  | { t: 'origin' };
+
+/** Where a sketch lives. */
+export type PlaneRef =
+  | { kind: 'std'; which: 'front' | 'top' | 'right' }
+  | { kind: 'plane'; featureId: Id }
+  | { kind: 'face'; sig: FaceSig };
+
+/** A flat frame in part space: sketch (x, y) maps to o + x*x + y*y. */
+export interface Frame {
+  o: Vec3;
+  x: Vec3;
+  y: Vec3;
+  n: Vec3;
+}
+
+// ---------------------------------------------------------------- sketches
+
+export interface SkPoint {
+  id: Id;
+  x: number;
+  y: number;
+  /** Held in place: the origin, or a point taken from a model edge. */
+  fixed?: boolean;
+}
+
+interface EntBase {
+  id: Id;
+  /** Construction geometry (centerlines): helps sketching, never makes a solid. */
+  construction?: boolean;
+  /**
+   * Taken from the model with Convert Entities, or picked as a reference for
+   * a dimension: follows that edge whenever the part rebuilds.
+   */
+  ext?: EdgeSig;
+  /** A reference edge only (shown faint, never part of the profile). */
+  refOnly?: boolean;
+}
+
+export type SkEntity =
+  | (EntBase & { type: 'line'; a: Id; b: Id })
+  | (EntBase & { type: 'circle'; c: Id; r: number })
+  /** Arc from a to b, counter-clockwise about c. */
+  | (EntBase & { type: 'arc'; c: Id; a: Id; b: Id })
+  | (EntBase & { type: 'ellipse'; c: Id; rx: number; ry: number; rot: number })
+  | (EntBase & { type: 'spline'; pts: Id[]; closed?: boolean });
+
+export type RelationType =
+  | 'horizontal'
+  | 'vertical'
+  | 'coincident'
+  | 'parallel'
+  | 'perpendicular'
+  | 'equal'
+  | 'tangent'
+  | 'concentric'
+  | 'midpoint'
+  | 'collinear'
+  | 'symmetric'
+  | 'fix';
+
+/**
+ * A sketch relation. `items` are entity or point ids; what they must be
+ * depends on the type (see sketch/solver.ts).
+ */
+export interface SkRelation {
+  id: Id;
+  type: RelationType;
+  items: Id[];
+}
+
+export type DimType = 'distance' | 'hdistance' | 'vdistance' | 'radius' | 'diameter' | 'angle';
+
+/** A Smart Dimension. Driving dimensions set sizes; driven ones only report. */
+export interface SkDim {
+  id: Id;
+  /** "D1", "D2" ... used as D1@Sketch1 in the design table. */
+  name: string;
+  type: DimType;
+  /** One line (its length), two points, a point and a line, two lines, or a circle/arc. */
+  items: Id[];
+  value: number;
+  driven?: boolean;
+  /** Where the number sits, in sketch coordinates. */
+  pos?: [number, number];
+}
+
+// ---------------------------------------------------------------- features
+
+interface FeatBase {
+  id: Id;
+  name: string;
+  suppressed?: boolean;
+  hidden?: boolean;
+}
+
+export interface SketchFeature extends FeatBase {
+  type: 'sketch';
+  plane: PlaneRef;
+  points: SkPoint[];
+  entities: SkEntity[];
+  relations: SkRelation[];
+  dims: SkDim[];
+}
+
+export type EndCondition = 'blind' | 'midplane' | 'throughAll';
+
+export interface ExtrudeFeature extends FeatBase {
+  type: 'extrude';
+  op: 'boss' | 'cut';
+  sketchId: Id;
+  end: EndCondition;
+  depth: number;
+  /** Go the other way from the sketch plane. */
+  flip?: boolean;
+  /** A second direction, blind, the other way. */
+  depth2?: number;
+  /** Thin feature: walls this thick along an open or closed outline (sheet metal style). */
+  thin?: number;
+  /** Draft angle in degrees (0 = straight walls). */
+  draft?: number;
+}
+
+export interface RevolveFeature extends FeatBase {
+  type: 'revolve';
+  op: 'boss' | 'cut';
+  sketchId: Id;
+  /** The centerline (or line) in the sketch to turn about. */
+  axisId: Id;
+  angle: number;
+}
+
+export interface SweepFeature extends FeatBase {
+  type: 'sweep';
+  op: 'boss' | 'cut';
+  profileId: Id;
+  pathId: Id;
+}
+
+export interface LoftFeature extends FeatBase {
+  type: 'loft';
+  op: 'boss' | 'cut';
+  profileIds: Id[];
+}
+
+export interface ShellFeature extends FeatBase {
+  type: 'shell';
+  thickness: number;
+  /** Faces to remove (open sides). */
+  faces: FaceSig[];
+}
+
+export interface FilletFeature extends FeatBase {
+  type: 'fillet';
+  radius: number;
+  edges: EdgeSig[];
+}
+
+export interface ChamferFeature extends FeatBase {
+  type: 'chamfer';
+  distance: number;
+  edges: EdgeSig[];
+}
+
+export interface MirrorFeature extends FeatBase {
+  type: 'mirror';
+  plane: PlaneRef;
+  /** Features to mirror; empty mirrors the whole body. */
+  featureIds: Id[];
+}
+
+export interface LinearPatternFeature extends FeatBase {
+  type: 'linearPattern';
+  featureIds: Id[];
+  /** Direction: a straight edge, or one of the part axes. */
+  dir: EdgeSig | 'x' | 'y' | 'z';
+  reverse?: boolean;
+  spacing: number;
+  count: number;
+}
+
+export interface CircularPatternFeature extends FeatBase {
+  type: 'circularPattern';
+  featureIds: Id[];
+  /** Axis: a round face or circular edge, or one of the part axes. */
+  axis: FaceSig | EdgeSig | 'x' | 'y' | 'z';
+  count: number;
+  /** Total angle the copies are spread over, degrees. */
+  angle: number;
+}
+
+export interface PlaneFeature extends FeatBase {
+  type: 'plane';
+  base: PlaneRef;
+  offset: number;
+}
+
+export type HoleKind = 'simple' | 'counterbore' | 'countersink';
+
+/** Hole Wizard: holes at every sketch point of a sketch on a face. */
+export interface HoleFeature extends FeatBase {
+  type: 'hole';
+  sketchId: Id;
+  kind: HoleKind;
+  diameter: number;
+  /** Null drills through everything. */
+  depth: number | null;
+  headDiameter?: number;
+  headDepth?: number;
+}
+
+/** A solid brought in from a STEP file. */
+export interface ImportFeature extends FeatBase {
+  type: 'import';
+  /** The solid, in the kernel's own text form. */
+  brep: string;
+}
+
+export type Feature =
+  | SketchFeature
+  | ExtrudeFeature
+  | RevolveFeature
+  | SweepFeature
+  | LoftFeature
+  | ShellFeature
+  | FilletFeature
+  | ChamferFeature
+  | MirrorFeature
+  | LinearPatternFeature
+  | CircularPatternFeature
+  | PlaneFeature
+  | HoleFeature
+  | ImportFeature;
+
+export type FeatureType = Feature['type'];
+
+/**
+ * A configuration: a variation of a part in the same document, like "short"
+ * and "long" mouldings. It overrides dimension values ("D1@Sketch1") and
+ * which features are suppressed. The first configuration is "Default".
+ */
+export interface Config {
+  id: Id;
+  name: string;
+  dims: Record<string, number>;
+  suppressed: Record<Id, boolean>;
+}
+
+export interface PartDoc {
+  kind: 'part';
+  id: Id;
+  name: string;
+  material: string;
+  features: Feature[];
+  /** Rollback bar: only the first `rollback` features are built. Missing = all. */
+  rollback?: number;
+  configs: Config[];
+  activeConfig: Id;
+  /** Which way the grain runs for the cut list; auto = the longest side. */
+  grain?: 'auto' | 'x' | 'y' | 'z';
+  /** Bought-in hardware (hinges, screws): listed in the BOM, never in the cut list. */
+  hardware?: boolean;
+  description?: string;
+}
+
+// ---------------------------------------------------------------- assemblies
+
+export interface Component {
+  id: Id;
+  /** The part or sub-assembly document this is an instance of. */
+  ref: Id;
+  /** Which configuration of it to show. */
+  config?: Id;
+  pos: Vec3;
+  quat: Quat;
+  /** (f): mates never move it and it cannot be dragged. The first component is fixed. */
+  fixed?: boolean;
+  hidden?: boolean;
+  suppressed?: boolean;
+}
+
+export type MateType = 'coincident' | 'concentric' | 'distance' | 'parallel' | 'perpendicular' | 'tangent' | 'angle';
+
+/** One side of a mate: something on a component (or deeper, inside a sub-assembly). */
+export interface MateEnd {
+  /** Component ids from this assembly down to the part. */
+  path: Id[];
+  ref: GeoRef;
+}
+
+export interface Mate {
+  id: Id;
+  name: string;
+  type: MateType;
+  a: MateEnd;
+  b: MateEnd;
+  /** Distance in mm, or angle in degrees. */
+  value?: number;
+  /** Aligned (faces look the same way) instead of anti-aligned (faces look at each other). */
+  aligned?: boolean;
+  suppressed?: boolean;
+}
+
+export interface ExplodeStep {
+  id: Id;
+  name: string;
+  components: Id[];
+  /** How far the components move, in assembly space. */
+  move: Vec3;
+}
+
+export interface AssemblyDoc {
+  kind: 'assembly';
+  id: Id;
+  name: string;
+  components: Component[];
+  mates: Mate[];
+  explode: ExplodeStep[];
+  /** Showing the exploded view right now. */
+  exploded?: boolean;
+  description?: string;
+}
+
+// ---------------------------------------------------------------- drawings
+
+export type SheetSize = 'A4' | 'A3' | 'A2' | 'A1' | 'A0' | 'A' | 'B' | 'C' | 'D' | 'E';
+
+/** Landscape sheet sizes in mm. */
+export const SHEET_SIZES: Record<SheetSize, [number, number]> = {
+  A4: [297, 210],
+  A3: [420, 297],
+  A2: [594, 420],
+  A1: [841, 594],
+  A0: [1189, 841],
+  A: [279.4, 215.9],
+  B: [431.8, 279.4],
+  C: [558.8, 431.8],
+  D: [863.6, 558.8],
+  E: [1117.6, 863.6],
+};
+
+export type ViewOrient = 'front' | 'back' | 'top' | 'bottom' | 'left' | 'right' | 'iso' | 'dimetric' | 'trimetric';
+export type DisplayStyle = 'hlv' | 'hlr' | 'shaded' | 'wireframe';
+
+export interface DrawingDim {
+  id: Id;
+  kind: 'linear' | 'radius' | 'diameter' | 'angle' | 'ordinate';
+  /** Points in view model units (mm, before the view scale), view coordinates. */
+  a: [number, number];
+  b: [number, number];
+  /** horizontal, vertical or aligned measurement. */
+  dir: 'h' | 'v' | 'a';
+  /** Offset of the dimension line from the points, sheet mm. */
+  off: number;
+  /** Reference dimension: shown in parentheses. */
+  ref?: boolean;
+  /** Text typed over the measured value (hole callouts). */
+  text?: string;
+  /** For model dimensions brought in with Insert Model Items: "D1@Sketch1@partId". */
+  model?: string;
+}
+
+export interface DrawingView {
+  id: Id;
+  name: string;
+  /** Part or assembly document shown. */
+  model: Id;
+  config?: Id;
+  orient: ViewOrient;
+  /** Projected and section views look along their own direction instead of a named one. */
+  cam?: { x: Vec3; y: Vec3; dir: Vec3 };
+  /** Centre of the view on the sheet, mm from the bottom-left corner. */
+  x: number;
+  y: number;
+  /** Own scale (number like 0.5 for 1:2); missing = the sheet's scale. */
+  scale?: number;
+  display: DisplayStyle;
+  /** The view this one was made from, and how. */
+  parent?: Id;
+  derived?: 'projected' | 'section' | 'detail' | 'auxiliary';
+  /** Projected views: which way from the parent. */
+  projDir?: 'left' | 'right' | 'up' | 'down';
+  /** Section views: the cutting line in the parent view (model mm), cut is seen from its left. */
+  section?: { a: [number, number]; b: [number, number]; label: string };
+  /** Detail views: circle in the parent view (model mm). */
+  detail?: { c: [number, number]; r: number; label: string };
+  /** Show the assembly exploded. */
+  exploded?: boolean;
+  /** Alternate position: extra copies of components moved, drawn in phantom lines. */
+  dims: DrawingDim[];
+  /** Model dimensions hidden by the user. */
+  hiddenDims?: string[];
+  showModelDims?: boolean;
+  centerMarks?: boolean;
+  /** Crop to a rectangle in view coordinates (model mm). */
+  crop?: { x: number; y: number; w: number; h: number };
+}
+
+export type Annotation =
+  | { id: Id; kind: 'note'; x: number; y: number; text: string; leader?: [number, number]; size?: number }
+  | { id: Id; kind: 'balloon'; x: number; y: number; leader: [number, number]; items: string[]; viewId?: Id }
+  | { id: Id; kind: 'finish'; x: number; y: number; text: string }
+  | { id: Id; kind: 'datum'; x: number; y: number; text: string }
+  | { id: Id; kind: 'gtol'; x: number; y: number; symbol: string; tol: string; datum: string }
+  | { id: Id; kind: 'weld'; x: number; y: number; text: string; leader?: [number, number] }
+  | { id: Id; kind: 'centerline'; a: [number, number]; b: [number, number] };
+
+export interface BomTable {
+  id: Id;
+  /** The assembly listed. */
+  model: Id;
+  /** Top-right corner on the sheet. */
+  x: number;
+  y: number;
+  /** 'parts' lists every part (flattened); 'top' lists top-level components. */
+  mode: 'top' | 'parts';
+  /** Extra woodworking columns: finished sizes and material. */
+  cutList?: boolean;
+}
+
+export interface Sheet {
+  id: Id;
+  name: string;
+  size: SheetSize;
+  /** Sheet scale as a number: 0.5 means 1:2. */
+  scale: number;
+  projection: 'third' | 'first';
+  views: DrawingView[];
+  annotations: Annotation[];
+  tables: BomTable[];
+}
+
+export interface DrawingDoc {
+  kind: 'drawing';
+  id: Id;
+  name: string;
+  sheets: Sheet[];
+  activeSheet: Id;
+  /** Title block text. */
+  title: { company: string; drawnBy: string; description: string; number: string; revision: string };
+  standard: 'ISO' | 'ANSI';
+}
+
+// ---------------------------------------------------------------- project
+
+export type Doc = PartDoc | AssemblyDoc | DrawingDoc;
+
+export interface Project {
+  version: 2;
+  name: string;
+  materials: Material[];
+  docs: Doc[];
+}
+
+let counter = 0;
+export function newId(prefix = 'i'): Id {
+  counter += 1;
+  return `${prefix}${Date.now().toString(36)}${counter.toString(36)}${Math.floor(Math.random() * 1296).toString(36)}`;
+}
+
+export function newProject(): Project {
+  return { version: 2, name: 'Untitled project', materials: DEFAULT_MATERIALS, docs: [] };
+}
+
+const uniqueName = (base: string, taken: string[]): string => {
+  for (let n = 1; ; n++) {
+    const name = `${base}${n}`;
+    if (!taken.includes(name)) return name;
+  }
+};
+
+export function newPart(project: Project, name?: string): PartDoc {
+  const cfg = newId('c');
+  return {
+    kind: 'part',
+    id: newId('p'),
+    name: name ?? uniqueName('Part', project.docs.map((d) => d.name)),
+    material: project.materials[0]?.name ?? 'Pine',
+    features: [],
+    configs: [{ id: cfg, name: 'Default', dims: {}, suppressed: {} }],
+    activeConfig: cfg,
+  };
+}
+
+export function newAssembly(project: Project, name?: string): AssemblyDoc {
+  return {
+    kind: 'assembly',
+    id: newId('a'),
+    name: name ?? uniqueName('Assem', project.docs.map((d) => d.name)),
+    components: [],
+    mates: [],
+    explode: [],
+  };
+}
+
+export function newSheet(n: number, size: SheetSize = 'A3'): Sheet {
+  return { id: newId('s'), name: `Sheet${n}`, size, scale: 0.5, projection: 'third', views: [], annotations: [], tables: [] };
+}
+
+export function newDrawing(project: Project, size: SheetSize = 'A3', name?: string): DrawingDoc {
+  const sheet = newSheet(1, size);
+  return {
+    kind: 'drawing',
+    id: newId('d'),
+    name: name ?? uniqueName('Draw', project.docs.map((d) => d.name)),
+    sheets: [sheet],
+    activeSheet: sheet.id,
+    title: { company: '', drawnBy: '', description: '', number: '', revision: 'A' },
+    standard: size.length === 1 ? 'ANSI' : 'ISO',
+  };
+}
+
+export const findDoc = (p: Project, id: Id | null | undefined): Doc | undefined => p.docs.find((d) => d.id === id);
+export const findPart = (p: Project, id: Id | null | undefined): PartDoc | undefined => {
+  const d = findDoc(p, id);
+  return d?.kind === 'part' ? d : undefined;
+};
+export const findAssembly = (p: Project, id: Id | null | undefined): AssemblyDoc | undefined => {
+  const d = findDoc(p, id);
+  return d?.kind === 'assembly' ? d : undefined;
+};
+
+/** SolidWorks-style default names: Sketch1, Boss-Extrude1, Cut-Extrude1, Fillet1 ... */
+const FEATURE_BASE: Record<string, string> = {
+  sketch: 'Sketch',
+  'extrude:boss': 'Boss-Extrude',
+  'extrude:cut': 'Cut-Extrude',
+  'revolve:boss': 'Revolve',
+  'revolve:cut': 'Cut-Revolve',
+  'sweep:boss': 'Sweep',
+  'sweep:cut': 'Cut-Sweep',
+  'loft:boss': 'Loft',
+  'loft:cut': 'Cut-Loft',
+  shell: 'Shell',
+  fillet: 'Fillet',
+  chamfer: 'Chamfer',
+  mirror: 'Mirror',
+  linearPattern: 'LPattern',
+  circularPattern: 'CirPattern',
+  plane: 'Plane',
+  hole: 'Hole',
+  import: 'Imported',
+};
+
+export function featureName(part: PartDoc, type: FeatureType, op?: 'boss' | 'cut', thin?: boolean): string {
+  let base = FEATURE_BASE[op ? `${type}:${op}` : type] ?? 'Feature';
+  if (thin && type === 'extrude') base = op === 'cut' ? 'Cut-Extrude-Thin' : 'Extrude-Thin';
+  return uniqueName(
+    base,
+    part.features.map((f) => f.name),
+  );
+}
+
+/** "D1@Sketch1" style names for every dimension that drives a part, with its value. */
+export function partDimensions(part: PartDoc): { key: string; value: number; featureId: Id; angle?: boolean }[] {
+  const out: { key: string; value: number; featureId: Id; angle?: boolean }[] = [];
+  for (const f of part.features) {
+    const push = (name: string, value: number, angle?: boolean) => out.push({ key: `${name}@${f.name}`, value, featureId: f.id, angle });
+    switch (f.type) {
+      case 'sketch':
+        for (const d of f.dims) if (!d.driven) push(d.name, d.value, d.type === 'angle');
+        break;
+      case 'extrude':
+        if (f.end !== 'throughAll') push('D1', f.depth);
+        if (f.depth2) push('D2', f.depth2);
+        if (f.thin) push('D5', f.thin);
+        break;
+      case 'revolve':
+        push('D1', f.angle, true);
+        break;
+      case 'shell':
+        push('D1', f.thickness);
+        break;
+      case 'fillet':
+        push('D1', f.radius);
+        break;
+      case 'chamfer':
+        push('D1', f.distance);
+        break;
+      case 'plane':
+        push('D1', f.offset);
+        break;
+      case 'linearPattern':
+        push('D1', f.spacing);
+        push('D2', f.count);
+        break;
+      case 'circularPattern':
+        push('D1', f.count);
+        push('D2', f.angle, true);
+        break;
+      case 'hole':
+        push('D1', f.diameter);
+        if (f.depth !== null) push('D2', f.depth);
+        break;
+      default:
+        break;
+    }
+  }
+  return out;
+}
+
+export function activeConfig(part: PartDoc, configId?: Id): Config {
+  return part.configs.find((c) => c.id === (configId ?? part.activeConfig)) ?? part.configs[0];
+}
+
+/**
+ * The part as one configuration sees it: dimension overrides and suppression
+ * applied to a copy of the features. This is what gets built.
+ */
+export function resolveFeatures(part: PartDoc, configId?: Id): Feature[] {
+  const cfg = activeConfig(part, configId);
+  if (!cfg || (!Object.keys(cfg.dims).length && !Object.keys(cfg.suppressed).length)) return part.features;
+  return part.features.map((f0) => {
+    let f = f0;
+    if (cfg.suppressed[f.id] !== undefined) f = { ...f, suppressed: cfg.suppressed[f.id] };
+    const v = (name: string): number | undefined => cfg.dims[`${name}@${f0.name}`];
+    switch (f.type) {
+      case 'sketch': {
+        // Walk each overridden dimension to its value so the sketch keeps its shape.
+        for (const d of f.dims) {
+          const val = v(d.name);
+          if (val === undefined || d.driven || val === d.value) continue;
+          const r = setDimension(f, d.id, val);
+          f = { ...f, points: r.points, entities: r.entities, dims: f.dims.map((x) => (x.id === d.id ? { ...x, value: val } : x)) };
+        }
+        return f;
+      }
+      case 'extrude':
+        return { ...f, depth: v('D1') ?? f.depth, depth2: v('D2') ?? f.depth2, thin: v('D5') ?? f.thin };
+      case 'revolve':
+        return { ...f, angle: v('D1') ?? f.angle };
+      case 'shell':
+        return { ...f, thickness: v('D1') ?? f.thickness };
+      case 'fillet':
+        return { ...f, radius: v('D1') ?? f.radius };
+      case 'chamfer':
+        return { ...f, distance: v('D1') ?? f.distance };
+      case 'plane':
+        return { ...f, offset: v('D1') ?? f.offset };
+      case 'linearPattern':
+        return { ...f, spacing: v('D1') ?? f.spacing, count: Math.round(v('D2') ?? f.count) };
+      case 'circularPattern':
+        return { ...f, count: Math.round(v('D1') ?? f.count), angle: v('D2') ?? f.angle };
+      case 'hole':
+        return { ...f, diameter: v('D1') ?? f.diameter, depth: f.depth === null ? null : (v('D2') ?? f.depth) };
+      default:
+        return f;
+    }
+  });
+}
+
+/** Set one named dimension ("D1@Sketch1"): in the active configuration if it is not Default, else on the feature itself. */
+export function setPartDimension(part: PartDoc, key: string, value: number, thisConfigOnly = false): PartDoc {
+  const cfg = activeConfig(part);
+  if (thisConfigOnly || (cfg !== part.configs[0] && cfg.dims[key] !== undefined)) {
+    return { ...part, configs: part.configs.map((c) => (c.id === cfg.id ? { ...c, dims: { ...c.dims, [key]: value } } : c)) };
+  }
+  const [name, featName] = key.split('@');
+  return {
+    ...part,
+    features: part.features.map((f): Feature => {
+      if (f.name !== featName) return f;
+      switch (f.type) {
+        case 'sketch':
+          return { ...f, dims: f.dims.map((d) => (d.name === name ? { ...d, value } : d)) };
+        case 'extrude':
+          return name === 'D1' ? { ...f, depth: value } : name === 'D2' ? { ...f, depth2: value } : { ...f, thin: value };
+        case 'revolve':
+          return { ...f, angle: value };
+        case 'shell':
+          return { ...f, thickness: value };
+        case 'fillet':
+          return { ...f, radius: value };
+        case 'chamfer':
+          return { ...f, distance: value };
+        case 'plane':
+          return { ...f, offset: value };
+        case 'linearPattern':
+          return name === 'D1' ? { ...f, spacing: value } : { ...f, count: Math.max(1, Math.round(value)) };
+        case 'circularPattern':
+          return name === 'D1' ? { ...f, count: Math.max(1, Math.round(value)) } : { ...f, angle: value };
+        case 'hole':
+          return name === 'D1' ? { ...f, diameter: value } : { ...f, depth: value };
+        default:
+          return f;
+      }
+    }),
+  };
+}
+
+/** The sketches a feature is built from (they show nested under it in the tree). */
+export function sketchesOf(f: Feature): Id[] {
+  switch (f.type) {
+    case 'extrude':
+    case 'revolve':
+    case 'hole':
+      return [f.sketchId];
+    case 'sweep':
+      return [f.profileId, f.pathId];
+    case 'loft':
+      return f.profileIds;
+    default:
+      return [];
+  }
+}
+
+export function isProject(value: unknown): value is Project {
+  const p = value as Project;
+  return !!p && p.version === 2 && Array.isArray(p.docs) && Array.isArray(p.materials);
+}
+
+export function materialFor(project: Project, name: string): Material {
+  return project.materials.find((m) => m.name === name) ?? { name, kind: 'solid', color: '#d8c3a0' };
+}

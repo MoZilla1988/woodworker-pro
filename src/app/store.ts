@@ -1,0 +1,378 @@
+// The app's state: the open project with undo history, which documents are
+// open, what is selected, and which command (PropertyManager) is running.
+
+import { useSyncExternalStore } from 'react';
+import { solveAssembly, type MateStatus } from '../lib/assembly';
+import {
+  isProject,
+  newProject,
+  type AssemblyDoc,
+  type Doc,
+  type Feature,
+  type GeoRef,
+  type Id,
+  type Mate,
+  type MateEnd,
+  type MateType,
+  type PartDoc,
+  type PlaneRef,
+  type Project,
+} from '../lib/doc';
+import { kernelReady } from '../lib/kernel';
+import type { Vec3 } from '../lib/quat';
+import type { UnitSystem } from '../lib/units';
+import { getBuilt } from './built';
+
+export type Sel =
+  | { k: 'feature'; id: Id }
+  /** A face, edge, corner, plane or the origin. `path` is the component path in an assembly ([] in a part). */
+  | { k: 'geo'; path: Id[]; ref: GeoRef; at?: Vec3 }
+  | { k: 'comp'; path: Id[] }
+  | { k: 'mate'; id: Id }
+  | { k: 'sk'; id: Id }
+  | { k: 'view'; id: Id }
+  | { k: 'annot'; id: Id }
+  | { k: 'ddim'; viewId: Id; id: Id }
+  | { k: 'table'; id: Id };
+
+export type SketchTool =
+  | 'select'
+  | 'line'
+  | 'centerline'
+  | 'rect'
+  | 'centerRect'
+  | 'circle'
+  | 'arc3'
+  | 'tangentArc'
+  | 'centerArc'
+  | 'ellipse'
+  | 'spline'
+  | 'slot'
+  | 'point'
+  | 'dimension'
+  | 'trim';
+
+export type FeatureKind =
+  | 'extrude'
+  | 'cut'
+  | 'revolve'
+  | 'revolveCut'
+  | 'sweep'
+  | 'sweepCut'
+  | 'loft'
+  | 'loftCut'
+  | 'shell'
+  | 'fillet'
+  | 'chamfer'
+  | 'mirror'
+  | 'linearPattern'
+  | 'circularPattern'
+  | 'plane'
+  | 'hole'
+  | 'thin';
+
+export type Command =
+  /** Waiting for a plane or flat face to sketch on. `then` opens a feature when the sketch is closed. */
+  | { t: 'sketchPlane'; tool: SketchTool; then?: FeatureKind }
+  /** A feature's PropertyManager. `slot` is the selection box that clicks fill. */
+  | { t: 'feature'; draft: Feature; isNew: boolean; slot: string }
+  | { t: 'mate'; picks: MateEnd[]; type: MateType | null; value: number; aligned: boolean; editing?: Id }
+  | { t: 'insert' }
+  | { t: 'move'; collision: boolean; stop: boolean; rotate: boolean }
+  | { t: 'explode'; stepId: Id | null }
+  | { t: 'measure'; picks: Extract<Sel, { k: 'geo' }>[] }
+  | { t: 'offsetEntities'; distance: number; reverse: boolean }
+  | { t: 'interference'; hits: { a: Id; b: Id; volume: number }[] | null }
+  /** Drawing: placing a new view; the model and orientation are chosen in the PropertyManager. */
+  | { t: 'placeView'; kind: 'standard3' | 'model' | 'projected' | 'section' | 'detail' | 'auxiliary'; model: Id | null; orient: string; display: string; parent?: Id; exploded?: boolean }
+  | { t: 'drawDim'; kind: 'smart' | 'ordinate'; ref: boolean }
+  | { t: 'annotate'; kind: 'note' | 'balloon' | 'stacked' | 'finish' | 'datum' | 'gtol' | 'weld' | 'centerline' | 'centermark' };
+
+export interface SketchSession {
+  partId: Id;
+  sketchId: Id;
+  tool: SketchTool;
+  /** The part before the sketch was opened, to put back on Cancel. */
+  before: PartDoc;
+  /** Feature to open once the sketch is closed (sketch started from the Extrude button). */
+  then?: FeatureKind;
+  /** Dynamic Mirror: new entities are mirrored about this centerline as they are drawn. */
+  mirrorLine?: Id;
+}
+
+export type DisplayMode = 'shadedEdges' | 'shaded' | 'hiddenRemoved' | 'hiddenVisible' | 'wireframe';
+
+export type Dialog = null | 'new' | 'options' | 'designTable' | 'cutList' | 'library' | 'about' | 'shortcuts' | 'sheet' | 'materials' | 'mass';
+
+export interface AppState {
+  project: Project;
+  past: Project[];
+  future: Project[];
+  unit: UnitSystem;
+  open: Id[];
+  active: Id | null;
+  sel: Sel[];
+  cmd: Command | null;
+  sketch: SketchSession | null;
+  leftTab: 'tree' | 'pm' | 'config';
+  display: DisplayMode;
+  section: boolean;
+  showPlanes: boolean;
+  showSketches: boolean;
+  dialog: Dialog;
+  kernel: 'loading' | 'ready' | 'error';
+  mateStatus: Record<Id, Record<Id, MateStatus>>;
+  /** Editing a part in the context of this assembly (top-down design). */
+  context: { asmId: Id; path: Id[]; partId: Id } | null;
+  toast: string | null;
+  /** Bumped on every change, for effects that only need to know something changed. */
+  tick: number;
+  /** Selection filter: only pick this kind of thing (null = everything). */
+  filter: 'face' | 'edge' | 'vertex' | null;
+  /** Exploded view animation position 0..1 for the active assembly. */
+  explodeT: number;
+  /** CommandManager tab. */
+  tab: string;
+}
+
+const STORAGE_KEY = 'woodworker-pro:v2';
+const UNIT_KEY = 'woodworker-pro:unit';
+const HISTORY = 80;
+
+function loadSaved(): { project: Project; open: Id[]; active: Id | null } {
+  try {
+    const raw = typeof localStorage !== 'undefined' ? localStorage.getItem(STORAGE_KEY) : null;
+    if (raw) {
+      const data = JSON.parse(raw);
+      if (isProject(data.project)) {
+        const ids = new Set(data.project.docs.map((d: Doc) => d.id));
+        const open = (data.open as Id[] | undefined)?.filter((id) => ids.has(id)) ?? [];
+        return { project: data.project, open, active: open.includes(data.active) ? data.active : (open[0] ?? null) };
+      }
+    }
+  } catch {
+    // ignore a broken autosave
+  }
+  return { project: newProject(), open: [], active: null };
+}
+
+function loadUnit(): UnitSystem {
+  try {
+    const u = typeof localStorage !== 'undefined' ? localStorage.getItem(UNIT_KEY) : null;
+    if (u === 'in' || u === 'mm') return u;
+  } catch {
+    // ignore
+  }
+  return 'mm';
+}
+
+const saved = loadSaved();
+
+let state: AppState = {
+  ...saved,
+  past: [],
+  future: [],
+  unit: loadUnit(),
+  sel: [],
+  cmd: null,
+  sketch: null,
+  leftTab: 'tree',
+  display: 'shadedEdges',
+  section: false,
+  showPlanes: false,
+  showSketches: true,
+  dialog: saved.project.docs.length ? null : 'new',
+  kernel: 'loading',
+  mateStatus: {},
+  context: null,
+  toast: null,
+  tick: 0,
+  filter: null,
+  explodeT: 0,
+  tab: 'Features',
+};
+
+const listeners = new Set<() => void>();
+
+export const getState = (): AppState => state;
+
+let saveTimer: ReturnType<typeof setTimeout> | null = null;
+function autosave(): void {
+  if (typeof localStorage === 'undefined') return;
+  if (saveTimer) clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({ project: state.project, open: state.open, active: state.active }));
+      localStorage.setItem(UNIT_KEY, state.unit);
+    } catch {
+      // storage full or blocked: the Save button still works
+    }
+  }, 300);
+}
+
+export function setState(patch: Partial<AppState> | ((s: AppState) => Partial<AppState>)): void {
+  const p = typeof patch === 'function' ? patch(state) : patch;
+  state = { ...state, ...p, tick: state.tick + 1 };
+  if (p.project || p.open || p.active !== undefined || p.unit) autosave();
+  listeners.forEach((l) => l());
+}
+
+export function useApp<T>(selector: (s: AppState) => T): T {
+  return useSyncExternalStore(
+    (l) => {
+      listeners.add(l);
+      return () => listeners.delete(l);
+    },
+    () => selector(state),
+  );
+}
+
+// ---------------------------------------------------------------- project changes
+
+/** Re-solve the mates of every assembly (sub-assemblies first), once the kernel is there. */
+export function solveAll(project: Project): { project: Project; status: Record<Id, Record<Id, MateStatus>> } {
+  const status: Record<Id, Record<Id, MateStatus>> = {};
+  if (!kernelReady()) return { project, status: state.mateStatus };
+  let cur = project;
+  const done = new Set<Id>();
+  const visit = (asm: AssemblyDoc, depth: number) => {
+    if (done.has(asm.id) || depth > 12) return;
+    done.add(asm.id);
+    for (const c of asm.components) {
+      const d = cur.docs.find((x) => x.id === c.ref);
+      if (d?.kind === 'assembly') visit(d, depth + 1);
+    }
+    const fresh = cur.docs.find((x) => x.id === asm.id) as AssemblyDoc;
+    const out = solveAssembly(cur, fresh, getBuilt);
+    status[asm.id] = out.status;
+    if (out.components !== fresh.components && out.components.some((c, i) => c !== fresh.components[i])) {
+      cur = { ...cur, docs: cur.docs.map((d) => (d.id === asm.id ? { ...fresh, components: out.components } : d)) };
+    }
+  };
+  for (const d of project.docs) if (d.kind === 'assembly') visit(d, 0);
+  return { project: cur, status };
+}
+
+/** Change the project, remembering the old one for Undo. */
+export function commit(project: Project, extra: Partial<AppState> = {}): void {
+  if (project === state.project) {
+    if (Object.keys(extra).length) setState(extra);
+    return;
+  }
+  const solved = solveAll(project);
+  setState({
+    project: solved.project,
+    mateStatus: solved.status,
+    past: [...state.past.slice(-HISTORY + 1), state.project],
+    future: [],
+    ...extra,
+  });
+}
+
+/** Change the project without an undo step (while dragging); finish with `commitFrom`. */
+export function transient(project: Project, solve = false): void {
+  if (solve) {
+    const solved = solveAll(project);
+    setState({ project: solved.project, mateStatus: solved.status });
+  } else setState({ project });
+}
+
+/** Make everything since `before` one undo step. */
+export function commitFrom(before: Project): void {
+  if (before === state.project) return;
+  const solved = solveAll(state.project);
+  setState({ project: solved.project, mateStatus: solved.status, past: [...state.past.slice(-HISTORY + 1), before], future: [] });
+}
+
+export function replaceDoc(project: Project, doc: Doc): Project {
+  return { ...project, docs: project.docs.map((d) => (d.id === doc.id ? doc : d)) };
+}
+
+export function commitDoc(doc: Doc, extra: Partial<AppState> = {}): void {
+  commit(replaceDoc(state.project, doc), extra);
+}
+
+export function undo(): void {
+  if (!state.past.length || state.sketch || state.cmd) return;
+  const prev = state.past[state.past.length - 1];
+  const ids = new Set(prev.docs.map((d) => d.id));
+  const open = state.open.filter((id) => ids.has(id));
+  const solved = solveAll(prev);
+  setState({
+    project: solved.project,
+    mateStatus: solved.status,
+    past: state.past.slice(0, -1),
+    future: [state.project, ...state.future],
+    sel: [],
+    open,
+    active: open.includes(state.active ?? '') ? state.active : (open[0] ?? null),
+  });
+}
+
+export function redo(): void {
+  if (!state.future.length || state.sketch || state.cmd) return;
+  const next = state.future[0];
+  const solved = solveAll(next);
+  setState({ project: solved.project, mateStatus: solved.status, past: [...state.past, state.project], future: state.future.slice(1), sel: [] });
+}
+
+export function loadProject(project: Project): void {
+  const first = project.docs.find((d) => d.kind === 'assembly') ?? project.docs[0];
+  const solved = solveAll(project);
+  setState({
+    project: solved.project,
+    mateStatus: solved.status,
+    past: [],
+    future: [],
+    sel: [],
+    cmd: null,
+    sketch: null,
+    context: null,
+    open: first ? [first.id] : [],
+    active: first?.id ?? null,
+    dialog: first ? null : 'new',
+    leftTab: 'tree',
+    tab: first?.kind === 'assembly' ? 'Assembly' : first?.kind === 'drawing' ? 'Drawing' : 'Features',
+  });
+}
+
+export const activeDoc = (s: AppState = state): Doc | null => s.project.docs.find((d) => d.id === s.active) ?? null;
+
+/** The part being worked on: the active part, or the part being edited inside an assembly. */
+export function workPart(s: AppState = state): PartDoc | null {
+  const id = s.context?.partId ?? s.active;
+  const d = s.project.docs.find((x) => x.id === id);
+  return d?.kind === 'part' ? d : null;
+}
+
+export function toast(text: string): void {
+  setState({ toast: text });
+  setTimeout(() => {
+    if (state.toast === text) setState({ toast: null });
+  }, 4000);
+}
+
+export const samePath = (a: Id[], b: Id[]) => a.length === b.length && a.every((x, i) => x === b[i]);
+
+export function sameSel(a: Sel, b: Sel): boolean {
+  if (a.k !== b.k) return false;
+  if (a.k === 'geo' && b.k === 'geo') return samePath(a.path, b.path) && JSON.stringify(a.ref) === JSON.stringify(b.ref);
+  if (a.k === 'comp' && b.k === 'comp') return samePath(a.path, b.path);
+  return (a as { id: Id }).id === (b as { id: Id }).id;
+}
+
+/** Click selection: plain click replaces, Ctrl/Cmd/Shift click adds or removes. */
+export function select(sel: Sel | null, additive = false): void {
+  if (!sel) {
+    if (!additive) setState({ sel: [] });
+    return;
+  }
+  if (!additive) {
+    setState({ sel: [sel] });
+    return;
+  }
+  const has = state.sel.some((s) => sameSel(s, sel));
+  setState({ sel: has ? state.sel.filter((s) => !sameSel(s, sel)) : [...state.sel, sel] });
+}
+
+export type { Mate, PlaneRef };

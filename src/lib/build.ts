@@ -1,0 +1,641 @@
+// Rebuilds a part from its feature list, top to bottom, the way SolidWorks
+// regenerates a model: each sketch is placed on its plane, each feature adds
+// or removes material, and the result is meshed for the screen together with
+// a list of its faces, edges and corners so they can be picked.
+
+import type { Edge, Face, Shape3D, Wire } from 'replicad';
+import {
+  resolveFeatures,
+  type EdgeSig,
+  type FaceSig,
+  type Feature,
+  type Frame,
+  type HoleFeature,
+  type Id,
+  type PartDoc,
+  type PlaneRef,
+  type SketchFeature,
+} from './doc';
+import { bestMatch, circleFrom3, edgeScore, faceScore, frameFor, offsetFrame, STD_FRAMES, to2, to3 } from './frames';
+import { kernel } from './kernel';
+import { add, cross, dot, len, normalize, scale, sub, type Vec3 } from './quat';
+import { offsetLoop, thinOutline } from './sketch/offset';
+import { loopPoints, polygonArea, sketchProfiles, splinePoints, type Loop, type P2, type Region } from './sketch/profiles';
+import { solveSketch } from './sketch/solver';
+
+export interface FaceInfo {
+  sig: FaceSig;
+  /** First index and count in the mesh's index array. */
+  start: number;
+  count: number;
+  /** For round faces: a point on the axis. */
+  axis?: { o: Vec3; d: Vec3 };
+}
+
+export interface EdgeInfo {
+  sig: EdgeSig;
+  /** Points along the edge, x y z x y z ... */
+  pts: number[];
+  circle?: { c: Vec3; n: Vec3; r: number };
+}
+
+export interface PlacedSketch {
+  frame: Frame;
+  /** The sketch as built (model edges refreshed, relations solved). */
+  sketch: SketchFeature;
+}
+
+export interface BuiltPart {
+  /** The solid; null for an empty part. */
+  shape: Shape3D | null;
+  positions: Float32Array;
+  normals: Float32Array;
+  indices: Uint32Array;
+  /** For each triangle, the face it belongs to. */
+  triFace: Uint32Array;
+  faces: FaceInfo[];
+  edges: EdgeInfo[];
+  vertices: Vec3[];
+  bbox: { min: Vec3; max: Vec3 } | null;
+  volume: number;
+  /** What went wrong, by feature id. */
+  errors: Record<Id, string>;
+  planes: Record<Id, Frame>;
+  sketches: Record<Id, PlacedSketch>;
+}
+
+interface Tool {
+  shape: Shape3D;
+  op: 'boss' | 'cut';
+}
+
+interface Stage {
+  key: string;
+  body: Shape3D | null;
+  tools: Record<Id, Tool[]>;
+  planes: Record<Id, Frame>;
+  sketches: Record<Id, PlacedSketch>;
+  errors: Record<Id, string>;
+}
+
+const stageCache = new Map<string, Stage[]>();
+
+interface Topo {
+  faces: FaceInfo[];
+  edges: EdgeInfo[];
+  vertices: Vec3[];
+  positions: Float32Array;
+  normals: Float32Array;
+  indices: Uint32Array;
+  triFace: Uint32Array;
+  bbox: { min: Vec3; max: Vec3 };
+  volume: number;
+}
+const topoCache = new WeakMap<object, Topo>();
+
+const tup = (v: { x: number; y: number; z: number }): Vec3 => [v.x, v.y, v.z];
+const canon = (d: Vec3): Vec3 => {
+  const i = d.findIndex((c) => Math.abs(c) > 1e-6);
+  return i >= 0 && d[i] < 0 ? scale(d, -1) : d;
+};
+
+function faceInfo(f: Face): Pick<FaceInfo, 'sig' | 'axis'> {
+  const type = f.geomType;
+  if (type === 'PLANE') {
+    const c = f.center;
+    return { sig: { kind: 'plane', p: tup(c), n: normalize(tup(f.normalAt(c))) } };
+  }
+  if (type === 'CYLINDRE') {
+    const pts = [0.13, 0.41, 0.77].map((u) => f.pointOnSurface(u, 0.5));
+    const ns = pts.map((p) => normalize(tup(f.normalAt(p))));
+    const ps = pts.map(tup);
+    let d = cross(ns[0], ns[1]);
+    if (len(d) < 1e-6) d = cross(ns[0], ns[2]);
+    if (len(d) > 1e-6) {
+      d = canon(normalize(d));
+      const perp = (v: Vec3) => sub(v, scale(d, dot(v, d)));
+      const dp = perp(sub(ps[0], ps[1]));
+      const dn = perp(sub(ns[0], ns[1]));
+      const k = dot(dp, dn) / (dot(dn, dn) || 1);
+      const o0 = sub(ps[0], scale(ns[0], k));
+      // Slide the axis point to the middle of the face.
+      const c = tup(f.center);
+      const o = add(o0, scale(d, dot(sub(c, o0), d)));
+      return { sig: { kind: 'cylinder', p: o, n: d, r: Math.abs(k) }, axis: { o, d } };
+    }
+  }
+  const c = f.center;
+  let n: Vec3 = [0, 0, 1];
+  try {
+    n = normalize(tup(f.normalAt(c)));
+  } catch {
+    // some surfaces have no normal at their centre
+  }
+  return { sig: { kind: 'other', p: tup(c), n } };
+}
+
+function edgeInfo(e: Edge, pts: number[]): EdgeInfo {
+  const a = tup(e.startPoint);
+  const b = tup(e.endPoint);
+  const type = e.geomType;
+  if (type === 'LINE') return { sig: { kind: 'line', a, b, m: scale(add(a, b), 0.5) }, pts };
+  const m = tup(e.pointAt(0.5));
+  if (type === 'CIRCLE') {
+    const c = circleFrom3(tup(e.pointAt(0.1)), tup(e.pointAt(0.4)), tup(e.pointAt(0.8)));
+    if (c) return { sig: { kind: 'circle', a, b, m }, pts, circle: { ...c, n: canon(c.n) } };
+  }
+  return { sig: { kind: 'other', a, b, m }, pts };
+}
+
+function topoOf(shape: Shape3D): Topo {
+  const hit = topoCache.get(shape);
+  if (hit) return hit;
+  const k = kernel();
+  const mesh = shape.mesh({ tolerance: 0.05, angularTolerance: 0.25 });
+  const em = shape.meshEdges({ tolerance: 0.05, angularTolerance: 0.25 });
+  const sFaces = shape.faces;
+  const sEdges = shape.edges;
+  const indices = Uint32Array.from(mesh.triangles);
+  const triFace = new Uint32Array(indices.length / 3);
+  const faces: FaceInfo[] = sFaces.map((f, i) => {
+    const g = mesh.faceGroups[i] ?? { start: 0, count: 0 };
+    for (let t = g.start / 3; t < (g.start + g.count) / 3; t++) triFace[t] = i;
+    return { ...faceInfo(f), start: g.start, count: g.count };
+  });
+  const edges: EdgeInfo[] = [];
+  const seen: EdgeSig[] = [];
+  sEdges.forEach((e, i) => {
+    const g = em.edgeGroups[i];
+    const pts = g ? em.lines.slice(g.start * 3, (g.start + g.count) * 3) : [];
+    const info = edgeInfo(e, pts);
+    if (len(sub(info.sig.a, info.sig.b)) < 1e-9 && info.sig.kind === 'line') return;
+    // Each edge is listed once per face it borders; keep one.
+    if (seen.some((s) => edgeScore(s, info.sig) < 1e-6)) return;
+    seen.push(info.sig);
+    edges.push(info);
+  });
+  const vertices: Vec3[] = [];
+  for (const e of edges)
+    for (const p of [e.sig.a, e.sig.b]) if (!vertices.some((v) => len(sub(v, p)) < 1e-6)) vertices.push(p);
+  const [min, max] = shape.boundingBox.bounds;
+  let volume = 0;
+  try {
+    volume = k.measureVolume(shape);
+  } catch {
+    volume = 0;
+  }
+  const topo: Topo = {
+    faces,
+    edges,
+    vertices,
+    positions: Float32Array.from(mesh.vertices),
+    normals: Float32Array.from(mesh.normals),
+    indices,
+    triFace,
+    bbox: { min: [...min] as Vec3, max: [...max] as Vec3 },
+    volume,
+  };
+  topoCache.set(shape, topo);
+  return topo;
+}
+
+// ---------------------------------------------------------------- sketch to wires
+
+function loopWire(frame: Frame, loop: Loop): Wire {
+  const k = kernel();
+  const P = (p: P2) => to3(frame, p[0], p[1]);
+  const edges: Edge[] = [];
+  for (const s of loop.segs) {
+    switch (s.type) {
+      case 'line':
+        if (Math.hypot(s.a[0] - s.b[0], s.a[1] - s.b[1]) > 1e-9) edges.push(k.makeLine(P(s.a), P(s.b)));
+        break;
+      case 'arc':
+        edges.push(k.makeThreePointArc(P(s.a), P(s.mid), P(s.b)));
+        break;
+      case 'circle':
+        edges.push(k.makeCircle(s.r, P(s.c), frame.n));
+        break;
+      case 'ellipse': {
+        const major = Math.max(s.rx, s.ry);
+        const minor = Math.min(s.rx, s.ry);
+        const rot = s.rx >= s.ry ? s.rot : s.rot + Math.PI / 2;
+        const xd = add(scale(frame.x, Math.cos(rot)), scale(frame.y, Math.sin(rot)));
+        edges.push(k.makeEllipse(major, minor, P(s.c), frame.n, xd));
+        break;
+      }
+      case 'spline': {
+        const pts = splinePoints(s.pts, s.closed, 16);
+        if (s.closed) pts.push(pts[0]);
+        edges.push(k.makeBSplineApproximation(pts.map(P), { tolerance: 0.001 }));
+        break;
+      }
+    }
+  }
+  return k.assembleWire(edges);
+}
+
+function regionFace(frame: Frame, r: Region): Face {
+  const k = kernel();
+  return k.makeFace(
+    loopWire(frame, r.outer),
+    r.holes.map((h) => loopWire(frame, h)),
+  );
+}
+
+function fuseAll(shapes: Shape3D[]): Shape3D | null {
+  let out: Shape3D | null = null;
+  for (const s of shapes) out = out ? out.fuse(s) : s;
+  return out;
+}
+
+// ---------------------------------------------------------------- the build
+
+interface Ctx {
+  body: Shape3D | null;
+  tools: Record<Id, Tool[]>;
+  planes: Record<Id, Frame>;
+  sketches: Record<Id, PlacedSketch>;
+  errors: Record<Id, string>;
+}
+
+function planeFrame(ctx: Ctx, ref: PlaneRef): Frame {
+  if (ref.kind === 'std') return STD_FRAMES[ref.which];
+  if (ref.kind === 'plane') {
+    const f = ctx.planes[ref.featureId];
+    if (!f) throw new Error('The plane this was made on is missing.');
+    return f;
+  }
+  if (!ctx.body) throw new Error('The face this was sketched on is missing.');
+  const faces = topoOf(ctx.body).faces;
+  const i = bestMatch(faces, (f) => faceScore(ref.sig, f.sig));
+  if (i < 0) throw new Error('The face this was sketched on is gone.');
+  return frameFor(faces[i].sig.p, faces[i].sig.n);
+}
+
+function findFaces(body: Shape3D, sigs: FaceSig[]): Face[] {
+  const topo = topoOf(body);
+  const all = body.faces;
+  const out: Face[] = [];
+  for (const s of sigs) {
+    const i = bestMatch(topo.faces, (f) => faceScore(s, f.sig));
+    if (i >= 0 && !out.includes(all[i])) out.push(all[i]);
+  }
+  return out;
+}
+
+function matchEdgeSigs(body: Shape3D, sigs: EdgeSig[]): EdgeSig[] {
+  const topo = topoOf(body);
+  const out: EdgeSig[] = [];
+  for (const s of sigs) {
+    const i = bestMatch(topo.edges, (e) => edgeScore(s, e.sig));
+    if (i >= 0) out.push(topo.edges[i].sig);
+  }
+  return out;
+}
+
+/** Refresh edges taken from the model (Convert Entities, dimension references) and re-solve. */
+function placeSketch(ctx: Ctx, sk: SketchFeature): PlacedSketch {
+  const frame = planeFrame(ctx, sk.plane);
+  if (!sk.entities.some((e) => e.ext) || !ctx.body) return { frame, sketch: sk };
+  const topo = topoOf(ctx.body);
+  const moved = new Map<Id, P2>();
+  let entities = sk.entities;
+  entities = entities.map((e) => {
+    if (!e.ext) return e;
+    const i = bestMatch(topo.edges, (x) => edgeScore(e.ext!, x.sig));
+    if (i < 0) return e;
+    const edge = topo.edges[i];
+    if (e.type === 'line') {
+      // Keep the line's direction: match its ends to the nearer edge ends.
+      const pa = to2(frame, edge.sig.a);
+      const pb = to2(frame, edge.sig.b);
+      const cur = sk.points.find((p) => p.id === e.a);
+      const flip = cur && Math.hypot(cur.x - pa[0], cur.y - pa[1]) > Math.hypot(cur.x - pb[0], cur.y - pb[1]);
+      moved.set(e.a, flip ? pb : pa);
+      moved.set(e.b, flip ? pa : pb);
+      return e;
+    }
+    if (e.type === 'circle' && edge.circle) {
+      moved.set(e.c, to2(frame, edge.circle.c));
+      return { ...e, r: edge.circle.r };
+    }
+    if (e.type === 'arc' && edge.circle) {
+      moved.set(e.c, to2(frame, edge.circle.c));
+      const pa = to2(frame, edge.sig.a);
+      const pb = to2(frame, edge.sig.b);
+      const cur = sk.points.find((p) => p.id === e.a);
+      const flip = cur && Math.hypot(cur.x - pa[0], cur.y - pa[1]) > Math.hypot(cur.x - pb[0], cur.y - pb[1]);
+      moved.set(e.a, flip ? pb : pa);
+      moved.set(e.b, flip ? pa : pb);
+    }
+    return e;
+  });
+  const points = sk.points.map((p) => {
+    const m = moved.get(p.id);
+    return m && (Math.abs(m[0] - p.x) > 1e-7 || Math.abs(m[1] - p.y) > 1e-7) ? { ...p, x: m[0], y: m[1] } : p;
+  });
+  const changed = points.some((p, i) => p !== sk.points[i]) || entities.some((e, i) => e !== sk.entities[i]);
+  if (!changed) return { frame, sketch: sk };
+  const res = solveSketch({ points, entities, relations: sk.relations, dims: sk.dims }, { quick: true });
+  return { frame, sketch: { ...sk, points: res.points, entities: res.entities } };
+}
+
+function sketchOf(ctx: Ctx, id: Id): PlacedSketch {
+  const s = ctx.sketches[id];
+  if (!s) throw new Error('The sketch for this feature is missing.');
+  return s;
+}
+
+function apply(ctx: Ctx, f: { id: Id }, tool: Shape3D | null, op: 'boss' | 'cut'): void {
+  if (!tool) throw new Error('Nothing to build: the sketch needs a closed outline.');
+  (ctx.tools[f.id] ??= []).push({ shape: tool, op });
+  if (op === 'boss') ctx.body = ctx.body ? ctx.body.fuse(tool) : tool;
+  else {
+    if (!ctx.body) throw new Error('There is nothing to cut yet.');
+    ctx.body = ctx.body.cut(tool);
+  }
+}
+
+/** How far "through all" has to reach to clear the whole part from a plane. */
+function throughDepth(ctx: Ctx, frame: Frame): number {
+  if (!ctx.body) return 1000;
+  const { min, max } = topoOf(ctx.body).bbox;
+  return len(sub(max, min)) + Math.abs(dot(sub(scale(add(min, max), 0.5), frame.o), frame.n)) + 10;
+}
+
+function holeTools(ctx: Ctx, f: HoleFeature): Shape3D | null {
+  const k = kernel();
+  const { frame, sketch } = sketchOf(ctx, f.sketchId);
+  const used = new Set<Id>();
+  for (const e of sketch.entities) {
+    if (e.type === 'line') [e.a, e.b].forEach((p) => used.add(p));
+    else if (e.type === 'arc') [e.a, e.b, e.c].forEach((p) => used.add(p));
+    else if (e.type === 'spline') e.pts.forEach((p) => used.add(p));
+    else used.add(e.c);
+  }
+  const spots = sketch.points.filter((p) => !used.has(p.id) && !p.fixed);
+  const through = throughDepth(ctx, frame);
+  const down = scale(frame.n, -1);
+  const tools: Shape3D[] = [];
+  for (const p of spots) {
+    const top = to3(frame, p.x, p.y);
+    const depth = f.depth ?? through;
+    // Start a hair above the face so the cut is clean.
+    let tool: Shape3D = k.makeCylinder(f.diameter / 2, depth + 0.01, add(top, scale(frame.n, 0.01)), down);
+    const hd = f.headDiameter ?? f.diameter * 2;
+    if (f.kind === 'counterbore') {
+      tool = tool.fuse(k.makeCylinder(hd / 2, (f.headDepth ?? f.diameter) + 0.01, add(top, scale(frame.n, 0.01)), down));
+    } else if (f.kind === 'countersink') {
+      // 90 degree countersink: the cone is as deep as it is wide on each side.
+      const h = (hd - f.diameter) / 2;
+      const c1 = k.assembleWire([k.makeCircle(hd / 2, top, frame.n)]);
+      const c2 = k.assembleWire([k.makeCircle(f.diameter / 2, add(top, scale(down, h)), frame.n)]);
+      tool = tool.fuse(k.loft([c1, c2]));
+    }
+    tools.push(tool);
+  }
+  return fuseAll(tools);
+}
+
+function axisOf(ctx: Ctx, axis: FaceSig | EdgeSig | 'x' | 'y' | 'z'): { o: Vec3; d: Vec3 } {
+  if (typeof axis === 'string') return { o: [0, 0, 0], d: axis === 'x' ? [1, 0, 0] : axis === 'y' ? [0, 1, 0] : [0, 0, 1] };
+  if (!ctx.body) throw new Error('The axis for this pattern is missing.');
+  const topo = topoOf(ctx.body);
+  if ('p' in axis) {
+    const i = bestMatch(topo.faces, (f) => faceScore(axis, f.sig));
+    const a = i >= 0 ? topo.faces[i].axis : undefined;
+    if (a) return a;
+    // A flat face: turn about its normal through its middle.
+    if (i >= 0) return { o: topo.faces[i].sig.p, d: topo.faces[i].sig.n };
+    throw new Error('The axis for this pattern is gone.');
+  }
+  const i = bestMatch(topo.edges, (e) => edgeScore(axis, e.sig));
+  if (i < 0) throw new Error('The axis for this pattern is gone.');
+  const e = topo.edges[i];
+  if (e.circle) return { o: e.circle.c, d: e.circle.n };
+  return { o: e.sig.a, d: normalize(sub(e.sig.b, e.sig.a)) };
+}
+
+function buildFeature(ctx: Ctx, f: Feature): void {
+  const k = kernel();
+  switch (f.type) {
+    case 'sketch':
+      ctx.sketches[f.id] = placeSketch(ctx, f);
+      return;
+    case 'plane':
+      ctx.planes[f.id] = offsetFrame(planeFrame(ctx, f.base), f.offset);
+      return;
+    case 'import': {
+      const s = k.deserializeShape(f.brep) as Shape3D;
+      apply(ctx, f, s, 'boss');
+      return;
+    }
+    case 'extrude': {
+      const { frame, sketch } = sketchOf(ctx, f.sketchId);
+      const prof = sketchProfiles(sketch.points, sketch.entities);
+      let regions = prof.regions;
+      if (f.thin) {
+        // Thin feature: a wall along every open chain, and a band inside every closed outline.
+        regions = [];
+        for (const chain of prof.open) {
+          const o = thinOutline(chain, f.thin);
+          if (o) regions.push({ outer: o, holes: [] });
+        }
+        for (const r of prof.regions) {
+          const ccw = polygonArea(loopPoints(r.outer)) > 0;
+          const inner = offsetLoop(r.outer, ccw ? f.thin : -f.thin);
+          regions.push({ outer: r.outer, holes: inner ? [inner] : [] });
+        }
+      }
+      if (!regions.length) throw new Error(prof.open.length ? 'The sketch outline is open. Close it, or use a thin feature.' : 'The sketch is empty.');
+      // Bosses grow out of the sketch plane; cuts go into the material.
+      const sign = (f.op === 'cut' ? -1 : 1) * (f.flip ? -1 : 1);
+      const depth = f.end === 'throughAll' ? throughDepth(ctx, frame) : f.depth;
+      if (!(depth > 0)) throw new Error('The depth must be more than zero.');
+      const from = f.end === 'midplane' ? -depth / 2 : f.op === 'cut' ? -0.0 : 0;
+      const start = offsetFrame(frame, sign * from);
+      const vec = new k.Vector(scale(frame.n, sign * depth));
+      const solids: Shape3D[] = regions.map((r) => k.basicFaceExtrusion(regionFace(start, r), vec));
+      if (f.depth2 && f.end === 'blind') {
+        const vec2 = new k.Vector(scale(frame.n, -sign * f.depth2));
+        for (const r of regions) solids.push(k.basicFaceExtrusion(regionFace(frame, r), vec2));
+      }
+      apply(ctx, f, fuseAll(solids), f.op);
+      return;
+    }
+    case 'revolve': {
+      const { frame, sketch } = sketchOf(ctx, f.sketchId);
+      const axis = sketch.entities.find((e) => e.id === f.axisId);
+      if (axis?.type !== 'line') throw new Error('Pick a centerline to revolve about.');
+      const pa = sketch.points.find((p) => p.id === axis.a)!;
+      const pb = sketch.points.find((p) => p.id === axis.b)!;
+      const a3 = to3(frame, pa.x, pa.y);
+      const d3 = normalize(sub(to3(frame, pb.x, pb.y), a3));
+      const prof = sketchProfiles(sketch.points, sketch.entities.filter((e) => e.id !== f.axisId));
+      let regions = prof.regions;
+      if (!regions.length && prof.open.length) {
+        // An open outline whose ends sit on the axis is closed along the axis, like SolidWorks offers to.
+        regions = prof.open
+          .map((chain): Region | null => {
+            const s = chain.segs[0];
+            const e = chain.segs[chain.segs.length - 1];
+            const sp = s.type === 'line' || s.type === 'arc' ? s.a : s.type === 'spline' ? s.pts[0] : null;
+            const ep = e.type === 'line' || e.type === 'arc' ? e.b : e.type === 'spline' ? e.pts[e.pts.length - 1] : null;
+            if (!sp || !ep) return null;
+            return { outer: { closed: true, segs: [...chain.segs, { type: 'line', a: ep, b: sp, id: 'close' }] }, holes: [] };
+          })
+          .filter((r): r is Region => !!r);
+      }
+      if (!regions.length) throw new Error('The sketch needs a closed outline to revolve.');
+      const solids = regions.map((r) => k.revolution(regionFace(frame, r), a3, d3, f.angle));
+      apply(ctx, f, fuseAll(solids), f.op);
+      return;
+    }
+    case 'sweep': {
+      const prof = sketchOf(ctx, f.profileId);
+      const path = sketchOf(ctx, f.pathId);
+      const pr = sketchProfiles(prof.sketch.points, prof.sketch.entities);
+      const pp = sketchProfiles(path.sketch.points, path.sketch.entities);
+      const chain = pp.open[0] ?? pp.regions[0]?.outer;
+      if (!pr.regions.length) throw new Error('The sweep profile needs a closed outline.');
+      if (!chain) throw new Error('The sweep path is empty.');
+      const spine = loopWire(path.frame, chain);
+      const solids: Shape3D[] = [];
+      for (const r of pr.regions) {
+        let s = k.genericSweep(loopWire(prof.frame, r.outer), spine, { frenet: true }) as Shape3D;
+        for (const h of r.holes) s = s.cut(k.genericSweep(loopWire(prof.frame, h), spine, { frenet: true }) as Shape3D);
+        solids.push(s);
+      }
+      apply(ctx, f, fuseAll(solids), f.op);
+      return;
+    }
+    case 'loft': {
+      const wires = f.profileIds.map((id) => {
+        const s = sketchOf(ctx, id);
+        const r = sketchProfiles(s.sketch.points, s.sketch.entities).regions[0];
+        if (!r) throw new Error('Every loft profile needs a closed outline.');
+        return loopWire(s.frame, r.outer);
+      });
+      if (wires.length < 2) throw new Error('A loft needs at least two profiles on different planes.');
+      apply(ctx, f, k.loft(wires), f.op);
+      return;
+    }
+    case 'hole':
+      apply(ctx, f, holeTools(ctx, f), 'cut');
+      return;
+    case 'shell': {
+      if (!ctx.body) throw new Error('There is nothing to shell yet.');
+      const open = findFaces(ctx.body, f.faces);
+      ctx.body = ctx.body.shell(f.thickness, (fd) => fd.when(({ element }) => open.some((o) => o.isSame(element))));
+      return;
+    }
+    case 'fillet':
+    case 'chamfer': {
+      if (!ctx.body) throw new Error('There is nothing to round yet.');
+      const sigs = matchEdgeSigs(ctx.body, f.edges);
+      if (!sigs.length) throw new Error('Pick at least one edge.');
+      const size = f.type === 'fillet' ? f.radius : f.distance;
+      const pick = (e: Edge): number | null => {
+        const info = edgeInfo(e, []);
+        return sigs.some((s) => edgeScore(s, info.sig) < 1e-4) ? size : null;
+      };
+      try {
+        ctx.body = f.type === 'fillet' ? ctx.body.fillet(pick) : ctx.body.chamfer(pick);
+      } catch {
+        throw new Error(`The ${f.type} could not be built on these edges. Try a smaller size, or pick edges that do not run into a rounded corner.`);
+      }
+      return;
+    }
+    case 'mirror': {
+      const frame = planeFrame(ctx, f.plane);
+      if (!f.featureIds.length) {
+        if (!ctx.body) throw new Error('There is nothing to mirror yet.');
+        ctx.body = ctx.body.fuse(ctx.body.clone().mirror(frame.n, frame.o));
+        return;
+      }
+      for (const id of f.featureIds)
+        for (const t of ctx.tools[id] ?? []) apply(ctx, f, t.shape.clone().mirror(frame.n, frame.o), t.op);
+      return;
+    }
+    case 'linearPattern': {
+      const d = scale(axisOf(ctx, f.dir).d, f.reverse ? -1 : 1);
+      for (let i = 1; i < f.count; i++)
+        for (const id of f.featureIds)
+          for (const t of ctx.tools[id] ?? []) apply(ctx, f, t.shape.clone().translate(scale(d, f.spacing * i)), t.op);
+      return;
+    }
+    case 'circularPattern': {
+      const ax = axisOf(ctx, f.axis);
+      const step = Math.abs(f.angle) >= 360 ? 360 / f.count : f.angle / Math.max(1, f.count - 1);
+      for (let i = 1; i < f.count; i++)
+        for (const id of f.featureIds)
+          for (const t of ctx.tools[id] ?? []) apply(ctx, f, t.shape.clone().rotate(step * i, ax.o, ax.d), t.op);
+      return;
+    }
+  }
+}
+
+const EMPTY = { positions: new Float32Array(0), normals: new Float32Array(0), indices: new Uint32Array(0), triFace: new Uint32Array(0) };
+
+export interface BuildOptions {
+  configId?: Id;
+  /** Build only the first `upTo` features (the rollback bar, or editing a sketch). */
+  upTo?: number;
+  /** Extra features to try on top, without saving them (live preview). */
+  preview?: Feature[];
+}
+
+/** Rebuild a part. Needs the kernel loaded. Earlier results are reused where nothing changed. */
+export function buildPart(part: PartDoc, opts: BuildOptions = {}): BuiltPart {
+  let feats = resolveFeatures(part, opts.configId);
+  const limit = Math.min(opts.upTo ?? part.rollback ?? feats.length, feats.length);
+  feats = feats.slice(0, limit);
+  if (opts.preview) {
+    // A preview replaces a feature with the same id, or goes on the end.
+    for (const p of opts.preview) {
+      const i = feats.findIndex((f) => f.id === p.id);
+      if (i >= 0) feats = feats.map((f, j) => (j === i ? p : f));
+      else feats = [...feats, p];
+    }
+  }
+  const cacheKey = `${part.id}:${opts.configId ?? part.activeConfig}`;
+  const stages = stageCache.get(cacheKey) ?? [];
+  let ctx: Ctx = { body: null, tools: {}, planes: {}, sketches: {}, errors: {} };
+  let valid = true;
+  const next: Stage[] = [];
+  feats.forEach((f, i) => {
+    const key = JSON.stringify(f);
+    const old = stages[i];
+    if (valid && old && old.key === key) {
+      ctx = { body: old.body, tools: old.tools, planes: old.planes, sketches: old.sketches, errors: old.errors };
+      next.push(old);
+      return;
+    }
+    valid = false;
+    // Copy the records so cached stages stay as they were.
+    ctx = { body: ctx.body, tools: { ...ctx.tools }, planes: { ...ctx.planes }, sketches: { ...ctx.sketches }, errors: { ...ctx.errors } };
+    if (!f.suppressed) {
+      const before = ctx.body;
+      try {
+        buildFeature(ctx, f);
+        if (ctx.body && ctx.body !== before && ctx.body.isNull) throw new Error('This feature left nothing of the part.');
+      } catch (err) {
+        ctx.body = before;
+        ctx.errors[f.id] = err instanceof Error && err.message && !/^\d+$/.test(err.message) ? err.message : 'This feature could not be built. Check its sketch and sizes.';
+      }
+    }
+    next.push({ key, ...ctx });
+  });
+  // Previews are not kept, so the saved model's cache stays warm.
+  if (!opts.preview) stageCache.set(cacheKey, next);
+  else stageCache.set(cacheKey, next.slice(0, Math.max(0, next.length - opts.preview.length)));
+  const base = { errors: ctx.errors, planes: ctx.planes, sketches: ctx.sketches };
+  if (!ctx.body) return { shape: null, ...EMPTY, faces: [], edges: [], vertices: [], bbox: null, volume: 0, ...base };
+  const t = topoOf(ctx.body);
+  return { shape: ctx.body, ...t, ...base };
+}
+
+export function clearBuildCache(): void {
+  stageCache.clear();
+}

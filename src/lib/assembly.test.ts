@@ -1,172 +1,142 @@
-import { describe, expect, it } from 'vitest';
-import {
-  addMate,
-  addWall,
-  assemblyBox,
-  attachToWall,
-  checkMate,
-  createAssembly,
-  deleteAssembly,
-  deleteWall,
-  makeMate,
-  mateLabel,
-  moveAssembly,
-  newWall,
-  setPartAssembly,
-  solveMates,
-  wallFaceLabel,
-} from './assembly';
-import { ORIENTATIONS, newProject, type Board, type Project } from './model';
+// Mates on real solids: the lesson's box and lid, a concentric peg, and distance.
+import { beforeAll, describe, expect, it } from 'vitest';
+import { instances, mateEndGeo, poseApply, solveAssembly, type GetBuilt } from './assembly';
+import { buildPart, type BuiltPart } from './build';
+import { newAssembly, newPart, newProject, type AssemblyDoc, type Component, type Feature, type FaceSig, type Mate, type PartDoc, type Project } from './doc';
+import { qFromAxisAngle, type Vec3 } from './quat';
+import { addCircle, addRectangle, emptySketch, ORIGIN } from './sketch/edit';
+import { loadTestKernel } from './testKernel';
 
-const board = (id: string, pos: [number, number, number], o = ORIENTATIONS.flat, size = [600, 400, 19]): Board => ({
-  id,
-  name: id,
-  material: 'Pine',
-  length: size[0],
-  width: size[1],
-  thickness: size[2],
-  position: pos,
-  orientation: o,
-});
+beforeAll(loadTestKernel, 60_000);
 
-function vanity(): Project {
-  const p = newProject();
-  // A back panel standing up (back orientation: length x, width y, thickness z)
-  // and a top lying flat on it.
-  p.boards = [board('back', [0, 0, 0], ORIENTATIONS.back, [900, 800, 19]), board('top', [0, 800, 0], ORIENTATIONS.flat, [900, 500, 19])];
-  return p;
+const cache = new Map<string, BuiltPart>();
+const getBuiltMaybe: GetBuilt = (part, cfg) => {
+  const k = `${part.id}:${cfg ?? ''}`;
+  if (!cache.has(k)) cache.set(k, buildPart(part, { configId: cfg }));
+  return cache.get(k)!;
+};
+const getBuilt = (part: PartDoc, cfg?: string) => getBuiltMaybe(part, cfg)!;
+
+function block(project: Project, name: string, w: number, h: number, d: number, extra: Feature[] = []): PartDoc {
+  const p = newPart(project, name);
+  let sk = emptySketch('sk', 'Sketch1', { kind: 'std', which: 'front' });
+  [sk] = addRectangle(sk, { x: 0, y: 0, id: ORIGIN }, { x: w, y: h });
+  return { ...p, features: [sk, { type: 'extrude', id: 'ex', name: 'Boss-Extrude1', op: 'boss', sketchId: 'sk', end: 'blind', depth: d }, ...extra] };
 }
 
-describe('assemblies', () => {
-  it('groups parts and names assemblies in order', () => {
-    const { project, assembly } = createAssembly(vanity(), ['back', 'top']);
-    expect(assembly.name).toBe('Assembly 1');
-    expect(project.boards.every((b) => b.assemblyId === assembly.id)).toBe(true);
-    const second = createAssembly(project, [], 'Vanity');
-    expect(second.assembly.name).toBe('Vanity');
-    expect(createAssembly(second.project, []).assembly.name).toBe('Assembly 2');
-  });
+const face = (part: PartDoc, n: Vec3, at?: (p: Vec3) => boolean): FaceSig => {
+  const f = getBuilt(part).faces.find((x) => x.sig.kind === 'plane' && x.sig.n.every((c, i) => Math.abs(c - n[i]) < 1e-6) && (!at || at(x.sig.p)));
+  if (!f) throw new Error(`no face ${n}`);
+  return f.sig;
+};
 
-  it('measures the box around the parts and moves them together', () => {
-    const { project, assembly } = createAssembly(vanity(), ['back', 'top']);
-    expect(assemblyBox(project, assembly.id)).toEqual({ min: [0, 0, 0], max: [900, 819, 500] });
-    const moved = moveAssembly(project, assembly.id, [100, 0, -50]);
-    expect(moved.boards.map((b) => b.position)).toEqual([
-      [100, 0, -50],
-      [100, 800, -50],
-    ]);
-  });
-
-  it('can ungroup or delete the parts', () => {
-    const { project, assembly } = createAssembly(vanity(), ['back', 'top']);
-    const kept = deleteAssembly(project, assembly.id, true);
-    expect(kept.boards).toHaveLength(2);
-    expect(kept.boards.some((b) => b.assemblyId)).toBe(false);
-    expect(kept.assemblies).toBeUndefined();
-    expect(deleteAssembly(project, assembly.id, false).boards).toHaveLength(0);
-  });
+const comp = (id: string, ref: string, pos: Vec3 = [0, 0, 0], fixed = false): Component => ({ id, ref, pos, quat: [0, 0, 0, 1], fixed });
+const mate = (id: string, type: Mate['type'], a: [string, FaceSig], b: [string, FaceSig], extra: Partial<Mate> = {}): Mate => ({
+  id,
+  name: id,
+  type,
+  a: { path: [a[0]], ref: { t: 'face', sig: a[1] } },
+  b: { path: [b[0]], ref: { t: 'face', sig: b[1] } },
+  ...extra,
 });
 
-describe('walls', () => {
-  it('stands a default wall just behind the model', () => {
-    const p = vanity();
-    const w = newWall(p);
-    expect(w.name).toBe('Back wall');
-    expect(w.position).toEqual([0, 0, -w.thickness]);
-    expect(wallFaceLabel(w, { axis: 2, side: 1 })).toBe('Front (room side)');
-    expect(wallFaceLabel(w, { axis: 2, side: 0 })).toBe('Back');
-    expect(wallFaceLabel(w, { axis: 1, side: 1 })).toBe('Top');
-    expect(wallFaceLabel(w, { axis: 0, side: 0 })).toBe('Left side');
-  });
-});
-
-describe('mates', () => {
-  it('tells face-to-face from flush, and needs two of the same kind of thing', () => {
-    const p = vanity();
-    const [back, top] = p.boards;
-    const f = (b: { id: string }, axis: 0 | 1 | 2, side: 0 | 1) => ({ id: b.id, face: { axis, side } });
-    // The back panel's bottom (-y) against the top's top (+y): facing each other.
-    expect(checkMate(back, f(back, 1, 0), top, f(top, 2, 1))).toMatchObject({ ok: true, kind: 'touch' });
-    // Both left ends look along -x: flush.
-    expect(checkMate(back, f(back, 0, 0), top, f(top, 0, 0))).toMatchObject({ ok: true, kind: 'flush' });
-    // Faces at right angles can be mated now: the part turns to face the target.
-    expect(checkMate(back, f(back, 2, 1), top, f(top, 0, 0))).toMatchObject({ ok: true, kind: 'touch' });
-    expect(checkMate(back, f(back, 2, 1), back, f(back, 0, 0))).toMatchObject({ ok: false });
-    // A face and an edge do not go together.
-    expect(checkMate(back, f(back, 2, 1), top, { id: top.id, edge: { axis: 0, sides: [1, 1] } })).toMatchObject({ ok: false });
-    expect(checkMate(back, { id: back.id, edge: { axis: 0, sides: [0, 0] } }, top, { id: top.id, edge: { axis: 0, sides: [1, 1] } })).toMatchObject({ ok: true, kind: 'edge' });
-    expect(checkMate(back, { id: back.id, corner: [0, 0, 0] }, top, { id: top.id, corner: [1, 1, 1] })).toMatchObject({ ok: true, kind: 'corner' });
-  });
-
-  it('moves one part against another inside the assembly', () => {
-    let { project, assembly } = createAssembly(vanity(), ['back', 'top']);
-    // Put the top somewhere wrong, then mate its bottom face onto the back panel's top edge.
-    project = { ...project, boards: project.boards.map((b) => (b.id === 'top' ? { ...b, position: [50, 1000, 30] as [number, number, number] } : b)) };
-    const [back, top] = project.boards;
-    const r = makeMate(top, { axis: 2, side: 0 }, back, { axis: 1, side: 1 });
-    if ('error' in r) throw new Error(r.error);
-    expect(r.mate.kind).toBe('touch');
-    project = solveMates(addMate(project, assembly.id, r.mate));
-    expect(project.boards[1].position).toEqual([50, 800, 30]);
-    expect(project.boards[0].position).toEqual([0, 0, 0]); // the back panel did not move
+describe('solveAssembly', () => {
+  it('puts the lid on the box with three coincident mates', () => {
+    const project = newProject();
+    const box = block(project, 'box', 100, 100, 100);
+    const lid = block(project, 'lid', 100, 100, 10);
+    project.docs.push(box, lid);
+    let asm: AssemblyDoc = newAssembly(project, 'box_with_lid');
+    asm = {
+      ...asm,
+      components: [comp('b', box.id, [0, 0, 0], true), { ...comp('l', lid.id, [180, 40, 30]), quat: qFromAxisAngle([0, 1, 0], 70) }],
+      mates: [
+        // lid's back face onto the box's front face
+        mate('m1', 'coincident', ['l', face(lid, [0, 0, -1])], ['b', face(box, [0, 0, 1])]),
+        // sides flush
+        mate('m2', 'coincident', ['l', face(lid, [-1, 0, 0])], ['b', face(box, [-1, 0, 0])], { aligned: true }),
+        mate('m3', 'coincident', ['l', face(lid, [0, 1, 0])], ['b', face(box, [0, 1, 0])], { aligned: true }),
+      ],
+    };
+    const out = solveAssembly(project, asm, getBuilt);
+    expect(Object.values(out.status)).toEqual(['ok', 'ok', 'ok']);
+    const l = out.components[1];
+    expect(l.pos[0]).toBeCloseTo(0, 5);
+    expect(l.pos[1]).toBeCloseTo(0, 5);
+    expect(l.pos[2]).toBeCloseTo(100, 5);
+    expect(Math.abs(l.quat[3])).toBeCloseTo(1, 6);
+    // The fixed box never moves.
+    expect(out.components[0]).toBe(asm.components[0]);
+    const solved = { ...asm, components: out.components };
+    const inst = instances(project, solved);
+    expect(inst).toHaveLength(2);
+    expect(poseApply(inst[1].pose, [100, 100, 10])).toEqual([100, 100, 110]);
   });
 
-  it('carries the whole assembly to a wall, and follows the wall when it moves', () => {
-    let { project, assembly } = createAssembly(vanity(), ['back', 'top']);
-    const wall = newWall(project);
-    project = addWall(project, wall);
-    const back = project.boards[0];
-    // The back panel's back face (-z) against the wall's room side (+z), with a 10 mm gap.
-    const r = makeMate(back, { axis: 2, side: 0 }, wall, { axis: 2, side: 1 }, 10);
-    if ('error' in r) throw new Error(r.error);
-    project = solveMates(addMate(project, assembly.id, r.mate));
-    expect(project.boards.map((b) => b.position[2])).toEqual([10, 10]);
-    // Move the wall back 200 mm: the vanity follows.
-    const moved = { ...project, walls: project.walls!.map((w) => ({ ...w, position: [w.position[0], 0, w.position[2] - 200] as [number, number, number] })) };
-    expect(solveMates(moved).boards.map((b) => b.position[2])).toEqual([-190, -190]);
-    expect(mateLabel(project, r.mate, (mm) => `${mm}mm`)).toBe('back bottom face 10mm from Back wall front (room side)');
+  it('one coincident mate leaves the part free to slide, and a distance mate holds a gap', () => {
+    const project = newProject();
+    const a = block(project, 'a', 100, 20, 100);
+    const b = block(project, 'b', 30, 30, 30);
+    project.docs.push(a, b);
+    const asm: AssemblyDoc = {
+      ...newAssembly(project),
+      components: [comp('a', a.id, [0, 0, 0], true), comp('b', b.id, [40, 200, 35])],
+      mates: [mate('m1', 'distance', ['b', face(b, [0, -1, 0])], ['a', face(a, [0, 1, 0])], { value: 12 })],
+    };
+    const out = solveAssembly(project, asm, getBuilt);
+    expect(out.status.m1).toBe('ok');
+    expect(out.components[1].pos).toEqual([40, 32, 35]);
   });
 
-  it('attaches an assembly to a wall in one step, using the part nearest the wall', () => {
-    let { project, assembly } = createAssembly(vanity(), ['back', 'top']);
-    // The top overhangs the back panel toward the wall by 30 mm, so the top is the nearest part.
-    project = { ...project, boards: project.boards.map((b) => (b.id === 'top' ? { ...b, position: [0, 800, -30] as [number, number, number] } : b)) };
-    const wall = { ...newWall(project), position: [0, 0, -400] as [number, number, number] };
-    project = addWall(project, wall);
-    const mate = attachToWall(project, assembly.id, wall)!;
-    expect(mate).toMatchObject({ kind: 'touch', part: { id: 'top', face: { axis: 1, side: 0 } }, target: { id: wall.id, face: { axis: 2, side: 1 } }, offset: 0 });
-    const solved = solveMates(addMate(project, assembly.id, mate));
-    // The wall's room side is at z = -400 + 101.6; the top's back edge lands there and the back panel keeps its 30 mm.
-    expect(solved.boards.find((b) => b.id === 'top')!.position[2]).toBeCloseTo(-298.4);
-    expect(solved.boards.find((b) => b.id === 'back')!.position[2]).toBeCloseTo(-268.4);
-    expect(attachToWall(createAssembly(project, []).project, 'nope', wall)).toBeNull();
+  it('concentric and coincident seat a peg in a hole', () => {
+    const project = newProject();
+    let hole = emptySketch('hs', 'Sketch2', { kind: 'std', which: 'front' });
+    [hole] = addCircle(hole, { x: 30, y: 40 }, 6);
+    const plate = block(project, 'plate', 100, 80, 15, [hole, { type: 'extrude', id: 'cut', name: 'Cut-Extrude1', op: 'cut', sketchId: 'hs', end: 'throughAll', depth: 1, flip: true }]);
+    const peg = newPart(project, 'peg');
+    let ps = emptySketch('ps', 'Sketch1', { kind: 'std', which: 'top' });
+    [ps] = addCircle(ps, { x: 0, y: 0, id: ORIGIN }, 6);
+    const pegPart: PartDoc = { ...peg, features: [ps, { type: 'extrude', id: 'ex', name: 'Boss-Extrude1', op: 'boss', sketchId: 'ps', end: 'blind', depth: 40 }] };
+    project.docs.push(plate, pegPart);
+    const pb = getBuilt(plate);
+    expect(pb.errors).toEqual({});
+    const holeFace = pb.faces.find((f) => f.sig.kind === 'cylinder')!.sig;
+    const pegSide = getBuilt(pegPart).faces.find((f) => f.sig.kind === 'cylinder')!.sig;
+    const pegBottom = getBuilt(pegPart).faces.find((f) => f.sig.kind === 'plane' && f.sig.n[1] < -0.99)!.sig;
+    const asm: AssemblyDoc = {
+      ...newAssembly(project),
+      components: [comp('p', plate.id, [0, 0, 0], true), comp('g', pegPart.id, [200, 50, 90])],
+      mates: [
+        mate('m1', 'concentric', ['g', pegSide], ['p', holeFace]),
+        mate('m2', 'coincident', ['g', pegBottom], ['p', face(plate, [0, 0, -1])], { aligned: true }),
+      ],
+    };
+    const out = solveAssembly(project, asm, getBuilt);
+    expect(out.status).toEqual({ m1: 'ok', m2: 'ok' });
+    const g = { ...asm, components: out.components };
+    const axis = mateEndGeo(project, g, asm.mates[0].a, getBuilt)!;
+    expect(axis.t).toBe('line');
+    if (axis.t === 'line') {
+      expect(Math.abs(axis.d[2])).toBeCloseTo(1, 6);
+      expect(axis.p[0]).toBeCloseTo(30, 5);
+      expect(axis.p[1]).toBeCloseTo(40, 5);
+    }
   });
 
-  it('drops mates when their part leaves the assembly or the wall is deleted', () => {
-    let { project, assembly } = createAssembly(vanity(), ['back', 'top']);
-    const wall = newWall(project);
-    project = addWall(project, wall);
-    const r = makeMate(project.boards[0], { axis: 2, side: 0 }, wall, { axis: 2, side: 1 });
-    if ('error' in r) throw new Error(r.error);
-    project = addMate(project, assembly.id, r.mate);
-    expect(deleteWall(project, wall.id).assemblies![0].mates).toHaveLength(0);
-    expect(setPartAssembly(project, 'back', null).assemblies![0].mates).toHaveLength(0);
-    expect(setPartAssembly(project, 'top', null).assemblies![0].mates).toHaveLength(1);
-  });
-
-  it('settles a chain: part to part, then part to wall', () => {
-    let { project, assembly } = createAssembly(vanity(), ['back', 'top']);
-    const wall = newWall(project);
-    project = addWall(project, wall);
-    const [back, top] = project.boards;
-    const inner = makeMate(top, { axis: 1, side: 0 }, back, { axis: 2, side: 0 }); // top's back edge flush with back panel's back face
-    const outer = makeMate(back, { axis: 2, side: 0 }, wall, { axis: 2, side: 1 });
-    if ('error' in inner || 'error' in outer) throw new Error('bad mate');
-    expect(inner.mate.kind).toBe('flush');
-    project = solveMates(addMate(addMate(project, assembly.id, inner.mate), assembly.id, outer.mate));
-    expect(project.boards.map((b) => b.position[2])).toEqual([0, 0]);
-    // Shove the top forward; solving pulls it back.
-    const shoved = { ...project, boards: project.boards.map((b) => (b.id === 'top' ? { ...b, position: [0, 800, 120] as [number, number, number] } : b)) };
-    expect(solveMates(shoved).boards[1].position[2]).toBe(0);
+  it('flags mates that fight each other', () => {
+    const project = newProject();
+    const a = block(project, 'a', 100, 20, 100);
+    const b = block(project, 'b', 30, 30, 30);
+    project.docs.push(a, b);
+    const asm: AssemblyDoc = {
+      ...newAssembly(project),
+      components: [comp('a', a.id, [0, 0, 0], true), comp('b', b.id, [40, 200, 35])],
+      mates: [
+        mate('m1', 'coincident', ['b', face(b, [0, -1, 0])], ['a', face(a, [0, 1, 0])]),
+        mate('m2', 'distance', ['b', face(b, [0, -1, 0])], ['a', face(a, [0, 1, 0])], { value: 25 }),
+      ],
+    };
+    const out = solveAssembly(project, asm, getBuilt);
+    expect(Object.values(out.status)).toContain('conflict');
   });
 });
