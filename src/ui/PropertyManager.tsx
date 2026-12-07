@@ -5,7 +5,7 @@ import type { ReactNode } from 'react';
 import { cancelCommand, currentSketch, exitSketch, featureOf, okFeature, setDraft } from '../app/actions';
 import { animateExplode, autoExplode, cancelMate, deleteMate, editMate, insertComponent, okMate, setExplode, setMateDraft } from '../app/assemblyActions';
 import { getBuilt } from '../app/built';
-import { addRelationToSelection, classify, deleteRelation, okOffset, possibleRelations, selectedSketchIds, toggleConstruction } from '../app/sketchActions';
+import { addRelationToSelection, cancelOffset, classify, deleteRelation, okOffset, possibleRelations, selectedSketchIds, toggleConstruction } from '../app/sketchActions';
 import { activeDoc, getState, setState, useApp, workPart, type Command } from '../app/store';
 import { geoToWorld, instanceLabels, instances, localGeo, mateEndGeo, resolvePath, IDENTITY_POSE } from '../lib/assembly';
 import { findAssembly, newId, type AssemblyDoc, type EdgeSig, type FaceSig, type Feature, type GeoRef, type Id, type MateType, type PartDoc, type PlaneRef } from '../lib/doc';
@@ -747,7 +747,7 @@ export function PropertyManager() {
     case 'offsetEntities':
       return (
         <div className="pm">
-          <Header icon="offset" title="Offset Entities" onOk={okOffset} onCancel={cancelCommand} />
+          <Header icon="offset" title="Offset Entities" onOk={okOffset} onCancel={cancelOffset} />
           <Section title="Parameters">
             <NumInput label="Offset distance" value={cmd.distance} unit={unit} min={0.01} onChange={(v) => setState({ cmd: { ...cmd, distance: v } })} autoFocus />
             <label className="check">

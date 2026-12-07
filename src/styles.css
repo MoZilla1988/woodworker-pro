@@ -771,6 +771,31 @@ kbd {
 }
 
 /* ---------- graphics area ---------- */
+.graphics {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  display: flex;
+}
+
+.flyout {
+  position: absolute;
+  top: 6px;
+  left: 6px;
+  max-height: 60%;
+  width: 230px;
+  overflow: auto;
+  background: rgba(255, 255, 255, 0.82);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  z-index: 6;
+}
+
+.flyout .tree {
+  padding-bottom: 4px;
+  min-height: 0;
+}
+
 .viewport {
   position: relative;
   flex: 1;

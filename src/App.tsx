@@ -142,7 +142,15 @@ export default function App() {
             {leftTab === 'config' && <ConfigManager />}
           </div>
         </aside>
-        {doc?.kind === 'drawing' ? <DrawingSheet key={active} /> : <Viewport />}
+        <div className="graphics">
+          {doc?.kind === 'drawing' ? <DrawingSheet key={active} /> : <Viewport />}
+          {/* The flyout FeatureManager tree: while a PropertyManager covers the tree, it shows here so planes, sketches and features can still be picked. */}
+          {cmd && leftTab === 'pm' && doc && doc.kind !== 'drawing' && (
+            <div className="flyout" onPointerDown={(e) => e.stopPropagation()}>
+              <FeatureTree />
+            </div>
+          )}
+        </div>
       </div>
       <StatusBar />
       <Dialogs />

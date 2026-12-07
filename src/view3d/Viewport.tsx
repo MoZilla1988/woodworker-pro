@@ -6,7 +6,7 @@ import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import * as THREE from 'three';
 import { cancelCommand, editFeature, exitSketch, okFeature, setDraft, viewBus } from '../app/actions';
-import { assemblyBox, cancelMate, dragComponent, okMate } from '../app/assemblyActions';
+import { assemblyBox, cancelMate, componentCollides, dragComponent, okMate } from '../app/assemblyActions';
 import { commandMarks, handlePick } from '../app/picking';
 import { commitFrom, getState, samePath, sameSel, setState, toast, useApp, type DisplayMode, type Sel } from '../app/store';
 import { poseApply } from '../lib/assembly';
@@ -132,7 +132,7 @@ export function Viewport() {
   const drag = useRef<
     | null
     | { mode: 'orbit' | 'pan' | 'click' | 'sketch' | 'handle'; x: number; y: number; moved: boolean; hit: Hit | null; button: number }
-    | { mode: 'comp'; x: number; y: number; moved: boolean; hit: Hit; button: number; compId: string; pos: Vec3; quat: Quat; before: Project; centre: Vec3; rotate: boolean }
+    | { mode: 'comp'; x: number; y: number; moved: boolean; hit: Hit; button: number; compId: string; pos: Vec3; quat: Quat; before: Project; centre: Vec3; rotate: boolean; good?: { pos: Vec3; quat: Quat } }
   >(null);
 
   useEffect(() => {
@@ -369,6 +369,15 @@ export function Viewport() {
         const right = new THREE.Vector3(1, 0, 0).applyQuaternion(api.quat);
         const up = new THREE.Vector3(0, 1, 0).applyQuaternion(api.quat);
         dragComponent(d.compId, [d.pos[0] + right.x * dx * k - up.x * dy * k, d.pos[1] + right.y * dx * k - up.y * dy * k, d.pos[2] + right.z * dx * k - up.z * dy * k], d.quat);
+      }
+      // Move Component with Collision Detection: warn, or stop where the parts touch.
+      const mv = getState().cmd;
+      if (mv?.t === 'move' && mv.collision) {
+        const now = findAssembly(getState().project, active)?.components.find((c) => c.id === d.compId);
+        if (now && componentCollides(d.compId)) {
+          if (mv.stop && d.good) dragComponent(d.compId, d.good.pos, d.good.quat);
+          if (getState().toast !== 'Collision: the components touch here.') toast('Collision: the components touch here.');
+        } else if (now) d.good = { pos: now.pos, quat: now.quat };
       }
       return;
     }

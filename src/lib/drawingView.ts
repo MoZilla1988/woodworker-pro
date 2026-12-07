@@ -20,7 +20,8 @@ export interface Camera {
 const cam = (dir: Vec3, x: Vec3): Camera => {
   const d = normalize(dir);
   const xx = normalize(x);
-  return { dir: d, x: xx, y: cross(d, xx) };
+  const y = cross(d, xx);
+  return { dir: d, x: xx, y: [y[0] + 0, y[1] + 0, y[2] + 0] };
 };
 
 export const CAMERAS: Record<ViewOrient, Camera> = {
@@ -41,15 +42,17 @@ export const viewCamera = (v: Pick<DrawingView, 'orient' | 'cam'>): Camera => v.
 export function projectedCamera(parent: Camera, side: 'left' | 'right' | 'up' | 'down', projection: 'third' | 'first'): Camera {
   // Third angle: the view on the right shows the right side. First angle: it shows the left side.
   const s = projection === 'third' ? 1 : -1;
+  // "+ 0" turns -0 into 0 so cameras compare equal.
+  const m = (v: Vec3, k: number): Vec3 => [v[0] * k + 0, v[1] * k + 0, v[2] * k + 0];
   switch (side) {
     case 'right':
-      return { dir: scale(parent.x, s), x: scale(parent.dir, -s), y: parent.y };
+      return { dir: m(parent.x, s), x: m(parent.dir, -s), y: parent.y };
     case 'left':
-      return { dir: scale(parent.x, -s), x: scale(parent.dir, s), y: parent.y };
+      return { dir: m(parent.x, -s), x: m(parent.dir, s), y: parent.y };
     case 'up':
-      return { dir: scale(parent.y, s), x: parent.x, y: scale(parent.dir, -s) };
+      return { dir: m(parent.y, s), x: parent.x, y: m(parent.dir, -s) };
     default:
-      return { dir: scale(parent.y, -s), x: parent.x, y: scale(parent.dir, s) };
+      return { dir: m(parent.y, -s), x: parent.x, y: m(parent.dir, s) };
   }
 }
 
@@ -95,7 +98,8 @@ function circle3(a: P2, b: P2, c: P2): { c: P2; r: number } | null {
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export function projectShape(shape: any, c: Camera, withHidden = true): Projected {
   const k = kernel();
-  const camera = new k.ProjectionCamera([0, 0, 0], c.dir, c.x);
+  // The eye sits far out along the line of sight (it has no sideways offset, so paper coordinates start at the model origin).
+  const camera = new k.ProjectionCamera(scale(c.dir, 1e5), c.dir, c.x);
   const out: Projected = { visible: [], hidden: [], circles: [], points: [], hatch: [], parts: [], bbox: null };
   const r = k.makeProjectedEdges(shape, camera, withHidden) as unknown as { visible: KEdge[]; hidden: KEdge[] };
   const addPoint = (p: P2) => {

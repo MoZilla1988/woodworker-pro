@@ -3,6 +3,7 @@
 
 import { instances, mateEndGeo, mateName, poseApply, suggestMate, wouldLoop } from '../lib/assembly';
 import { findAssembly, findDoc, newId, type AssemblyDoc, type Component, type ExplodeStep, type Id, type Mate, type MateEnd, type MateType, type Project } from '../lib/doc';
+import { collides } from '../lib/interference';
 import type { Quat, Vec3 } from '../lib/quat';
 import { getBuilt } from './built';
 import { commit, commitDoc, commitFrom, getState, replaceDoc, setState, toast, transient, type Sel } from './store';
@@ -79,6 +80,21 @@ export function dragComponent(id: Id, pos: Vec3, quat: Quat): void {
   const asm = asmOf();
   if (!asm) return;
   transient(replaceDoc(s.project, { ...asm, components: asm.components.map((c) => (c.id === id ? { ...c, pos, quat } : c)) }), true);
+}
+
+/** Does this component now run into any other? (Move Component with Collision Detection.) */
+export function componentCollides(id: Id): boolean {
+  const s = getState();
+  const asm = asmOf();
+  if (!asm) return false;
+  const all = instances(s.project, asm).flatMap((i) => {
+    const built = getBuilt(i.part, i.configId);
+    return built?.shape && !i.hidden ? [{ id: i.path.join('/'), built, pose: i.pose, top: i.path[0] }] : [];
+  });
+  return collides(
+    all.filter((x) => x.top === id),
+    all.filter((x) => x.top !== id),
+  );
 }
 
 // ---------------------------------------------------------------- mates

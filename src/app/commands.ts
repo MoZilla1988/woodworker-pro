@@ -5,7 +5,7 @@ import { cancelCommand, deleteDoc, deleteFeature, exitSketch, okFeature } from '
 import { cancelMate, deleteComponent, deleteMate, okMate } from './assemblyActions';
 import { clearBuildCache } from '../lib/build';
 import { deleteSelectedDrawing } from './drawingActions';
-import { deleteSelected as deleteSketchSelection, okOffset } from './sketchActions';
+import { cancelOffset, deleteSelected as deleteSketchSelection, okOffset } from './sketchActions';
 import { activeDoc, commit, getState, setState, toast } from './store';
 
 export function startMove(rotate: boolean): void {
@@ -64,6 +64,7 @@ export function escapeCommand(): void {
     return;
   }
   if (c.t === 'mate') cancelMate();
+  else if (c.t === 'offsetEntities') cancelOffset();
   else cancelCommand();
 }
 

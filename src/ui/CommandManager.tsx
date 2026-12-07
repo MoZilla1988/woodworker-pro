@@ -80,7 +80,7 @@ function sketchGroups(): Group[] {
     [t('centerArc', 'centerArc', 'Centerpoint Arc', 'Centerpoint Arc: centre, start, end'), t('tangentArc', 'tangentArc', 'Tangent Arc', 'Tangent Arc: continue smoothly from the end of a line'), t('arc3', 'arc3', '3 Point Arc', '3 Point Arc: the two ends, then a point on the arc')],
     [
       t('trim', 'trim', 'Trim Entities', 'Trim Entities: click the pieces to remove'),
-      { icon: 'convert', label: 'Convert Entities', title: 'Convert Entities: copy the edges of the face you are sketching on into the sketch', run: convertEntities },
+      { icon: 'convert', label: 'Convert Entities', title: 'Convert Entities: copy the edges of the face you are sketching on into the sketch', run: () => void convertEntities() },
       { icon: 'offset', label: 'Offset Entities', title: 'Offset Entities: copy the selected outline a set distance away', run: startOffset },
     ],
     [

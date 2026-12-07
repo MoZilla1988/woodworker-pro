@@ -540,7 +540,11 @@ function buildFeature(ctx: Ctx, f: Feature): void {
         const info = edgeInfo(e, []);
         return sigs.some((s) => edgeScore(s, info.sig) < 1e-4) ? size : null;
       };
-      ctx.body = f.type === 'fillet' ? ctx.body.fillet(pick) : ctx.body.chamfer(pick);
+      try {
+        ctx.body = f.type === 'fillet' ? ctx.body.fillet(pick) : ctx.body.chamfer(pick);
+      } catch {
+        throw new Error(`The ${f.type} could not be built on these edges. Try a smaller size, or pick edges that do not run into a rounded corner.`);
+      }
       return;
     }
     case 'mirror': {

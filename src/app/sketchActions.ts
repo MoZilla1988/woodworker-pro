@@ -134,36 +134,58 @@ export function toggleDynamicMirror(): void {
   toast('Dynamic Mirror is on: what you draw is mirrored about the centerline.');
 }
 
+/** Lines converted from the face just for an offset; they become construction lines afterwards. */
+let offsetHelpers: Id[] = [];
+
+/** Offset Entities. With nothing selected in a sketch on a face, the outline of that face is offset (as in the SolidWorks lid lesson). */
 export function startOffset(): void {
+  offsetHelpers = [];
   if (!selectedSketchIds().length) {
-    toast('Select the sketch lines to offset first.');
-    return;
+    const before = currentSketch();
+    const made = before ? convertEntities(true) : [];
+    if (!made.length) {
+      toast('Select the sketch lines to offset first.');
+      return;
+    }
+    offsetHelpers = made;
+    setState({ sel: made.map((id) => ({ k: 'sk' as const, id })) });
   }
-  setState({ cmd: { t: 'offsetEntities', distance: 10, reverse: false }, leftTab: 'pm' });
+  setState({ cmd: { t: 'offsetEntities', distance: 2, reverse: offsetHelpers.length > 0 }, leftTab: 'pm' });
 }
 
 export function okOffset(): void {
   const s = getState();
   const sk = currentSketch();
   if (s.cmd?.t !== 'offsetEntities' || !sk) return;
-  setSketch(offsetEntities(sk, selectedSketchIds(), s.cmd.reverse ? -s.cmd.distance : s.cmd.distance));
+  let next = offsetEntities(sk, selectedSketchIds(), s.cmd.reverse ? -s.cmd.distance : s.cmd.distance);
+  if (offsetHelpers.length) next = setConstruction(next, offsetHelpers, true);
+  offsetHelpers = [];
+  setSketch(next);
+  setState({ cmd: null, leftTab: 'tree', sel: [] });
+}
+
+/** Leave Offset Entities without offsetting: take the helper outline away again. */
+export function cancelOffset(): void {
+  const sk = currentSketch();
+  if (sk && offsetHelpers.length) setSketch(deleteItems(sk, offsetHelpers), false);
+  offsetHelpers = [];
   setState({ cmd: null, leftTab: 'tree', sel: [] });
 }
 
 /** Convert Entities: copy the outline of the face being sketched on (every model edge lying in the sketch plane) into the sketch. The copies follow the model. */
-export function convertEntities(): void {
+export function convertEntities(quiet = false): Id[] {
   const s = getState();
   const sk = currentSketch();
   const part = workPart();
-  if (!sk || !part || !s.sketch) return;
+  if (!sk || !part || !s.sketch) return [];
   const i = part.features.findIndex((f) => f.id === sk.id);
   const built = getBuiltWith(part, { upTo: i + 1 });
   const placed = built?.sketches[sk.id];
-  if (!built || !placed) return;
+  if (!built || !placed) return [];
   const f = placed.frame;
   const inPlane = (p: [number, number, number]) => Math.abs((p[0] - f.o[0]) * f.n[0] + (p[1] - f.o[1]) * f.n[1] + (p[2] - f.o[2]) * f.n[2]) < 1e-4;
   let next = sk;
-  let count = 0;
+  const made: Id[] = [];
   // Converted lines share their corner points, so the outline is one closed loop.
   const corner = new Map<string, Id>();
   const key = (p: [number, number]) => `${p[0].toFixed(4)},${p[1].toFixed(4)}`;
@@ -187,12 +209,13 @@ export function convertEntities(): void {
     if (id) {
       const eid = id;
       next = { ...next, entities: next.entities.map((x) => (x.id === eid ? { ...x, ext: e.sig } : x)) };
-      count++;
+      made.push(eid);
     }
   }
-  if (!count) {
-    toast('Convert Entities copies the edges of the face you are sketching on. There are none on this plane.');
-    return;
+  if (!made.length) {
+    if (!quiet) toast('Convert Entities copies the edges of the face you are sketching on. There are none on this plane.');
+    return [];
   }
   setSketch(next, false);
+  return made;
 }

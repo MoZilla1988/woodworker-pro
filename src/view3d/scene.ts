@@ -213,9 +213,9 @@ export function pick(api: ViewApi, shown: Shown, x: number, y: number, opts: Pic
   const limit = face ? face.depth + 0.6 : Infinity;
   const camDepth = (p: Vec3) => api.project(p);
   let vertex: Hit | null = null;
-  let vBest = 9;
+  let vBest = 6;
   let edge: Hit | null = null;
-  let eBest = 7;
+  let eBest = 4.5;
   if (opts.filter !== 'face') {
     for (const sp of shown.parts) {
       const b = sp.built;
