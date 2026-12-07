@@ -1,764 +1,557 @@
-// Assemblies, mates and walls.
-//
-// An assembly is a named group of parts. Mates hold a face of one part at a
-// set distance from a face of another part or of a wall, and are solved after
-// every change so the parts stay put when something they depend on moves.
-// Everything here is pure: it takes a project and returns a new one.
+// Assemblies: where every component sits, and the mate solver that moves
+// components so their mates (coincident, concentric, distance ...) hold.
 
-import { faceAxes, faceLabel, faceNormalWorld, facePointWorld, faceSize, localDirWorld, localPointWorld, localSize, worldToFaceUV } from './faces';
-import { boardBox, newId, type Assembly, type Board, type Box, type CornerRef, type EdgeRef, type FaceRef, type Mate, type MateEnd, type Project, type Solid, type Wall } from './model';
-import { rotateBoards } from './pose';
-import { IDENTITY, dot, len, qAboutAxisToward, qAngle, qFromUnitVectors, scale, sub, type Quat, type Vec3 } from './quat';
+import type { BuiltPart } from './build';
+import {
+  findDoc,
+  type AssemblyDoc,
+  type Component,
+  type GeoRef,
+  type Id,
+  type Mate,
+  type MateEnd,
+  type MateType,
+  type PartDoc,
+  type Project,
+} from './doc';
+import { bestMatch, edgeScore, faceScore, STD_FRAMES } from './frames';
+import { add, cross, dot, len, normalize, qAboutAxisToward, qFromUnitVectors, qMul, qNormalize, qRotate, scale, sub, type Quat, type Vec3 } from './quat';
 
-export type { Vec3 };
-
-// ---------------------------------------------------------------------------
-// Looking things up
-
-export function findAssembly(project: Project, id: string): Assembly | undefined {
-  return project.assemblies?.find((a) => a.id === id);
+export interface Pose {
+  pos: Vec3;
+  quat: Quat;
 }
 
-export function findWall(project: Project, id: string): Wall | undefined {
-  return project.walls?.find((w) => w.id === id);
+export const IDENTITY_POSE: Pose = { pos: [0, 0, 0], quat: [0, 0, 0, 1] };
+
+export const poseApply = (p: Pose, v: Vec3): Vec3 => add(qRotate(p.quat, v), p.pos);
+export const poseDir = (p: Pose, v: Vec3): Vec3 => qRotate(p.quat, v);
+/** The pose that does `b` first, then `a`. */
+export const poseMul = (a: Pose, b: Pose): Pose => ({ pos: poseApply(a, b.pos), quat: qNormalize(qMul(a.quat, b.quat)) });
+export const poseInverse = (p: Pose): Pose => {
+  const q: Quat = [-p.quat[0], -p.quat[1], -p.quat[2], p.quat[3]];
+  return { quat: q, pos: scale(qRotate(q, p.pos), -1) };
+};
+
+/** One part placed in an assembly (through any number of sub-assemblies). */
+export interface Instance {
+  /** Component ids from the top assembly down to this part. */
+  path: Id[];
+  part: PartDoc;
+  configId?: Id;
+  pose: Pose;
+  hidden: boolean;
 }
 
-/** A board or a wall by id. */
-export function findSolid(project: Project, id: string): Board | Wall | undefined {
-  return project.boards.find((b) => b.id === id) ?? findWall(project, id);
+export type GetBuilt = (part: PartDoc, configId?: Id) => BuiltPart | null;
+
+/** How far each top-level component is moved by the exploded view (t = 0..1). */
+export function explodeOffsets(asm: AssemblyDoc, t: number): Map<Id, Vec3> {
+  const out = new Map<Id, Vec3>();
+  if (t <= 0) return out;
+  // Steps play one after another, so t is spread across them.
+  const n = asm.explode.length;
+  asm.explode.forEach((step, i) => {
+    const local = Math.max(0, Math.min(1, t * n - i));
+    for (const id of step.components) out.set(id, add(out.get(id) ?? [0, 0, 0], scale(step.move, local)));
+  });
+  return out;
 }
 
-export function isWall(s: Solid): s is Wall {
-  return (s as Wall).kind === 'wall';
-}
-
-/** The parts of an assembly, in model order. */
-export function assemblyParts(project: Project, assemblyId: string): Board[] {
-  return project.boards.filter((b) => b.assemblyId === assemblyId);
-}
-
-/** The sub-assemblies sitting directly in an assembly, in model order. */
-export function subAssemblies(project: Project, assemblyId: string): Assembly[] {
-  return (project.assemblies ?? []).filter((a) => a.parentId === assemblyId);
-}
-
-/** An assembly and every sub-assembly inside it, at any depth. */
-export function assemblyTreeIds(project: Project, assemblyId: string): Set<string> {
-  const ids = new Set<string>([assemblyId]);
-  for (let grew = true; grew; ) {
-    grew = false;
-    for (const a of project.assemblies ?? []) {
-      if (a.parentId && ids.has(a.parentId) && !ids.has(a.id)) {
-        ids.add(a.id);
-        grew = true;
-      }
-    }
-  }
-  return ids;
-}
-
-/** Every part of an assembly, including the parts of its sub-assemblies. */
-export function allParts(project: Project, assemblyId: string): Board[] {
-  const ids = assemblyTreeIds(project, assemblyId);
-  return project.boards.filter((b) => !!b.assemblyId && ids.has(b.assemblyId));
-}
-
-/** The assemblies an assembly sits in, nearest first. */
-export function parentChain(project: Project, assemblyId: string): Assembly[] {
-  const out: Assembly[] = [];
-  let a = findAssembly(project, assemblyId);
-  const seen = new Set<string>();
-  while (a?.parentId && !seen.has(a.parentId)) {
-    seen.add(a.parentId);
-    a = findAssembly(project, a.parentId);
-    if (a) out.push(a);
+/** Every part in an assembly with where it is, sub-assemblies opened up. */
+export function instances(project: Project, asm: AssemblyDoc, explode = 0, parent: Pose = IDENTITY_POSE, prefix: Id[] = [], hiddenAbove = false, depth = 0): Instance[] {
+  const out: Instance[] = [];
+  if (depth > 12) return out;
+  const offs = explodeOffsets(asm, explode);
+  for (const c of asm.components) {
+    if (c.suppressed) continue;
+    const doc = findDoc(project, c.ref);
+    if (!doc || doc.kind === 'drawing') continue;
+    const off = offs.get(c.id);
+    const pose = poseMul(parent, { pos: off ? add(c.pos, off) : c.pos, quat: c.quat });
+    const path = [...prefix, c.id];
+    const hidden = hiddenAbove || !!c.hidden;
+    if (doc.kind === 'part') out.push({ path, part: doc, configId: c.config, pose, hidden });
+    else out.push(...instances(project, doc, doc.exploded ? 1 : 0, pose, path, hidden, depth + 1));
   }
   return out;
 }
 
-/** The outermost assembly a part or assembly sits in. */
-export function topAssemblyOf(project: Project, assemblyId: string): string {
-  return parentChain(project, assemblyId).at(-1)?.id ?? assemblyId;
+/** SolidWorks-style instance labels: "lid<1>", "lid<2>". */
+export function instanceLabels(project: Project, asm: AssemblyDoc): Map<Id, string> {
+  const counts = new Map<Id, number>();
+  const out = new Map<Id, string>();
+  for (const c of asm.components) {
+    const n = (counts.get(c.ref) ?? 0) + 1;
+    counts.set(c.ref, n);
+    const doc = findDoc(project, c.ref);
+    out.set(c.id, `${doc?.name ?? 'Missing'}<${n}>`);
+  }
+  return out;
 }
 
-/** "Vanity › Drawer": where an assembly sits, outermost first. */
-export function assemblyPath(project: Project, assemblyId: string): string {
-  const a = findAssembly(project, assemblyId);
-  if (!a) return '';
-  return [...parentChain(project, assemblyId).reverse(), a].map((x) => x.name).join(' › ');
+/** Would putting `refId` inside `asm` make an assembly contain itself? */
+export function wouldLoop(project: Project, asmId: Id, refId: Id, depth = 0): boolean {
+  if (refId === asmId) return true;
+  if (depth > 20) return true;
+  const doc = findDoc(project, refId);
+  if (doc?.kind !== 'assembly') return false;
+  return doc.components.some((c) => wouldLoop(project, asmId, c.ref, depth + 1));
 }
 
-/**
- * What moves as one inside an assembly when a part in it is mated: the part
- * itself when it sits directly in the assembly, or the sub-assembly (at the
- * first level down) that holds it. Null when the part is not in the assembly.
- */
-export type Unit = { kind: 'part'; id: string } | { kind: 'assembly'; id: string };
+// ---------------------------------------------------------------- mate geometry
 
-export function unitIn(project: Project, assemblyId: string, boardId: string): Unit | null {
-  const b = project.boards.find((x) => x.id === boardId);
-  if (!b?.assemblyId) return null;
-  if (b.assemblyId === assemblyId) return { kind: 'part', id: b.id };
-  let a = findAssembly(project, b.assemblyId);
-  const seen = new Set<string>();
-  while (a && !seen.has(a.id)) {
-    seen.add(a.id);
-    if (a.parentId === assemblyId) return { kind: 'assembly', id: a.id };
-    a = a.parentId ? findAssembly(project, a.parentId) : undefined;
+export type Geo = { t: 'plane'; p: Vec3; n: Vec3 } | { t: 'line'; p: Vec3; d: Vec3; r?: number } | { t: 'point'; p: Vec3 };
+
+/** What a reference on a part is, in the part's own space. */
+export function localGeo(built: BuiltPart | null, ref: GeoRef): Geo | null {
+  if (ref.t === 'origin') return { t: 'point', p: [0, 0, 0] };
+  if (ref.t === 'plane') {
+    const f = ref.plane.kind === 'std' ? STD_FRAMES[ref.plane.which] : ref.plane.kind === 'plane' ? built?.planes[ref.plane.featureId] : null;
+    if (f) return { t: 'plane', p: f.o, n: f.n };
+    if (ref.plane.kind === 'face') return localGeo(built, { t: 'face', sig: ref.plane.sig });
+    return null;
+  }
+  if (!built) return null;
+  if (ref.t === 'face') {
+    const i = bestMatch(built.faces, (f) => faceScore(ref.sig, f.sig));
+    if (i < 0) return null;
+    const f = built.faces[i];
+    if (f.sig.kind === 'plane') return { t: 'plane', p: f.sig.p, n: f.sig.n };
+    if (f.axis) return { t: 'line', p: f.axis.o, d: f.axis.d, r: f.sig.r };
+    return { t: 'point', p: f.sig.p };
+  }
+  if (ref.t === 'edge') {
+    const i = bestMatch(built.edges, (e) => edgeScore(ref.sig, e.sig));
+    if (i < 0) return null;
+    const e = built.edges[i];
+    if (e.circle) return { t: 'line', p: e.circle.c, d: e.circle.n, r: e.circle.r };
+    if (e.sig.kind === 'line') return { t: 'line', p: e.sig.a, d: normalize(sub(e.sig.b, e.sig.a)) };
+    return { t: 'point', p: e.sig.m };
+  }
+  let best: Vec3 | null = null;
+  for (const v of built.vertices) if (!best || len(sub(v, ref.p)) < len(sub(best, ref.p))) best = v;
+  return best ? { t: 'point', p: best } : null;
+}
+
+export function geoToWorld(g: Geo, pose: Pose): Geo {
+  if (g.t === 'plane') return { t: 'plane', p: poseApply(pose, g.p), n: poseDir(pose, g.n) };
+  if (g.t === 'line') return { t: 'line', p: poseApply(pose, g.p), d: poseDir(pose, g.d), r: g.r };
+  return { t: 'point', p: poseApply(pose, g.p) };
+}
+
+/** Pose of the part at the end of a component path, and the part itself. */
+export function resolvePath(project: Project, asm: AssemblyDoc, path: Id[], poses?: Map<Id, Pose>): { part: PartDoc; configId?: Id; pose: Pose } | null {
+  let cur: AssemblyDoc = asm;
+  let pose = IDENTITY_POSE;
+  for (let i = 0; i < path.length; i++) {
+    const c = cur.components.find((x) => x.id === path[i]);
+    if (!c) return null;
+    const own = i === 0 && poses?.get(c.id) ? poses.get(c.id)! : { pos: c.pos, quat: c.quat };
+    pose = poseMul(pose, own);
+    const doc = findDoc(project, c.ref);
+    if (!doc || doc.kind === 'drawing') return null;
+    if (doc.kind === 'part') return i === path.length - 1 ? { part: doc, configId: c.config, pose } : null;
+    cur = doc;
   }
   return null;
 }
 
-/** The parts of a unit (one part, or every part of a sub-assembly). */
-export function unitParts(project: Project, unit: Unit): Board[] {
-  return unit.kind === 'part' ? project.boards.filter((b) => b.id === unit.id) : allParts(project, unit.id);
+export function mateEndGeo(project: Project, asm: AssemblyDoc, end: MateEnd, getBuilt: GetBuilt, poses?: Map<Id, Pose>): Geo | null {
+  const r = resolvePath(project, asm, end.path, poses);
+  if (!r) return null;
+  const g = localGeo(getBuilt(r.part, r.configId), end.ref);
+  return g ? geoToWorld(g, r.pose) : null;
 }
 
-/** Whether a unit is fixed in the assembly it sits in. */
-export function unitFixed(project: Project, unit: Unit | null): boolean {
-  if (!unit) return false;
-  return unit.kind === 'part' ? isFixed(project.boards.find((b) => b.id === unit.id)) : !!findAssembly(project, unit.id)?.fixed;
-}
+// ---------------------------------------------------------------- small linear algebra
 
-/** The box around all of an assembly's parts, or null when it has none. */
-export function assemblyBox(project: Project, assemblyId: string): Box | null {
-  const parts = allParts(project, assemblyId);
-  if (parts.length === 0) return null;
-  const min: Vec3 = [Infinity, Infinity, Infinity];
-  const max: Vec3 = [-Infinity, -Infinity, -Infinity];
-  for (const p of parts) {
-    const box = boardBox(p);
-    for (let i = 0; i < 3; i++) {
-      min[i] = Math.min(min[i], box.min[i]);
-      max[i] = Math.max(max[i], box.max[i]);
-    }
+type M3 = [Vec3, Vec3, Vec3];
+
+/** Eigenvectors of a symmetric 3x3 matrix (Jacobi rotations). */
+function eigenSym(m: M3): { values: Vec3; vectors: M3 } {
+  const a = m.map((r) => [...r]) as number[][];
+  const v = [
+    [1, 0, 0],
+    [0, 1, 0],
+    [0, 0, 1],
+  ];
+  for (let sweep = 0; sweep < 30; sweep++) {
+    let off = 0;
+    for (let p = 0; p < 3; p++) for (let q = p + 1; q < 3; q++) off += a[p][q] * a[p][q];
+    if (off < 1e-22) break;
+    for (let p = 0; p < 3; p++)
+      for (let q = p + 1; q < 3; q++) {
+        if (Math.abs(a[p][q]) < 1e-15) continue;
+        const theta = (a[q][q] - a[p][p]) / (2 * a[p][q]);
+        const t = Math.sign(theta || 1) / (Math.abs(theta) + Math.sqrt(theta * theta + 1));
+        const c = 1 / Math.sqrt(t * t + 1);
+        const s = t * c;
+        for (let k = 0; k < 3; k++) {
+          const akp = a[k][p];
+          const akq = a[k][q];
+          a[k][p] = c * akp - s * akq;
+          a[k][q] = s * akp + c * akq;
+        }
+        for (let k = 0; k < 3; k++) {
+          const apk = a[p][k];
+          const aqk = a[q][k];
+          a[p][k] = c * apk - s * aqk;
+          a[q][k] = s * apk + c * aqk;
+        }
+        for (let k = 0; k < 3; k++) {
+          const vkp = v[k][p];
+          const vkq = v[k][q];
+          v[k][p] = c * vkp - s * vkq;
+          v[k][q] = s * vkp + c * vkq;
+        }
+      }
   }
-  return { min, max };
+  return { values: [a[0][0], a[1][1], a[2][2]], vectors: [0, 1, 2].map((j) => [v[0][j], v[1][j], v[2][j]] as Vec3) as M3 };
 }
 
-/** "Assembly 1", "Assembly 2", ... numbered across the project. */
-export function nextAssemblyName(project: Project): string {
-  let max = 0;
-  for (const a of project.assemblies ?? []) {
-    const m = /^Assembly (\d+)$/.exec(a.name);
-    if (m) max = Math.max(max, Number(m[1]));
+const outer = (a: Vec3): M3 => [scale(a, a[0]), scale(a, a[1]), scale(a, a[2])];
+const mAdd = (a: M3, b: M3): M3 => [add(a[0], b[0]), add(a[1], b[1]), add(a[2], b[2])];
+const ZERO3: M3 = [
+  [0, 0, 0],
+  [0, 0, 0],
+  [0, 0, 0],
+];
+const projector = (basis: Vec3[]): M3 => basis.reduce((m, b) => mAdd(m, outer(b)), ZERO3);
+
+/** Directions in `allowed` that are square to every direction in `blocked`. */
+function remaining(allowed: Vec3[], blocked: Vec3[]): Vec3[] {
+  if (!allowed.length) return [];
+  if (!blocked.length) return allowed;
+  const pS = projector(allowed);
+  const pC = projector(blocked);
+  // x is in the answer when (I - P_allowed) x = 0 and P_blocked x = 0.
+  const m: M3 = [0, 1, 2].map((i) => [0, 1, 2].map((j) => (i === j ? 1 : 0) - pS[i][j] + pC[i][j]) as Vec3) as M3;
+  const { values, vectors } = eigenSym(m);
+  return vectors.filter((_, i) => Math.abs(values[i]) < 1e-7).map(normalize);
+}
+
+/** The move inside `allowed` that best gives `want` along each `blocked` direction. */
+function bestMove(allowed: Vec3[], blocked: Vec3[], want: Vec3): Vec3 {
+  // Greedy: handle each constrained direction with the allowed direction that serves it best.
+  let move: Vec3 = [0, 0, 0];
+  let free = allowed;
+  for (const c of blocked) {
+    const need = dot(sub(want, move), c);
+    if (Math.abs(need) < 1e-12 || !free.length) continue;
+    // Projection of c onto the free space is the shortest way to gain along c.
+    const dir = free.reduce((s, b) => add(s, scale(b, dot(c, b))), [0, 0, 0] as Vec3);
+    const gain = dot(dir, c);
+    if (gain < 1e-9) continue;
+    move = add(move, scale(dir, need / gain));
+    free = remaining(free, [c]);
   }
-  return `Assembly ${max + 1}`;
+  return move;
 }
 
-// ---------------------------------------------------------------------------
-// Changing assemblies
+const perpTo = (d: Vec3): [Vec3, Vec3] => {
+  const other: Vec3 = Math.abs(d[0]) < 0.9 ? [1, 0, 0] : [0, 1, 0];
+  const u = normalize(cross(d, other));
+  return [u, normalize(cross(d, u))];
+};
 
-/**
- * Make a new assembly holding the given parts (parts leave any assembly they
- * were in) and, optionally, existing assemblies as its sub-assemblies.
- */
-export function createAssembly(project: Project, boardIds: string[], name?: string, subIds: string[] = []): { project: Project; assembly: Assembly } {
-  const assembly: Assembly = { id: newId(), name: name ?? nextAssemblyName(project), mates: [] };
-  const ids = new Set(boardIds);
-  const subs = new Set(subIds);
-  let next: Project = {
-    ...project,
-    assemblies: [
-      ...(project.assemblies ?? []).map((a) => {
-        if (!subs.has(a.id)) return a;
-        // With no parts, the first sub-assembly in is the fixed one.
-        const na: Assembly = { ...a, parentId: assembly.id };
-        if (ids.size === 0 && subIds[0] === a.id) na.fixed = true;
-        else delete na.fixed;
-        return na;
-      }),
-      assembly,
-    ],
-  };
-  // Like SolidWorks, the first part in is fixed; the rest float and get mated to it.
-  const first = next.boards.find((b) => ids.has(b.id))?.id;
-  next = {
-    ...next,
-    boards: next.boards.map((b) => {
-      if (!ids.has(b.id)) return b;
-      const nb: Board = { ...b, assemblyId: assembly.id };
-      if (b.id === first) nb.fixed = true;
-      else delete nb.fixed;
-      return nb;
-    }),
-  };
-  return { project: dropStaleMates(next), assembly };
+// ---------------------------------------------------------------- the solver
+
+type RotState = { k: 'free' } | { k: 'axis'; d: Vec3; p: Vec3 | null } | { k: 'locked' };
+
+interface Unit {
+  pose: Pose;
+  rot: RotState;
+  /** Directions the unit can still slide in (orthonormal). */
+  slide: Vec3[];
 }
 
-/** Put a part in an assembly, or take it out of all assemblies (null). Mates that no longer make sense go. */
-export function setPartAssembly(project: Project, boardId: string, assemblyId: string | null): Project {
-  const empty = !!assemblyId && !project.boards.some((b) => b.assemblyId === assemblyId && b.id !== boardId);
-  const boards = project.boards.map((b) => {
-    if (b.id !== boardId) return b;
-    const nb = { ...b };
-    if (b.assemblyId !== assemblyId) delete nb.fixed;
-    if (assemblyId) nb.assemblyId = assemblyId;
-    else delete nb.assemblyId;
-    // The first part put in an empty assembly is fixed.
-    if (empty && b.assemblyId !== assemblyId) nb.fixed = true;
-    return nb;
-  });
-  return dropStaleMates({ ...project, boards });
-}
-
-/**
- * Put an assembly inside another one as a sub-assembly, or take it out to the
- * top level (null). Refused (nothing changes) when it would end up inside
- * itself. The first thing put in an empty assembly is fixed.
- */
-export function setAssemblyParent(project: Project, id: string, parentId: string | null): Project {
-  const a = findAssembly(project, id);
-  if (!a || (a.parentId ?? null) === parentId) return project;
-  if (parentId && (!findAssembly(project, parentId) || assemblyTreeIds(project, id).has(parentId))) return project;
-  const empty = !!parentId && !project.boards.some((b) => b.assemblyId === parentId) && subAssemblies(project, parentId).length === 0;
-  const assemblies = (project.assemblies ?? []).map((x) => {
-    if (x.id !== id) return x;
-    const na: Assembly = { ...x };
-    delete na.fixed;
-    if (parentId) na.parentId = parentId;
-    else delete na.parentId;
-    if (empty) na.fixed = true;
-    return na;
-  });
-  return dropStaleMates({ ...project, assemblies });
-}
-
-/** Whether `id` can be put inside `parentId` (not itself or one of its own sub-assemblies). */
-export function canNest(project: Project, id: string, parentId: string): boolean {
-  return id !== parentId && !assemblyTreeIds(project, id).has(parentId);
-}
-
-/** Fix a part (or a sub-assembly) in its assembly, or let it float (SolidWorks' Fix / Float). */
-export function setFixed(project: Project, boardId: string, fixed: boolean): Project {
-  if (findAssembly(project, boardId)) {
-    return {
-      ...project,
-      assemblies: (project.assemblies ?? []).map((a) => {
-        if (a.id !== boardId) return a;
-        const na = { ...a };
-        if (fixed && a.parentId) na.fixed = true;
-        else delete na.fixed;
-        return na;
-      }),
-    };
-  }
-  return {
-    ...project,
-    boards: project.boards.map((b) => {
-      if (b.id !== boardId) return b;
-      const nb = { ...b };
-      if (fixed) nb.fixed = true;
-      else delete nb.fixed;
-      return nb;
-    }),
-  };
-}
-
-/** Whether a part is fixed in an assembly (a loose part is never fixed). */
-export function isFixed(b: Board | undefined): boolean {
-  return !!b?.fixed && !!b.assemblyId;
-}
-
-export function renameAssembly(project: Project, id: string, name: string): Project {
-  return { ...project, assemblies: (project.assemblies ?? []).map((a) => (a.id === id ? { ...a, name } : a)) };
-}
-
-/**
- * Remove an assembly. With `keepParts` its parts and sub-assemblies stay,
- * moving up into the assembly it sat in (or to the top level); otherwise
- * they are all deleted too, sub-assemblies and their parts included.
- */
-export function deleteAssembly(project: Project, id: string, keepParts: boolean): Project {
-  const gone = findAssembly(project, id);
-  if (!gone) return project;
-  const up = gone.parentId;
-  const tree = assemblyTreeIds(project, id);
-  const boards = keepParts
-    ? project.boards.map((b) => {
-        if (b.assemblyId !== id) return b;
-        const nb = { ...b };
-        delete nb.fixed;
-        if (up) nb.assemblyId = up;
-        else delete nb.assemblyId;
-        return nb;
-      })
-    : project.boards.filter((b) => !b.assemblyId || !tree.has(b.assemblyId));
-  const assemblies = (project.assemblies ?? [])
-    .filter((a) => (keepParts ? a.id !== id : !tree.has(a.id)))
-    .map((a) => {
-      if (a.parentId !== id) return a;
-      const na = { ...a };
-      delete na.fixed;
-      if (up) na.parentId = up;
-      else delete na.parentId;
-      return na;
-    });
-  const next: Project = { ...project, boards };
-  if (assemblies.length) next.assemblies = assemblies;
-  else delete next.assemblies;
-  return dropStaleMates(next);
-}
-
-/** Move every part of an assembly, sub-assemblies included, by the same amount. */
-export function moveAssembly(project: Project, id: string, delta: Vec3): Project {
-  if (delta.every((d) => d === 0)) return project;
-  const tree = assemblyTreeIds(project, id);
-  return {
-    ...project,
-    boards: project.boards.map((b) =>
-      b.assemblyId && tree.has(b.assemblyId) ? { ...b, position: [b.position[0] + delta[0], b.position[1] + delta[1], b.position[2] + delta[2]] } : b,
-    ),
-  };
-}
-
-// ---------------------------------------------------------------------------
-// Walls
-
-/** A default back wall: 8 ft wide, 8 ft tall, 4 in thick, standing just behind everything in the model. */
-export function newWall(project: Project): Wall {
-  const n = (project.walls?.length ?? 0) + 1;
-  const boxes = project.boards.map(boardBox);
-  const back = boxes.length ? Math.min(...boxes.map((b) => b.min[2])) : 0;
-  const left = boxes.length ? Math.min(...boxes.map((b) => b.min[0])) : 0;
-  const thickness = 4 * 25.4;
-  return {
-    kind: 'wall',
-    id: newId(),
-    name: n === 1 ? 'Back wall' : `Wall ${n}`,
-    length: 96 * 25.4,
-    width: 96 * 25.4,
-    thickness,
-    position: [Math.min(left, 0), 0, Math.round((back - thickness) * 100) / 100],
-    orientation: { length: 'x', width: 'y', thickness: 'z' },
-  };
-}
-
-export function addWall(project: Project, wall: Wall): Project {
-  return { ...project, walls: [...(project.walls ?? []), wall] };
-}
-
-export function updateWall(project: Project, id: string, patch: Partial<Wall>): Project {
-  return { ...project, walls: (project.walls ?? []).map((w) => (w.id === id ? { ...w, ...patch, kind: 'wall' } : w)) };
-}
-
-export function deleteWall(project: Project, id: string): Project {
-  const walls = (project.walls ?? []).filter((w) => w.id !== id);
-  const next: Project = { ...project };
-  if (walls.length) next.walls = walls;
-  else delete next.walls;
-  return dropStaleMates(next);
-}
-
-/** Plain-language names for a wall's faces, by the way they look in the room. */
-export function wallFaceLabel(wall: Wall, face: FaceRef): string {
-  const n = faceNormalWorld(wall, face);
-  if (n[1] > 0) return 'Top';
-  if (n[1] < 0) return 'Bottom';
-  if (n[0] > 0) return 'Right side';
-  if (n[0] < 0) return 'Left side';
-  return n[2] > 0 ? 'Front (room side)' : 'Back';
-}
-
-/** A face's name on a board or a wall. */
-export function faceNameOn(s: Solid, face: FaceRef): string {
-  return isWall(s) ? wallFaceLabel(s, face) : faceLabel(face);
-}
-
-// ---------------------------------------------------------------------------
-// Mates
-
-/** Side names along each local axis, as a woodworker would say them. */
-const SIDE_WORDS = [
-  ['left', 'right'],
-  ['back', 'front'],
-  ['bottom', 'top'],
+const ALL: Vec3[] = [
+  [1, 0, 0],
+  [0, 1, 0],
+  [0, 0, 1],
 ];
 
-/** "Top/front edge": the two faces that meet at an edge (thickness, width, length order). */
-export function edgeLabel(edge: EdgeRef): string {
-  const others = [0, 1, 2].filter((a) => a !== edge.axis);
-  const words = others.map((a, i) => ({ a, w: SIDE_WORDS[a][edge.sides[i]] })).sort((p, q) => q.a - p.a).map((x) => x.w);
-  const t = words.join('/');
-  return `${t[0].toUpperCase()}${t.slice(1)} edge`;
+function turn(u: Unit, q: Quat, pivot: Vec3): void {
+  u.pose = { quat: qNormalize(qMul(q, u.pose.quat)), pos: add(pivot, qRotate(q, sub(u.pose.pos, pivot))) };
 }
 
-/** "Top/front/left corner". */
-export function cornerLabel(corner: CornerRef): string {
-  const t = [2, 1, 0].map((a) => SIDE_WORDS[a][corner[a]]).join('/');
-  return `${t[0].toUpperCase()}${t.slice(1)} corner`;
-}
-
-/** What one end of a mate is called on its own: "Top face", "Top/front edge", "Bottom/back/left corner". */
-export function endName(s: Solid, end: MateEnd): string {
-  if (end.face) return faceNameOn(s, end.face);
-  if (end.edge) return edgeLabel(end.edge);
-  if (end.corner) return cornerLabel(end.corner);
-  return 'nothing';
-}
-
-export type EndKind = 'face' | 'edge' | 'corner';
-
-export function endKind(end: MateEnd): EndKind {
-  return end.face ? 'face' : end.edge ? 'edge' : 'corner';
-}
-
-/** The two ends of an edge in board-local coordinates. */
-function edgeLocal(s: Solid, edge: EdgeRef): [Vec3, Vec3] {
-  const size = localSize(s);
-  const others = [0, 1, 2].filter((a) => a !== edge.axis);
-  const p: Vec3 = [0, 0, 0];
-  others.forEach((a, i) => (p[a] = edge.sides[i] * size[a]));
-  const q: Vec3 = [...p];
-  q[edge.axis] = size[edge.axis];
-  return [p, q];
-}
-
-/**
- * Where a mate end really is: a point on it (a face's centre, an edge's
- * middle, the corner) and, for faces and edges, its direction (a face's
- * outward normal, or the way an edge runs). World mm.
- */
-export function endGeometry(s: Solid, end: MateEnd): { point: Vec3; dir: Vec3 | null } {
-  if (end.face) {
-    const [fu, fv] = faceSize(s, end.face);
-    return { point: facePointWorld(s, end.face, fu / 2, fv / 2), dir: faceNormalWorld(s, end.face) };
+/** Turn the unit so direction `from` (on it) points along `to`, within what earlier mates allow. */
+function alignDir(u: Unit, from: Vec3, to: Vec3, pivot: Vec3): void {
+  if (len(sub(from, to)) < 1e-9) {
+    if (u.rot.k === 'free') u.rot = { k: 'axis', d: to, p: null };
+    else if (u.rot.k === 'axis' && Math.abs(dot(u.rot.d, to)) < 1 - 1e-9) u.rot = { k: 'locked' };
+    return;
   }
-  if (end.edge) {
-    const [a, b] = edgeLocal(s, end.edge);
-    return { point: localPointWorld(s, [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2]), dir: localDirWorld(s, end.edge.axis) };
+  if (u.rot.k === 'free') {
+    turn(u, qFromUnitVectors(from, to), pivot);
+    u.rot = { k: 'axis', d: to, p: null };
+  } else if (u.rot.k === 'axis') {
+    const ax = u.rot;
+    if (Math.abs(dot(ax.d, from)) > 1 - 1e-9) return; // already along the one axis it can spin about
+    turn(u, qAboutAxisToward(ax.d, from, to), ax.p ?? pivot);
+    u.rot = { k: 'locked' };
   }
-  const size = localSize(s);
-  const c = end.corner ?? [0, 0, 0];
-  return { point: localPointWorld(s, [c[0] * size[0], c[1] * size[1], c[2] * size[2]]), dir: null };
 }
 
-/** The two ends of an edge in world mm, for drawing it. */
-export function edgeEndsWorld(s: Solid, edge: EdgeRef): [Vec3, Vec3] {
-  const [a, b] = edgeLocal(s, edge);
-  return [localPointWorld(s, a), localPointWorld(s, b)];
+function slideTo(u: Unit, want: Vec3, blocked: Vec3[]): void {
+  const move = bestMove(u.slide, blocked, want);
+  u.pose = { ...u.pose, pos: add(u.pose.pos, move) };
+  u.slide = remaining(u.slide, blocked);
 }
+
+/** After a line-type mate the unit may only spin about that line. */
+function spinAbout(u: Unit, d: Vec3, p: Vec3): void {
+  if (u.rot.k === 'axis' && u.rot.p === null && Math.abs(dot(u.rot.d, d)) > 1 - 1e-9) u.rot = { k: 'axis', d, p };
+}
+
+/** Flip a direction to whichever sense is closer to `like`. */
+const nearer = (d: Vec3, like: Vec3): Vec3 => (dot(d, like) < 0 ? scale(d, -1) : d);
 
 /**
- * What a click on a face picks for a mate: the corner when the click is within
- * `tol` mm of one, else the edge when within `tol` of one, else the face. On a
- * narrow face the border zones are at most a quarter of its width.
+ * Move unit `u` so geometry `a` (on it, in world space at its current pose)
+ * meets geometry `b` (held still) the way the mate says. `get` re-reads `a`
+ * after the unit has turned.
  */
-export function pickMateEnd(s: Solid, face: FaceRef, hit: Vec3, tol: number): MateEnd {
-  const [ua, va] = faceAxes(face);
-  const [fu, fv] = faceSize(s, face);
-  const [u, v] = worldToFaceUV(s, face, hit);
-  // On a narrow face (a board's edge) the border zones shrink so its middle still picks the face.
-  const tu = Math.min(tol, fu / 4);
-  const tv = Math.min(tol, fv / 4);
-  const nearU: 0 | 1 | null = u <= tu ? 0 : u >= fu - tu ? 1 : null;
-  const nearV: 0 | 1 | null = v <= tv ? 0 : v >= fv - tv ? 1 : null;
-  if (nearU !== null && nearV !== null) {
-    const c: CornerRef = [0, 0, 0];
-    c[ua] = nearU;
-    c[va] = nearV;
-    c[face.axis] = face.side;
-    return { id: s.id, corner: c };
-  }
-  // An edge along v (u is at an end) or along u (v is at an end).
-  const edgeOn = (along: number, otherAxis: number, otherSide: 0 | 1): EdgeRef => {
-    const sides: [0 | 1, 0 | 1] = [0, 0];
-    const others = [0, 1, 2].filter((a) => a !== along);
-    others.forEach((a, i) => (sides[i] = a === face.axis ? face.side : a === otherAxis ? otherSide : 0));
-    return { axis: along as 0 | 1 | 2, sides };
-  };
-  const du = nearU === null ? Infinity : nearU === 0 ? u : fu - u;
-  const dv = nearV === null ? Infinity : nearV === 0 ? v : fv - v;
-  if (nearU !== null && du <= dv) return { id: s.id, edge: edgeOn(va, ua, nearU) };
-  if (nearV !== null) return { id: s.id, edge: edgeOn(ua, va, nearV) };
-  return { id: s.id, face };
-}
-
-export type MateCheck = { ok: true; kind: Mate['kind'] } | { ok: false; reason: string };
-
-const KIND_WORDS: Record<EndKind, string> = { face: 'a face', edge: 'an edge', corner: 'a corner' };
-
-/**
- * Whether two picks can be mated, and how: two faces (face to face when they
- * look at or across each other, flush when they look the same way), two
- * edges, or two corners.
- */
-export function checkMate(part: Solid, partEnd: MateEnd, target: Solid, targetEnd: MateEnd): MateCheck {
-  if (part.id === target.id) return { ok: false, reason: 'Pick something on a different part or on a wall.' };
-  const a = endKind(partEnd);
-  const b = endKind(targetEnd);
-  if (a !== b) return { ok: false, reason: `You picked ${KIND_WORDS[a]} first, so pick ${KIND_WORDS[a]} again (not ${KIND_WORDS[b]}).` };
-  if (a === 'edge') return { ok: true, kind: 'edge' };
-  if (a === 'corner') return { ok: true, kind: 'corner' };
-  const n = faceNormalWorld(part, partEnd.face!);
-  const m = faceNormalWorld(target, targetEnd.face!);
-  return { ok: true, kind: dot(n, m) > 1e-6 ? 'flush' : 'touch' };
-}
-
-/** Build a mate between two picks, or explain why it cannot be made. */
-export function makeMate(part: Solid, partEnd: MateEnd | FaceRef, target: Solid, targetEnd: MateEnd | FaceRef, offset = 0): { mate: Mate } | { error: string } {
-  const pe = asEnd(part, partEnd);
-  const te = asEnd(target, targetEnd);
-  const check = checkMate(part, pe, target, te);
-  if (!check.ok) return { error: check.reason };
-  const mate: Mate = { id: newId(), kind: check.kind, part: pe, target: te, offset: check.kind === 'touch' || check.kind === 'flush' ? offset : 0 };
-  if (check.kind === 'edge') mate.aligned = dot(endGeometry(part, pe).dir!, endGeometry(target, te).dir!) >= 0;
-  return { mate };
-}
-
-/**
- * Which pick moves. Like SolidWorks, a fixed part never moves: when the first
- * pick is on the assembly's fixed part and the second on a floating part of
- * the same assembly, they swap so the floating part is the one that moves.
- */
-export function mateOrder(project: Project, first: MateEnd, second: MateEnd, assemblyId?: string): [MateEnd, MateEnd] {
-  const a = project.boards.find((b) => b.id === first.id);
-  const b = project.boards.find((x) => x.id === second.id);
-  const asm = assemblyId ?? a?.assemblyId;
-  if (!asm || !a || !b) return [first, second];
-  const ua = unitIn(project, asm, a.id);
-  const ub = unitIn(project, asm, b.id);
-  if (ua && ub && unitFixed(project, ua) && !unitFixed(project, ub) && JSON.stringify(ua) !== JSON.stringify(ub)) return [second, first];
-  return [first, second];
-}
-
-/**
- * Flip a mate's alignment, like the flip button on SolidWorks' mate toolbar:
- * face to face <-> flush for faces, same way <-> opposite way for edges.
- * Corners have nothing to flip.
- */
-export function flipMate(project: Project, assemblyId: string, mateId: string): Project {
-  return withAssembly(project, assemblyId, (a) => ({
-    ...a,
-    mates: a.mates.map((m) => {
-      if (m.id !== mateId) return m;
-      if (m.kind === 'touch') return { ...m, kind: 'flush' };
-      if (m.kind === 'flush') return { ...m, kind: 'touch' };
-      if (m.kind === 'edge') return { ...m, aligned: !(m.aligned ?? true) };
-      return m;
-    }),
-  }));
-}
-
-function asEnd(s: Solid, e: MateEnd | FaceRef): MateEnd {
-  return 'axis' in e && 'side' in e ? { id: s.id, face: e as FaceRef } : (e as MateEnd);
-}
-
-/**
- * The one-click way to put an assembly against a wall: the wall's room-facing
- * side is mated face to face with the part face nearest to it that looks at
- * the wall. Returns null when the assembly has no parts.
- */
-export function attachToWall(project: Project, assemblyId: string, wall: Wall): Mate | null {
-  const parts = allParts(project, assemblyId);
-  const box = assemblyBox(project, assemblyId);
-  if (!box || parts.length === 0) return null;
-  // Which side of the wall the assembly is on.
-  const front = faceNormalWorld(wall, { axis: 2, side: 1 });
-  const centre: Vec3 = [(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, (box.min[2] + box.max[2]) / 2];
-  const wallMid = endGeometry(wall, { id: wall.id, face: { axis: 2, side: 0 } }).point;
-  const wallMidFront = endGeometry(wall, { id: wall.id, face: { axis: 2, side: 1 } }).point;
-  const mid: Vec3 = [(wallMid[0] + wallMidFront[0]) / 2, (wallMid[1] + wallMidFront[1]) / 2, (wallMid[2] + wallMidFront[2]) / 2];
-  const side: 0 | 1 = dot(sub(centre, mid), front) >= 0 ? 1 : 0;
-  const wallFace: FaceRef = { axis: 2, side };
-  const n = faceNormalWorld(wall, wallFace);
-  // The part face that looks most squarely at the wall, nearest to it.
-  let best: { part: Board; face: FaceRef; d: number; facing: number } | null = null;
-  for (const part of parts) {
-    for (const axis of [0, 1, 2] as const)
-      for (const fs of [0, 1] as const) {
-        const face: FaceRef = { axis, side: fs };
-        const g = endGeometry(part, { id: part.id, face });
-        const facing = -dot(g.dir!, n);
-        if (facing < 0.5) continue;
-        // Nearest to the wall: the face's lowest reach along n.
-        const d = dot(g.point, n);
-        if (!best || facing > best.facing + 1e-6 || (Math.abs(facing - best.facing) <= 1e-6 && d < best.d - 1e-6)) best = { part, face, d, facing };
-      }
-  }
-  if (!best) return null;
-  const r = makeMate(best.part, best.face, wall, wallFace, 0);
-  return 'mate' in r ? r.mate : null;
-}
-
-export function addMate(project: Project, assemblyId: string, mate: Mate): Project {
-  return withAssembly(project, assemblyId, (a) => ({ ...a, mates: [...a.mates, mate] }));
-}
-
-export function updateMate(project: Project, assemblyId: string, mateId: string, patch: Partial<Pick<Mate, 'offset' | 'kind'>>): Project {
-  return withAssembly(project, assemblyId, (a) => ({ ...a, mates: a.mates.map((m) => (m.id === mateId ? { ...m, ...patch } : m)) }));
-}
-
-export function deleteMate(project: Project, assemblyId: string, mateId: string): Project {
-  return withAssembly(project, assemblyId, (a) => ({ ...a, mates: a.mates.filter((m) => m.id !== mateId) }));
-}
-
-function withAssembly(project: Project, id: string, fn: (a: Assembly) => Assembly): Project {
-  return { ...project, assemblies: (project.assemblies ?? []).map((a) => (a.id === id ? fn(a) : a)) };
-}
-
-/** The direction a mate wants the part's face or edge to point, or null for corners. */
-function wantedDir(mate: Mate, partDir: Vec3 | null, targetDir: Vec3 | null): Vec3 | null {
-  if (!partDir || !targetDir) return null;
-  if (mate.kind === 'touch') return scale(targetDir, -1);
-  if (mate.kind === 'flush') return targetDir;
-  if (mate.kind === 'edge') {
-    const same = mate.aligned ?? dot(partDir, targetDir) >= 0;
-    return same ? targetDir : scale(targetDir, -1);
-  }
-  return null;
-}
-
-/**
- * How far the mated part has to move so the mate holds, assuming it already
- * points the right way. Null when either side is gone.
- */
-export function mateShift(project: Project, mate: Mate): Vec3 | null {
-  const part = project.boards.find((b) => b.id === mate.part.id);
-  const target = findSolid(project, mate.target.id);
-  if (!part || !target) return null;
-  const p = endGeometry(part, mate.part);
-  const t = endGeometry(target, mate.target);
-  const gap = sub(t.point, p.point);
-  if (mate.kind === 'corner') return gap;
-  if (mate.kind === 'edge') return sub(gap, scale(t.dir!, dot(gap, t.dir!)));
-  // Faces: move along the target's normal until the part face's plane is `offset` out from it.
-  return scale(t.dir!, mate.offset + dot(gap, t.dir!));
-}
-
-/**
- * Move and turn parts so every mate holds. Mates are applied in order; a mate
- * whose target is outside the part's assembly carries the whole assembly
- * along, one inside it moves just the part. A face or edge that does not
- * point the right way first turns the part (or assembly) about the face or
- * edge, by the smallest turn that lines it up. Once a part has been lined up
- * by one mate, later mates only turn it about that direction so they do not
- * undo it. Repeats a few times so chains settle.
- */
-export function solveMates(project: Project): Project {
-  if (!project.assemblies?.some((a) => a.mates.length)) return project;
-  let next = project;
-  for (let pass = 0; pass < 16; pass++) {
-    let moved = false;
-    // Directions already lined up this pass, per thing that moves.
-    const locks = new Map<string, Vec3[]>();
-    for (const a of next.assemblies ?? []) {
-      for (const m of a.mates) {
-        const part = next.boards.find((b) => b.id === m.part.id);
-        const target = findSolid(next, m.target.id);
-        if (!part || !target) continue;
-        // The part moves with its unit: itself, or the sub-assembly it is in.
-        const unit = unitIn(next, a.id, part.id);
-        if (!unit) continue;
-        const targetUnit = unitIn(next, a.id, m.target.id);
-        const targetInside = !!targetUnit;
-        // Both ends in the same sub-assembly: that sub-assembly's own mates hold them.
-        if (targetUnit && JSON.stringify(targetUnit) === JSON.stringify(unit)) continue;
-        // A fixed part (or sub-assembly) is never moved by a mate to another part of its assembly.
-        if (targetInside && unitFixed(next, unit)) continue;
-        const key = targetInside ? `${unit.kind}:${unit.id}` : `asm:${a.id}`;
-        const ids = new Set((targetInside ? unitParts(next, unit) : allParts(next, a.id)).map((b) => b.id));
-        // Turn first.
-        const p = endGeometry(part, m.part);
-        const t = endGeometry(target, m.target);
-        const want = wantedDir(m, p.dir, t.dir);
-        if (want && p.dir) {
-          const held = locks.get(key) ?? [];
-          let q: Quat = IDENTITY;
-          if (held.length === 0) q = qFromUnitVectors(p.dir, want);
-          else if (held.length === 1) q = qAboutAxisToward(held[0], p.dir, want);
-          if (qAngle(q) > 1e-6) {
-            next = rotateBoards(next, ids, q, p.point);
-            moved = true;
+function applyMate(u: Unit, type: MateType, get: () => Geo | null, b: Geo, value: number, aligned: boolean): void {
+  let a = get();
+  if (!a) return;
+  const dirOf = (g: Geo): Vec3 | null => (g.t === 'plane' ? g.n : g.t === 'line' ? g.d : null);
+  const da = dirOf(a);
+  const db = dirOf(b);
+  // 1. Turn.
+  if (da && db) {
+    const bothPlanes = a.t === 'plane' && b.t === 'plane';
+    let target: Vec3 | null = null;
+    switch (type) {
+      case 'coincident':
+      case 'distance':
+      case 'parallel':
+      case 'concentric':
+        if (a.t === b.t) target = bothPlanes ? scale(db, aligned ? 1 : -1) : nearer(db, da);
+        else if (type !== 'concentric') {
+          // A line and a plane: the line lies in (or along) the plane, so it is square to the normal.
+          const flat = sub(da, scale(db, dot(da, db)));
+          target = len(flat) > 1e-9 ? normalize(flat) : perpTo(db)[0];
+          if (a.t === 'plane') {
+            // The plane's normal must be square to the line instead.
+            const f2 = sub(da, scale(db, dot(da, db)));
+            target = len(f2) > 1e-9 ? normalize(f2) : perpTo(db)[0];
           }
-          if (!held.some((h) => Math.abs(dot(h, want)) > 1 - 1e-6)) locks.set(key, [...held, want]);
         }
-        // Then slide.
-        const shift = mateShift(next, m);
-        if (!shift || len(shift) < 1e-4) continue;
-        moved = true;
-        next = !targetInside ? moveAssembly(next, a.id, shift) : unit.kind === 'part' ? moveBoard(next, unit.id, shift) : moveAssembly(next, unit.id, shift);
+        break;
+      case 'tangent':
+        if (a.t !== b.t) {
+          const flat = sub(da, scale(db, dot(da, db)));
+          target = len(flat) > 1e-9 ? normalize(flat) : perpTo(db)[0];
+        } else target = nearer(db, da);
+        break;
+      case 'perpendicular': {
+        const flat = sub(da, scale(db, dot(da, db)));
+        target = len(flat) > 1e-9 ? normalize(flat) : perpTo(db)[0];
+        break;
+      }
+      case 'angle': {
+        // Keep da in the plane it already makes with db, at the asked angle from it.
+        let side = sub(da, scale(db, dot(da, db)));
+        side = len(side) > 1e-9 ? normalize(side) : perpTo(db)[0];
+        const t = (value * Math.PI) / 180;
+        target = normalize(add(scale(db, Math.cos(t)), scale(side, Math.sin(t))));
+        break;
       }
     }
-    if (!moved) break;
+    if (target) {
+      alignDir(u, da, target, a.p);
+      a = get() ?? a;
+    }
   }
-  return next === project ? project : roundPositions(next);
+  // 2. Slide.
+  const want = sub(b.p, a.p);
+  const n = dirOf(b);
+  switch (type) {
+    case 'parallel':
+    case 'perpendicular':
+    case 'angle':
+      return;
+    case 'concentric':
+      if (a.t === 'line' && b.t === 'line') {
+        slideTo(u, want, perpTo(b.d));
+        spinAbout(u, b.d, b.p);
+      } else if (b.t === 'line') slideTo(u, want, perpTo(b.d));
+      else slideTo(u, want, ALL);
+      return;
+    case 'coincident':
+    case 'distance':
+    case 'tangent': {
+      const gap = type === 'distance' ? value : 0;
+      if (a.t === 'point' && b.t === 'point') {
+        if (!gap) slideTo(u, want, ALL);
+        else {
+          const dir = len(want) > 1e-9 ? normalize(want) : ([1, 0, 0] as Vec3);
+          slideTo(u, scale(dir, len(want) - gap), [dir]);
+        }
+        return;
+      }
+      if (a.t === 'plane' && b.t === 'plane') {
+        // Anti-aligned faces sit `gap` apart along b's normal; aligned ones are offset the same way.
+        slideTo(u, add(want, scale(b.n, gap)), [b.n]);
+        return;
+      }
+      if (a.t === 'line' && b.t === 'line') {
+        const radii = type === 'tangent' ? (a.r ?? 0) + (b.r ?? 0) : gap;
+        if (!radii) {
+          slideTo(u, want, perpTo(b.d));
+          spinAbout(u, b.d, b.p);
+        } else {
+          // Parallel axes held a set distance apart.
+          let side = sub(scale(want, -1), scale(b.d, dot(scale(want, -1), b.d)));
+          side = len(side) > 1e-9 ? normalize(side) : perpTo(b.d)[0];
+          slideTo(u, add(want, scale(side, radii)), [side]);
+        }
+        return;
+      }
+      // Mixed kinds: a point or a line against a plane, or a point against a line.
+      const plane = a.t === 'plane' ? a : b.t === 'plane' ? b : null;
+      const other = plane === a ? b : a;
+      if (plane) {
+        const extra = type === 'tangent' && other.t === 'line' ? (other.r ?? 0) : gap;
+        // Signed distance wanted between the other thing and the plane, on the side it is on now.
+        const cur = dot(sub(other.p, plane.p), plane.n);
+        const side = cur < 0 && type !== 'coincident' ? -1 : 1;
+        const moveAlong = extra * side - cur; // how far `other` must move along plane.n
+        // If the plane is on the moving unit, the unit moves the opposite way.
+        const sign = plane === a ? -1 : 1;
+        slideTo(u, scale(plane.n, sign * moveAlong), [plane.n]);
+        return;
+      }
+      const line = a.t === 'line' ? a : b.t === 'line' ? b : null;
+      if (line && n !== undefined) {
+        const w = sub(want, scale(line.d, dot(want, line.d)));
+        if (!gap) slideTo(u, w, perpTo(line.d));
+        else {
+          const dir = len(w) > 1e-9 ? normalize(w) : perpTo(line.d)[0];
+          slideTo(u, scale(dir, len(w) - gap), [dir]);
+        }
+      }
+      return;
+    }
+  }
 }
 
-function moveBoard(project: Project, id: string, delta: Vec3): Project {
-  return {
-    ...project,
-    boards: project.boards.map((b) =>
-      b.id === id ? { ...b, position: [b.position[0] + delta[0], b.position[1] + delta[1], b.position[2] + delta[2]] } : b,
-    ),
-  };
+/** How far a mate is from holding (mm, with turning scaled to about the same size). */
+export function mateError(type: MateType, a: Geo, b: Geo, value: number, aligned: boolean): number {
+  const dirOf = (g: Geo): Vec3 | null => (g.t === 'plane' ? g.n : g.t === 'line' ? g.d : null);
+  const da = dirOf(a);
+  const db = dirOf(b);
+  let turnErr = 0;
+  const cosang = da && db ? dot(da, db) : 0;
+  if (da && db) {
+    if (type === 'perpendicular' || (a.t !== b.t && type !== 'concentric' && type !== 'angle')) turnErr = Math.abs(cosang);
+    else if (type === 'angle') turnErr = Math.abs(Math.acos(Math.max(-1, Math.min(1, cosang))) - (value * Math.PI) / 180);
+    else if (a.t === 'plane' && b.t === 'plane') turnErr = len(sub(da, scale(db, aligned ? 1 : -1)));
+    else turnErr = len(cross(da, db));
+  }
+  let slideErr = 0;
+  const want = sub(b.p, a.p);
+  const gap = type === 'distance' ? value : 0;
+  if (type === 'coincident' || type === 'distance' || type === 'concentric' || type === 'tangent') {
+    if (a.t === 'plane' && b.t === 'plane') slideErr = Math.abs(dot(want, b.n) + gap);
+    else if (a.t === 'point' && b.t === 'point') slideErr = Math.abs(len(want) - gap);
+    else if (a.t === 'line' && b.t === 'line') {
+      const radii = type === 'tangent' ? (a.r ?? 0) + (b.r ?? 0) : gap;
+      slideErr = Math.abs(len(sub(want, scale(b.d, dot(want, b.d)))) - radii);
+    } else {
+      const plane = a.t === 'plane' ? a : b.t === 'plane' ? b : null;
+      const other = plane === a ? b : a;
+      if (plane) {
+        const extra = type === 'tangent' && other.t === 'line' ? (other.r ?? 0) : gap;
+        slideErr = Math.abs(Math.abs(dot(sub(other.p, plane.p), plane.n)) - extra);
+      } else {
+        const line = (a.t === 'line' ? a : b) as Extract<Geo, { t: 'line' }>;
+        slideErr = Math.abs(len(sub(want, scale(line.d, dot(want, line.d)))) - gap);
+      }
+    }
+  }
+  return slideErr + turnErr * 100;
 }
 
-const round = (v: number) => Math.round(v * 1000) / 1000;
+export type MateStatus = 'ok' | 'conflict' | 'missing';
 
-function roundPositions(project: Project): Project {
-  return { ...project, boards: project.boards.map((b) => ({ ...b, position: b.position.map(round) as Vec3 })) };
+export interface SolveOutcome {
+  components: Component[];
+  status: Record<Id, MateStatus>;
 }
 
-/** The mates of an assembly that involve a part, for the part's own Mates list. */
-export function matesOfPart(project: Project, boardId: string): { assemblyId: string; mate: Mate }[] {
-  const out: { assemblyId: string; mate: Mate }[] = [];
-  for (const a of project.assemblies ?? []) for (const m of a.mates) if (m.part.id === boardId || m.target.id === boardId) out.push({ assemblyId: a.id, mate: m });
-  return out;
-}
-
-/** Mates that still hold: when a part leaves an assembly or something is deleted, its mates go too. */
-function dropStaleMates(project: Project): Project {
-  if (!project.assemblies) return project;
-  let changed = false;
-  const assemblies = project.assemblies.map((a) => {
-    const mates = a.mates.filter((m) => {
-      return !!unitIn(project, a.id, m.part.id) && !!findSolid(project, m.target.id);
-    });
-    if (mates.length === a.mates.length) return a;
-    changed = true;
-    return { ...a, mates };
+/**
+ * Solve an assembly's mates. Fixed components never move. Every other
+ * component starts from where it is and is moved the least needed, mate by
+ * mate, so a component with few mates keeps its remaining freedom.
+ */
+export function solveAssembly(project: Project, asm: AssemblyDoc, getBuilt: GetBuilt): SolveOutcome {
+  const poses = new Map<Id, Pose>(asm.components.map((c) => [c.id, { pos: c.pos, quat: c.quat }]));
+  const live = asm.mates.filter((m) => !m.suppressed);
+  const fixed = new Set(asm.components.filter((c) => c.fixed).map((c) => c.id));
+  const geo = (end: MateEnd) => mateEndGeo(project, asm, end, getBuilt, poses);
+  for (let pass = 0; pass < 6; pass++) {
+    let moved = 0;
+    for (const c of asm.components) {
+      if (fixed.has(c.id) || c.suppressed) continue;
+      const mine = live.filter((m) => (m.a.path[0] === c.id) !== (m.b.path[0] === c.id));
+      if (!mine.length) continue;
+      const before = poses.get(c.id)!;
+      const u: Unit = { pose: before, rot: { k: 'free' }, slide: ALL };
+      for (const m of mine) {
+        const [own, other] = m.a.path[0] === c.id ? [m.a, m.b] : [m.b, m.a];
+        const b = geo(other);
+        if (!b) continue;
+        applyMate(
+          u,
+          m.type,
+          () => {
+            poses.set(c.id, u.pose);
+            return geo(own);
+          },
+          b,
+          m.value ?? 0,
+          !!m.aligned,
+        );
+        poses.set(c.id, u.pose);
+      }
+      moved += len(sub(u.pose.pos, before.pos)) + len(sub(u.pose.quat.slice(0, 3) as Vec3, before.quat.slice(0, 3) as Vec3)) * 100;
+    }
+    if (moved < 1e-7) break;
+  }
+  const status: Record<Id, MateStatus> = {};
+  for (const m of asm.mates) {
+    if (m.suppressed) continue;
+    const a = geo(m.a);
+    const b = geo(m.b);
+    status[m.id] = !a || !b ? 'missing' : mateError(m.type, a, b, m.value ?? 0, !!m.aligned) < 1e-3 ? 'ok' : 'conflict';
+  }
+  const tidy = (x: number) => (Math.abs(x) < 1e-9 ? 0 : Math.round(x * 1e7) / 1e7);
+  const components = asm.components.map((c) => {
+    const p = poses.get(c.id)!;
+    const pos = p.pos.map(tidy) as Vec3;
+    const quat = p.quat.map(tidy) as Quat;
+    const same = pos.every((x, i) => x === c.pos[i]) && quat.every((x, i) => x === c.quat[i]);
+    return same ? c : { ...c, pos, quat };
   });
-  return changed ? { ...project, assemblies } : project;
+  return { components, status };
 }
 
-/** Called after boards or walls are removed, so no mate points at something gone. */
-export function pruneMates(project: Project): Project {
-  return dropStaleMates(project);
+/** The mate SolidWorks would pick first for two selections. */
+export function suggestMate(a: Geo, b: Geo): MateType {
+  if (a.t === 'line' && b.t === 'line' && a.r !== undefined && b.r !== undefined) return 'concentric';
+  return 'coincident';
 }
 
-/** Does this id belong to an assembly? */
-export function isAssemblyId(project: Project, id: string | null): boolean {
-  return !!id && !!findAssembly(project, id);
+/** Default names: Coincident1, Concentric1, Distance1 ... */
+export function mateName(asm: AssemblyDoc, type: MateType): string {
+  const base = type[0].toUpperCase() + type.slice(1);
+  for (let n = 1; ; n++) if (!asm.mates.some((m) => m.name === `${base}${n}`)) return `${base}${n}`;
 }
 
-/** A sentence for a mate in the tree, e.g. "Back panel: back edge touches Back wall: front". */
-export function mateLabel(project: Project, mate: Mate, format: (mm: number) => string): string {
-  const part = project.boards.find((b) => b.id === mate.part.id);
-  const target = findSolid(project, mate.target.id);
-  if (!part || !target) return 'Mate (something it needs was deleted)';
-  const verb =
-    mate.kind === 'touch'
-      ? mate.offset
-        ? `${format(mate.offset)} from`
-        : 'touches'
-      : mate.kind === 'flush'
-        ? mate.offset
-          ? `flush, ${format(mate.offset)} off`
-          : 'flush with'
-        : mate.kind === 'edge'
-          ? 'in line with'
-          : 'meets';
-  return `${part.name} ${endName(part, mate.part).toLowerCase()} ${verb} ${target.name} ${endName(target, mate.target).toLowerCase()}`;
-}
-
-export const MATE_KIND_LABELS: Record<Mate['kind'], string> = { touch: 'Face to face', flush: 'Flush', edge: 'Edge to edge', corner: 'Corner to corner' };
-
-/** A small symbol per mate kind, for lists and the feature tree. */
-export const MATE_ICONS: Record<Mate['kind'], string> = { touch: '▮▮', flush: '▭', edge: '⟋', corner: '⌟' };
-
-/** What a mate end is called when picking: "Back wall: front (room side)", "Top: top/front edge". */
-export function faceOnLabel(project: Project, on: MateEnd): string {
-  const s = findSolid(project, on.id);
-  return s ? `${s.name}: ${endName(s, on).toLowerCase()}` : 'deleted';
+export function mateLabel(project: Project, asm: AssemblyDoc, m: Mate): string {
+  const labels = instanceLabels(project, asm);
+  return `${m.name} (${labels.get(m.a.path[0]) ?? '?'}, ${labels.get(m.b.path[0]) ?? '?'})`;
 }
