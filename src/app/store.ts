@@ -102,7 +102,7 @@ export interface SketchSession {
 
 export type DisplayMode = 'shadedEdges' | 'shaded' | 'hiddenRemoved' | 'hiddenVisible' | 'wireframe';
 
-export type Dialog = null | 'new' | 'options' | 'designTable' | 'cutList' | 'library' | 'about' | 'shortcuts' | 'sheet' | 'materials';
+export type Dialog = null | 'new' | 'options' | 'designTable' | 'cutList' | 'library' | 'about' | 'shortcuts' | 'sheet' | 'materials' | 'mass';
 
 export interface AppState {
   project: Project;

@@ -431,6 +431,8 @@ export interface DrawingView {
   model: Id;
   config?: Id;
   orient: ViewOrient;
+  /** Projected and section views look along their own direction instead of a named one. */
+  cam?: { x: Vec3; y: Vec3; dir: Vec3 };
   /** Centre of the view on the sheet, mm from the bottom-left corner. */
   x: number;
   y: number;

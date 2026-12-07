@@ -10,11 +10,12 @@ import { loadTestKernel } from './testKernel';
 beforeAll(loadTestKernel, 60_000);
 
 const cache = new Map<string, BuiltPart>();
-const getBuilt: GetBuilt = (part, cfg) => {
+const getBuiltMaybe: GetBuilt = (part, cfg) => {
   const k = `${part.id}:${cfg ?? ''}`;
   if (!cache.has(k)) cache.set(k, buildPart(part, { configId: cfg }));
   return cache.get(k)!;
 };
+const getBuilt = (part: PartDoc, cfg?: string) => getBuiltMaybe(part, cfg)!;
 
 function block(project: Project, name: string, w: number, h: number, d: number, extra: Feature[] = []): PartDoc {
   const p = newPart(project, name);
