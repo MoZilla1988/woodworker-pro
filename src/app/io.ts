@@ -1,4 +1,5 @@
 // File menu: save and open projects, import and export CAD files.
+// Saved-work keys and the file marker below keep their old "woodworker-pro" names on purpose, so work saved before the rename to Liquidworks still opens.
 
 import { instances } from '../lib/assembly';
 import { cutListCsv, bomRows } from '../lib/bom';
@@ -23,7 +24,7 @@ export async function openProject(): Promise<void> {
     const data = JSON.parse(await file.text());
     const project: unknown = data.project ?? data;
     if (!isProject(project)) {
-      toast(Array.isArray((data as { boards?: unknown }).boards) ? 'That file is from the earlier version of Woodworker Pro and cannot be opened in this one.' : 'That file is not a Woodworker Pro project.');
+      toast(Array.isArray((data as { boards?: unknown }).boards) ? 'That file is from the earlier version of Liquidworks and cannot be opened in this one.' : 'That file is not a Liquidworks project.');
       return;
     }
     loadProject(project as Project);

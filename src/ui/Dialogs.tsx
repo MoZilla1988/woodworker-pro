@@ -37,7 +37,7 @@ function NewDialog() {
   const docs = useApp((s) => s.project.docs);
   const [size, setSize] = useState<SheetSize>('A3');
   return (
-    <Modal title="New Woodworker Pro Document">
+    <Modal title="New Liquidworks Document">
       <div className="new-grid">
         <button onClick={() => createDoc('part')}>
           <Icon name="part" size={56} />
@@ -456,8 +456,8 @@ function ShortcutsDialog() {
 
 function AboutDialog() {
   return (
-    <Modal title="About Woodworker Pro">
-      <p>Woodworker Pro is a browser-based 3D design tool for furniture and cabinets. It works the SolidWorks way: sketch, add features, assemble with mates, then make drawings and cut lists.</p>
+    <Modal title="About Liquidworks">
+      <p>Liquidworks is a browser-based 3D design tool for furniture and cabinets. It works the SolidWorks way: sketch, add features, assemble with mates, then make drawings and cut lists.</p>
       <p className="hint">Your work is saved in this browser automatically. Use File &gt; Save Project to keep a copy as a file.</p>
     </Modal>
   );

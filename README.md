@@ -1,4 +1,4 @@
-# Woodworker Pro
+# Liquidworks
 
 A browser-based 3D design tool for woodworking that works the SolidWorks way:
 sketch, add features, put parts together with mates, then get drawings and cut
