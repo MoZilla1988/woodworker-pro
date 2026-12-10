@@ -106,7 +106,7 @@ function menus(): Record<string, Item[]> {
     Window: s.project.docs.map((d) => ({ label: `${d.kind === 'part' ? 'Part' : d.kind === 'assembly' ? 'Assembly' : 'Drawing'}: ${d.name}`, run: () => openDoc(d.id), checked: d.id === s.active })),
     Help: [
       { label: 'Mouse and Keyboard', run: () => setState({ dialog: 'shortcuts' }) },
-      { label: 'About Woodworker Pro', run: () => setState({ dialog: 'about' }) },
+      { label: 'About Liquidworks', run: () => setState({ dialog: 'about' }) },
     ],
   };
 }
@@ -125,7 +125,7 @@ export function MenuBar() {
   const s = getState();
   return (
     <div className="menubar">
-      <span className="brand">Woodworker Pro</span>
+      <span className="brand">Liquidworks</span>
       {Object.keys(all).map((m) => (
         <div key={m} className="menu-wrap" onPointerDown={(e) => e.stopPropagation()}>
           <button className={`menu-title${open === m ? ' on' : ''}`} onClick={() => setOpen(open === m ? null : m)} onMouseEnter={() => open && setOpen(m)}>

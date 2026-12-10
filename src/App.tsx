@@ -1,4 +1,4 @@
-// The Woodworker Pro window, laid out like SolidWorks: menu bar,
+// The Liquidworks window, laid out like SolidWorks: menu bar,
 // CommandManager, the manager pane on the left (FeatureManager design tree,
 // PropertyManager, ConfigurationManager), the graphics area and the status bar.
 
