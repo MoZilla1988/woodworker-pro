@@ -376,8 +376,7 @@ export function SheetForm({ cmd, unit }: { cmd: Extract<Command, { t: 'feature' 
     case 'flattenBends':
       return (
         <>
-          <Section title="Bend Parameters">
-            <span className="pm-label">Fixed face or edge</span>
+          <Section title="Fixed Face">
             <Slot name="fixed" items={d.fixed ? ['Face<1>'] : []} hint="Click the flat face that stays put" />
           </Section>
           {d.params && <SheetParams p={d.params} unit={unit} onChange={(params) => set({ params })} noThickness />}

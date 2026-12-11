@@ -83,6 +83,10 @@ function sheetGroups(): Group[] {
       { icon: 'miterFlange', label: 'Miter Flange', title: 'Miter Flange: run a sketched profile along one or more edges, mitred at the corners', run: feat('miterFlange'), big: true, active: on('miterFlange') },
     ],
     [
+      { icon: 'rip', label: 'Rip', title: 'Rip: open a gap along the corner edges of a shelled part, so Insert Bends can lay it flat', run: feat('rip'), active: on('rip') },
+      { icon: 'flattenBends', label: 'Insert Bends', title: 'Insert Bends: turn a thin-walled (shelled) part into sheet metal, with a bend at every sharp corner', run: feat('insertBends'), active: on('flattenBends') },
+    ],
+    [
       { icon: 'hem', label: 'Hem', title: 'Hem: fold an edge back on itself (closed, open, tear drop or rolled)', run: feat('hem'), active: on('hem') },
       { icon: 'jog', label: 'Jog', title: 'Jog: two bends from one sketched line, stepping the sheet up or down', run: feat('jog'), active: on('jog') },
       { icon: 'sketchedBend', label: 'Sketched Bend', title: 'Sketched Bend: bend the sheet along a sketched line', run: feat('sketchedBend'), active: on('sketchedBend') },
@@ -90,8 +94,6 @@ function sheetGroups(): Group[] {
     [
       { icon: 'unfold', label: 'Unfold', title: 'Unfold: lay chosen bends flat (to cut across them), then Fold them back', run: feat('unfold'), active: on('unfold') },
       { icon: 'fold', label: 'Fold', title: 'Fold: bend unfolded bends back', run: feat('fold'), active: on('fold') },
-      { icon: 'rip', label: 'Rip', title: 'Rip: open a gap along the corner edges of a shelled part, so Insert Bends can lay it flat', run: feat('rip'), active: on('rip') },
-      { icon: 'flattenBends', label: 'Insert Bends', title: 'Insert Bends: turn a thin-walled (shelled) part into sheet metal, with a bend at every sharp corner', run: feat('insertBends'), active: on('flattenBends') },
       { icon: 'flatPattern', label: flat ? 'Exit Flatten' : 'Flatten', title: 'Flatten: show the flat pattern (the blank cut from the sheet, with bend lines); click again to fold', run: toggleFlatten, active: flat },
     ],
     [

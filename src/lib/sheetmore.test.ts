@@ -2,6 +2,7 @@
 import { beforeAll, describe, expect, it } from 'vitest';
 import { buildPart, type BuiltPart } from './build';
 import { newPart, newProject, type Feature, type PartDoc, type SheetMetalParams, type SketchFeature } from './doc';
+import { projectView } from './drawingView';
 import { flatPattern } from './sheetmetal';
 import { facetCount } from './sheetloft';
 import { addArc, addCenterRectangle, addLine, addPoint, emptySketch, ORIGIN } from './sketch/edit';
@@ -218,6 +219,12 @@ describe('forming tools', () => {
       expect(fp.forms).toHaveLength(2);
       const bb = fp.shape!.boundingBox.bounds;
       expect(bb[1][2] - bb[0][2]).toBeCloseTo(2, 4);
+      // A flat pattern drawing view shows where the tool lands: its outline and a centre mark.
+      const project = { ...newProject(), docs: [p] };
+      const view = { model: p.id, orient: 'flat' as const };
+      const withForms = projectView(project, view, (d) => buildPart(d as PartDoc));
+      const plain = projectView({ ...project, docs: [{ ...p, features: p.features.filter((f) => f.id !== 'ft') }] }, view, (d) => buildPart(d as PartDoc));
+      expect(withForms.visible.length).toBe(plain.visible.length + 6);
       const flipped = buildPart({ ...p, features: p.features.map((f) => (f.id === 'ft' ? { ...f, flip: true } : f)) as Feature[] });
       ok(flipped);
       expect(flipped.bbox!.max[2]).toBeCloseTo(6, 3);
