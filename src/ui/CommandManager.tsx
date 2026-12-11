@@ -162,6 +162,7 @@ function evaluateGroups(): Group[] {
     ],
     [
       { icon: 'cutlist', label: 'Cut List', title: 'Cut List: every part with its finished size and material', run: () => setState({ dialog: 'cutList' }), big: true },
+      { icon: 'nesting', label: 'Sheet Layout', title: 'Sheet Layout: nest the cut list on plywood sheets, with grain direction and saw kerf', run: () => setState({ dialog: 'nesting' }), big: true },
       { icon: 'section', label: 'Section View', title: 'Section View: cut the model in half on screen to see inside', run: () => setState({ section: !s.section }), big: true, active: s.section },
     ],
   ];
