@@ -1,20 +1,28 @@
 // Sheet metal commands: the buttons on the Sheet Metal tab, their
 // PropertyManager drafts, and what clicks in the view do while they are open.
 
-import { featureName, newId, type BaseFlangeFeature, type EdgeSig, type FaceSig, type Feature, type FlatPatternFeature, type Id, type PartDoc, type SheetMetalFeature, type SheetMetalParams } from '../lib/doc';
+import { featureName, newId, uniqueName, type BaseFlangeFeature, type EdgeSig, type FaceSig, type Feature, type FlatPatternFeature, type Id, type PartDoc, type SheetMetalFeature, type SheetMetalParams } from '../lib/doc';
 import { flatPattern } from '../lib/sheetmetal';
 import { bendAtFace } from '../lib/sheetbuild';
 import { projectShape, CAMERAS } from '../lib/drawingView';
 import { toDxf } from '../lib/export2d';
 import type { Group, Prim } from '../lib/drawing';
 import { DEFAULT_SHEET } from '../lib/sheetmetal';
-import { getBuilt } from './built';
+import { getBuilt, getBuiltWith } from './built';
+import { formToolInfo } from '../lib/sheetform';
 import { commitDoc, getState, setState, toast, workPart } from './store';
 import type { BuiltPart } from '../lib/build';
 
-export type SheetKind = 'baseFlange' | 'edgeFlange' | 'miterFlange' | 'hem' | 'sketchedBend' | 'jog' | 'unfold' | 'fold' | 'breakCorner' | 'closedCorner';
+export type SheetKind = 'baseFlange' | 'edgeFlange' | 'miterFlange' | 'hem' | 'sketchedBend' | 'jog' | 'unfold' | 'fold' | 'breakCorner' | 'closedCorner' | 'convertSheet' | 'rip' | 'insertBends' | 'loftedBend' | 'formTool';
 
-export const SHEET_KINDS: SheetKind[] = ['baseFlange', 'edgeFlange', 'miterFlange', 'hem', 'sketchedBend', 'jog', 'unfold', 'fold', 'breakCorner', 'closedCorner'];
+export const SHEET_KINDS: SheetKind[] = ['baseFlange', 'edgeFlange', 'miterFlange', 'hem', 'sketchedBend', 'jog', 'unfold', 'fold', 'breakCorner', 'closedCorner', 'convertSheet', 'rip', 'insertBends', 'loftedBend', 'formTool'];
+
+/** Commands that start a sheet metal part (or, for Rip, get a solid ready for one). */
+export const SHEET_STARTERS: SheetKind[] = ['baseFlange', 'convertSheet', 'rip', 'insertBends', 'loftedBend'];
+/** Features that make a part sheet metal; they carry the Sheet-Metal parameters while their PropertyManager is open. */
+const STARTER_TYPES = ['baseFlange', 'convertSheet', 'flattenBends', 'loftedBend'];
+/** Features whose picks are faces and edges of the solid as it was before them: shown without a live preview. */
+export const PICK_FROM_SOLID = ['convertSheet', 'flattenBends', 'rip'];
 
 /** Which selection box the clicks in the view fill first. */
 export const SHEET_SLOT: Record<string, string> = {
@@ -29,10 +37,40 @@ export const SHEET_SLOT: Record<string, string> = {
   fold: 'bends',
   flatPattern: 'fixed',
   baseFlange: 'sketch',
+  convertSheet: 'fixed',
+  flattenBends: 'fixed',
+  rip: 'edges',
+  loftedBend: 'profiles',
+  formTool: 'positions',
 };
 
 export const sheetFeature = (part: PartDoc | null): SheetMetalFeature | undefined => part?.features.find((f): f is SheetMetalFeature => f.type === 'sheetMetal');
-export const isSheetPart = (part: PartDoc | null): boolean => !!part?.features.some((f) => f.type === 'baseFlange');
+export const isSheetPart = (part: PartDoc | null): boolean => !!part?.features.some((f) => STARTER_TYPES.includes(f.type));
+
+/** The solid as it is just before a feature (for picking its faces and edges while that feature is open). */
+export function builtBefore(part: PartDoc, featureId: Id): BuiltPart | null {
+  const i = part.features.findIndex((f) => f.id === featureId);
+  return getBuiltWith(part, { upTo: i >= 0 ? i : (part.rollback ?? part.features.length) });
+}
+
+/** The draft Edit Feature opens: the first sheet metal feature shows the Sheet-Metal parameters too, and Process-Bends opens Insert Bends. */
+export function editDraft(part: PartDoc, f0: Feature): Feature {
+  let f = f0;
+  if (f.type === 'processBends') f = part.features.find((x) => x.type === 'flattenBends') ?? f;
+  const first = part.features.find((x) => STARTER_TYPES.includes(x.type));
+  if (first && first.id === f.id && (f.type === 'baseFlange' || f.type === 'convertSheet' || f.type === 'flattenBends' || f.type === 'loftedBend')) {
+    const params = sheetFeature(part)?.params ?? f.params;
+    if (params) return { ...f, params: { ...params } };
+  }
+  return f;
+}
+
+/** A forming tool feature is named after its tool, like SolidWorks ("louver1"). */
+export const formToolName = (part: PartDoc, tool: Parameters<typeof formToolInfo>[0], selfId?: Id): string =>
+  uniqueName(
+    formToolInfo(tool).label,
+    part.features.filter((f) => f.id !== selfId).map((f) => f.name),
+  );
 export const flatFeature = (part: PartDoc | null): FlatPatternFeature | undefined => part?.features.find((f): f is FlatPatternFeature => f.type === 'flatPattern');
 
 /** True when the part is shown flattened (Flat-Pattern unsuppressed). */
@@ -76,6 +114,20 @@ export function sheetDraft(part: PartDoc, kind: SheetKind, sketchId: Id | null):
       return { type: 'breakCorner', id, name: name('breakCorner'), edges: edgesOfSel(), kind: 'chamfer', size: 5 };
     case 'closedCorner':
       return { type: 'closedCorner', id, name: name('closedCorner'), faces: facesOfSel(), kind: 'butt', gap: 0.5 };
+    case 'convertSheet':
+      return { type: 'convertSheet', id, name: name('convertSheet'), fixed, bends: edgesOfSel(), ripKind: 'butt', gap: 1, params: { ...(sm?.params ?? DEFAULT_SHEET) } };
+    case 'rip':
+      return { type: 'rip', id, name: name('rip'), edges: edgesOfSel(), gap: 1, direction: 'both' };
+    case 'insertBends':
+      return { type: 'flattenBends', id, name: name('flattenBends'), fixed, rips: edgesOfSel(), gap: 1, params: { ...(sm?.params ?? DEFAULT_SHEET) } };
+    case 'loftedBend': {
+      const picked = getState().sel.flatMap((x) => (x.k === 'feature' && part.features.find((f) => f.id === x.id)?.type === 'sketch' ? [x.id] : []));
+      return { type: 'loftedBend', id, name: name('loftedBend'), profileIds: picked.slice(0, 2), facetBy: 'count', facetValue: 4, params: { ...(sm?.params ?? DEFAULT_SHEET) } };
+    }
+    case 'formTool': {
+      const info = formToolInfo('louver');
+      return { type: 'formTool', id, name: formToolName(part, 'louver'), sketchId: sketchId ?? '', tool: 'louver', ...info.size, rotation: 0 };
+    }
   }
 }
 
@@ -84,22 +136,29 @@ export const SKETCH_SHEET: SheetKind[] = ['baseFlange', 'miterFlange', 'sketched
 
 /** On OK of the first Base-Flange: put the Sheet-Metal feature before it and the Flat-Pattern at the end, like SolidWorks. */
 export function finishSheetFeature(part: PartDoc, draft: Feature): PartDoc {
-  if (draft.type !== 'baseFlange' || !draft.params) return part;
+  if ((draft.type !== 'baseFlange' && draft.type !== 'convertSheet' && draft.type !== 'flattenBends' && draft.type !== 'loftedBend') || !draft.params) return part;
   const params: SheetMetalParams = draft.params;
   let features = part.features.map((f) => (f.id === draft.id ? (({ params: _p, ...rest }) => (void _p, rest))(draft) : f)) as Feature[];
   const sm = features.find((f) => f.type === 'sheetMetal');
   if (sm) features = features.map((f) => (f.id === sm.id ? { ...sm, params } : f)) as Feature[];
   else {
-    const at = Math.min(...[draft.sketchId, draft.id].map((i) => features.findIndex((f) => f.id === i)).filter((i) => i >= 0));
+    // Sheet-Metal goes above the feature's sketches (or straight above a conversion of a solid).
+    const own = draft.type === 'baseFlange' ? [draft.sketchId] : draft.type === 'loftedBend' ? draft.profileIds : [];
+    const at = Math.min(...[...own, draft.id].map((i) => features.findIndex((f) => f.id === i)).filter((i) => i >= 0));
     const smf: SheetMetalFeature = { type: 'sheetMetal', id: newId('f'), name: featureName({ ...part, features }, 'sheetMetal'), params };
     features = [...features.slice(0, at), smf, ...features.slice(at)];
+  }
+  // Insert Bends makes two features: Flatten-Bends, then Process-Bends.
+  if (draft.type === 'flattenBends' && !features.some((f) => f.type === 'processBends')) {
+    const at = features.findIndex((f) => f.id === draft.id) + 1;
+    features = [...features.slice(0, at), { type: 'processBends', id: newId('f'), name: featureName({ ...part, features }, 'processBends') }, ...features.slice(at)];
   }
   if (!features.some((f) => f.type === 'flatPattern')) {
     const fp: FlatPatternFeature = { type: 'flatPattern', id: newId('f'), name: featureName({ ...part, features }, 'flatPattern'), fixed: null, suppressed: true };
     features = [...features, fp];
   }
   // A new sheet metal part is steel unless it was given something else.
-  const material = part.features.some((f) => f.type === 'baseFlange' && f.id !== draft.id) ? part.material : 'Steel';
+  const material = part.features.some((f) => STARTER_TYPES.includes(f.type) && f.id !== draft.id) || part.features.some((f) => f.type === 'sheetMetal') ? part.material : 'Steel';
   const shift = part.rollback !== undefined ? { rollback: part.rollback + (features.length - part.features.length) } : {};
   return { ...part, features, material, ...shift };
 }
@@ -121,6 +180,17 @@ export function sheetPick(draft: Feature, slot: string, face: FaceSig | null, ed
     case 'jog':
     case 'flatPattern':
       if (face?.kind === 'plane') return { fixed: face };
+      return null;
+    case 'rip':
+      if (edge?.kind === 'line') return { edges: toggle(draft.edges, edge) };
+      return null;
+    case 'convertSheet':
+      if (face?.kind === 'plane' && (slot === 'fixed' || !draft.fixed)) return { fixed: face };
+      if (edge?.kind === 'line') return { bends: toggle(draft.bends, edge) };
+      return null;
+    case 'flattenBends':
+      if (face?.kind === 'plane') return { fixed: face };
+      if (edge?.kind === 'line') return { rips: toggle(draft.rips, edge) };
       return null;
     case 'unfold':
     case 'fold': {
@@ -158,9 +228,9 @@ export function toggleFlatten(): void {
 // ---------------------------------------------------------------- flat pattern out
 
 /** The flat pattern's outline and bend lines, as sheet line work (model mm, 1:1). */
-export function flatPatternGroups(built: BuiltPart, unitInch: boolean): { outline: Prim[]; bends: Prim[]; notes: Prim[] } {
+export function flatPatternGroups(built: BuiltPart, unitInch: boolean): { outline: Prim[]; bends: Prim[]; notes: Prim[]; forms: Prim[] } {
   const fp = flatPattern(built.sheet!);
-  if (!fp.shape) return { outline: [], bends: [], notes: [] };
+  if (!fp.shape) return { outline: [], bends: [], notes: [], forms: [] };
   const lines = projectShape(fp.shape, CAMERAS.front, false);
   const outline: Prim[] = lines.visible.map((pts) => ({ t: 'line', pts, w: 0.25 }));
   const bends: Prim[] = [];
@@ -172,10 +242,18 @@ export function flatPatternGroups(built: BuiltPart, unitInch: boolean): { outlin
     const upright = rot > 90 || rot < -90 ? rot + 180 : rot;
     notes.push({ t: 'text', x: (b.a[0] + b.b[0]) / 2, y: (b.a[1] + b.b[1]) / 2 + 1.5, text: `${b.up ? 'UP' : 'DOWN'} ${Math.round(b.angle * 100) / 100}° ${r}`, size: 3.5, anchor: 'middle', rot: upright });
   }
-  return { outline, bends, notes };
+  // Forming tools: where each one lands (its outline, a centre mark and its name).
+  const forms: Prim[] = [];
+  for (const f of fp.forms) {
+    forms.push({ t: 'line', pts: [...f.outline, f.outline[0]].flat(), w: 0.18 });
+    const [cx, cy] = f.centre;
+    forms.push({ t: 'line', pts: [cx - 2, cy, cx + 2, cy], w: 0.18 }, { t: 'line', pts: [cx, cy - 2, cx, cy + 2], w: 0.18 });
+    forms.push({ t: 'text', x: cx, y: cy + 3, text: f.label, size: 2.5, anchor: 'middle' });
+  }
+  return { outline, bends, notes, forms };
 }
 
-/** Export to DXF/DWG: the flat pattern at 1:1, outline on layer CUT, bend lines on BEND, bend notes on BEND_TEXT. */
+/** Export to DXF/DWG: the flat pattern at 1:1, outline on layer CUT, bend lines and notes on BEND, forming tool positions on FORM. */
 export function exportFlatDxf(partId?: Id): void {
   const s = getState();
   const part = partId ? (s.project.docs.find((d) => d.id === partId) as PartDoc | undefined) : workPart();
@@ -186,8 +264,8 @@ export function exportFlatDxf(partId?: Id): void {
   }
   const g = flatPatternGroups(built, s.unit === 'in');
   const solid = g.bends.map((b) => (b.t === 'line' ? { ...b, dash: undefined } : b));
-  const groups: Group[] = [{ prims: g.outline }, { prims: [...solid, ...g.notes], owner: { k: 'annot', id: 'bend' } }];
-  const dxf = toDxf(groups, (gr) => (gr.owner ? 'BEND' : 'CUT'));
+  const groups: Group[] = [{ prims: g.outline }, { prims: [...solid, ...g.notes], owner: { k: 'annot', id: 'bend' } }, ...(g.forms.length ? [{ prims: g.forms, owner: { k: 'annot' as const, id: 'form' } }] : [])];
+  const dxf = toDxf(groups, (gr) => (gr.owner?.k === 'annot' && gr.owner.id === 'form' ? 'FORM' : gr.owner ? 'BEND' : 'CUT'));
   const blob = new Blob([dxf], { type: 'application/dxf' });
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);

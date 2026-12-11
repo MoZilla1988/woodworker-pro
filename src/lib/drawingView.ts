@@ -211,6 +211,16 @@ function flatView(built: BuiltPart, c: Camera): Projected {
         text: `${b.up ? 'UP' : 'DOWN'} ${Math.round(b.angle * 100) / 100}° R ${Math.round(b.radius * 100) / 100}`,
       }))
     : [];
+  if (top && fp.forms.length) {
+    // Forming tools: the outline of each tool and a centre mark.
+    const extra: number[][] = [];
+    for (const f of fp.forms) {
+      extra.push([...f.outline, f.outline[0]].flatMap((q) => project2(c, [q[0], q[1], 0])));
+      const [cx, cy] = f.centre;
+      extra.push([...project2(c, [cx - 2, cy, 0]), ...project2(c, [cx + 2, cy, 0])], [...project2(c, [cx, cy - 2, 0]), ...project2(c, [cx, cy + 2, 0])]);
+    }
+    out.visible = [...out.visible, ...extra];
+  }
   const bb = fp.shape.boundingBox.bounds;
   out.parts = [{ docId: '', c: project2(c, [(bb[0][0] + bb[1][0]) / 2, (bb[0][1] + bb[1][1]) / 2, 0]) }];
   per.set(key, out);

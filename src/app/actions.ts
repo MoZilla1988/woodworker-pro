@@ -19,7 +19,7 @@ import {
 import { emptySketch } from '../lib/sketch/edit';
 import { solveSketch } from '../lib/sketch/solver';
 import { getBuilt } from './built';
-import { finishSheetFeature, isFlattened, isSheetPart, sheetDraft, sheetFeature, SHEET_KINDS, SHEET_SLOT, SKETCH_SHEET, type SheetKind } from './sheetActions';
+import { editDraft, finishSheetFeature, isFlattened, isSheetPart, sheetDraft, sheetFeature, SHEET_KINDS, SHEET_SLOT, SHEET_STARTERS, SKETCH_SHEET, type SheetKind } from './sheetActions';
 import { activeDoc, commit, commitDoc, getState, replaceDoc, setState, toast, workPart, type FeatureKind, type Sel, type SketchTool } from './store';
 
 // ---------------------------------------------------------------- documents
@@ -329,8 +329,12 @@ export function startFeature(kind: FeatureKind): void {
       toast('The part is flattened. Click Flatten again to fold it before adding features.');
       return;
     }
-    if (sk !== 'baseFlange' && !isSheetPart(part)) {
-      toast('Start a sheet metal part with Base-Flange/Tab first.');
+    if (!SHEET_STARTERS.includes(sk) && !isSheetPart(part)) {
+      toast('Start a sheet metal part first: Base-Flange/Tab, Convert to Sheet Metal, Insert Bends or Lofted Bend.');
+      return;
+    }
+    if (sk !== 'baseFlange' && SHEET_STARTERS.includes(sk) && isSheetPart(part)) {
+      toast(sk === 'loftedBend' ? 'A Lofted Bend starts a new sheet metal part. Make a new part for it.' : 'This part is already sheet metal.');
       return;
     }
     if (SKETCH_SHEET.includes(sk) && needSketch(kind)) return;
@@ -414,9 +418,9 @@ export function editFeature(id: Id): void {
     return;
   }
   if (f.type === 'import') return;
-  // Editing a Base-Flange shows the sheet metal parameters too.
-  const draft: Feature = f.type === 'baseFlange' && f.id === part.features.find((x) => x.type === 'baseFlange')?.id ? { ...f, params: { ...(sheetFeature(part)?.params ?? f.params!) } } : f;
-  setState({ cmd: { t: 'feature', draft, isNew: false, slot: FEATURE_TAB_SLOT[f.type] ?? SHEET_SLOT[f.type] ?? '' }, leftTab: 'pm', sel: [] });
+  // Editing the feature that starts a sheet metal part shows the sheet metal parameters too.
+  const draft: Feature = editDraft(part, f);
+  setState({ cmd: { t: 'feature', draft, isNew: false, slot: FEATURE_TAB_SLOT[draft.type] ?? SHEET_SLOT[draft.type] ?? '' }, leftTab: 'pm', sel: [] });
 }
 
 export function setDraft(patch: Partial<Feature>): void {
@@ -446,7 +450,7 @@ export function okFeature(): void {
 
 export function cancelCommand(): void {
   const s = getState();
-  if (s.cmd?.t === 'feature' && s.cmd.draft.type === 'hole' && s.cmd.isNew && s.cmd.draft.sketchId) {
+  if (s.cmd?.t === 'feature' && (s.cmd.draft.type === 'hole' || s.cmd.draft.type === 'formTool') && s.cmd.isNew && s.cmd.draft.sketchId) {
     // Drop the position sketch that was made for a hole that was never finished.
     const part = partOf();
     const sid = s.cmd.draft.sketchId;
