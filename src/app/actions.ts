@@ -19,6 +19,7 @@ import {
 import { emptySketch } from '../lib/sketch/edit';
 import { solveSketch } from '../lib/sketch/solver';
 import { getBuilt } from './built';
+import { finishSheetFeature, isFlattened, isSheetPart, sheetDraft, sheetFeature, SHEET_KINDS, SHEET_SLOT, SKETCH_SHEET, type SheetKind } from './sheetActions';
 import { activeDoc, commit, commitDoc, getState, replaceDoc, setState, toast, workPart, type FeatureKind, type Sel, type SketchTool } from './store';
 
 // ---------------------------------------------------------------- documents
@@ -102,7 +103,9 @@ export function updatePart(part: PartDoc, extra: Parameters<typeof commitDoc>[1]
 
 /** Put a new feature where the rollback bar is (or at the end). */
 export function insertFeature(part: PartDoc, f: Feature): PartDoc {
-  const at = part.rollback ?? part.features.length;
+  let at = part.rollback ?? part.features.length;
+  // The Flat-Pattern always stays last, like SolidWorks.
+  if (at === part.features.length && part.features[at - 1]?.type === 'flatPattern' && f.type !== 'flatPattern') at -= 1;
   const features = [...part.features.slice(0, at), f, ...part.features.slice(at)];
   return { ...part, features, ...(part.rollback !== undefined ? { rollback: at + 1 } : {}) };
 }
@@ -319,13 +322,35 @@ export function startFeature(kind: FeatureKind): void {
     return true;
   };
   let draft: Feature | null = null;
+  if ((SHEET_KINDS as string[]).includes(kind)) {
+    const sk = kind as SheetKind;
+    if (isFlattened(part)) {
+      toast('The part is flattened. Click Flatten again to fold it before adding features.');
+      return;
+    }
+    if (sk !== 'baseFlange' && !isSheetPart(part)) {
+      toast('Start a sheet metal part with Base-Flange/Tab first.');
+      return;
+    }
+    if (SKETCH_SHEET.includes(sk) && needSketch(kind)) return;
+    draft = sheetDraft(part, sk, selSketch[0]?.id ?? null);
+    if (!draft) return;
+    setState({ cmd: { t: 'feature', draft, isNew: true, slot: SHEET_SLOT[draft.type] ?? '' }, leftTab: 'pm', sel: [] });
+    return;
+  }
+  if (kind === 'sheetMetal') {
+    const sm = sheetFeature(part);
+    if (sm) editFeature(sm.id);
+    else toast('Start a sheet metal part with Base-Flange/Tab first.');
+    return;
+  }
   switch (kind) {
     case 'extrude':
     case 'cut':
     case 'thin': {
       if (needSketch(kind)) return;
       const hasBody = !!getBuilt(part)?.shape;
-      draft = { type: 'extrude', id, name: featureName(part, 'extrude', op, kind === 'thin'), op, sketchId: selSketch[0].id, end: op === 'cut' && hasBody ? 'blind' : 'blind', depth: 10, ...(kind === 'thin' ? { thin: 2 } : {}) };
+      draft = { type: 'extrude', id, name: featureName(part, 'extrude', op, kind === 'thin'), op, sketchId: selSketch[0].id, end: op === 'cut' && hasBody ? 'blind' : 'blind', depth: 10, ...(kind === 'thin' ? { thin: 2 } : {}), ...(op === 'cut' && isSheetPart(part) ? { linkThickness: true } : {}) };
       break;
     }
     case 'revolve':
@@ -385,7 +410,9 @@ export function editFeature(id: Id): void {
     return;
   }
   if (f.type === 'import') return;
-  setState({ cmd: { t: 'feature', draft: f, isNew: false, slot: FEATURE_TAB_SLOT[f.type] ?? '' }, leftTab: 'pm', sel: [] });
+  // Editing a Base-Flange shows the sheet metal parameters too.
+  const draft: Feature = f.type === 'baseFlange' && f.id === part.features.find((x) => x.type === 'baseFlange')?.id ? { ...f, params: { ...(sheetFeature(part)?.params ?? f.params!) } } : f;
+  setState({ cmd: { t: 'feature', draft, isNew: false, slot: FEATURE_TAB_SLOT[f.type] ?? SHEET_SLOT[f.type] ?? '' }, leftTab: 'pm', sel: [] });
 }
 
 export function setDraft(patch: Partial<Feature>): void {
@@ -404,6 +431,7 @@ export function okFeature(): void {
     next = insertFeature(part, draft);
     // The Hole Wizard's position sketch sits just before the hole.
   } else next = { ...part, features: part.features.map((f) => (f.id === draft.id ? draft : f)) };
+  next = finishSheetFeature(next, draft);
   const built = getBuilt(next);
   if (built?.errors[draft.id]) {
     toast(built.errors[draft.id]);

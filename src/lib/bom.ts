@@ -1,3 +1,4 @@
+import { flatPattern } from './sheetmetal';
 // Bill of materials and the woodworker's cut list, worked out from the model.
 
 import { instances, type GetBuilt } from './assembly';
@@ -23,7 +24,13 @@ export interface BomRow {
 
 /** Finished size of a part: thickness is the smallest side, length runs along the grain (the longest side unless set). */
 export function partSize(part: PartDoc, getBuilt: GetBuilt, configId?: Id): { length: number; width: number; thickness: number } | null {
-  const box = getBuilt(part, configId)?.bbox;
+  const built = getBuilt(part, configId);
+  // Sheet metal: the blank's size (flat pattern bounding box) and the sheet thickness, like SolidWorks' sheet metal cut list.
+  if (built?.sheet) {
+    const fp = flatPattern(built.sheet);
+    if (fp.shape) return { length: fp.size.length, width: fp.size.width, thickness: built.sheet.params.thickness };
+  }
+  const box = built?.bbox;
   if (!box) return null;
   const d = [box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]];
   const grain = part.grain && part.grain !== 'auto' ? 'xyz'.indexOf(part.grain) : -1;

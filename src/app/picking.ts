@@ -8,6 +8,7 @@ import { addPoint, emptySketch } from '../lib/sketch/edit';
 import { featureOf, insertFeature, startSketch } from './actions';
 import { getBuilt } from './built';
 import { addMatePick } from './assemblyActions';
+import { sheetPick } from './sheetActions';
 import { getState, replaceDoc, sameSel, select, setState, toast, workPart, type Sel } from './store';
 
 const sameSig = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -98,6 +99,16 @@ export function handlePick(sel: Sel | null, additive: boolean): void {
       const face: FaceSig | null = sel.k === 'geo' && sel.ref.t === 'face' && onWorkPart(sel) ? sel.ref.sig : null;
       const edge: EdgeSig | null = sel.k === 'geo' && sel.ref.t === 'edge' && onWorkPart(sel) ? sel.ref.sig : null;
       const sketch = sel.k === 'feature' ? featureOf(workPart(), sel.id) : undefined;
+      const sheet = sheetPick(d, cmd.slot, face, edge);
+      if (sheet) {
+        // Unfold: after the fixed face, clicks pick bends.
+        setDraft(sheet, d.type === 'unfold' && 'fixed' in sheet ? 'bends' : undefined);
+        return;
+      }
+      if ((d.type === 'baseFlange' || d.type === 'miterFlange' || d.type === 'sketchedBend' || d.type === 'jog') && sketch?.type === 'sketch') {
+        treePick(sketch.id);
+        return;
+      }
       switch (d.type) {
         case 'shell':
           if (face) setDraft({ faces: toggle(d.faces, face) });
@@ -172,6 +183,10 @@ export function treePick(id: Id): boolean {
   const patternable = ['extrude', 'revolve', 'sweep', 'loft', 'hole', 'mirror', 'linearPattern', 'circularPattern', 'import'].includes(f.type);
   switch (d.type) {
     case 'extrude':
+    case 'baseFlange':
+    case 'miterFlange':
+    case 'sketchedBend':
+    case 'jog':
       if (isSketch) setDraft({ sketchId: id });
       return isSketch;
     case 'revolve':
@@ -230,6 +245,18 @@ export function commandMarks(): Sel[] {
       return d.plane.kind === 'face' ? faces([d.plane.sig]) : [];
     case 'plane':
       return d.base.kind === 'face' ? faces([d.base.sig]) : [];
+    case 'edgeFlange':
+    case 'hem':
+    case 'miterFlange':
+    case 'breakCorner':
+      return edges(d.edges);
+    case 'closedCorner':
+      return faces(d.faces);
+    case 'sketchedBend':
+    case 'jog':
+    case 'unfold':
+    case 'flatPattern':
+      return d.fixed ? faces([d.fixed]) : [];
     default:
       return [];
   }

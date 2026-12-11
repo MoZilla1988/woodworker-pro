@@ -22,6 +22,10 @@ const ORIENTS: [ViewOrient, string][] = [
   ['trimetric', 'Trimetric'],
 ];
 
+/** Sheet metal parts also offer their flat pattern, like SolidWorks' "(A) Flat pattern". */
+const orientsFor = (doc: { kind: string; features?: { type: string }[] } | undefined | null): [ViewOrient, string][] =>
+  doc?.kind === 'part' && doc.features?.some((f) => f.type === 'baseFlange') ? [...ORIENTS, ['flat', '(A) Flat pattern']] : ORIENTS;
+
 const DISPLAYS: [DrawingView['display'], string][] = [
   ['hlv', 'Hidden Lines Visible'],
   ['hlr', 'Hidden Lines Removed'],
@@ -115,7 +119,7 @@ export function DrawingPM({ cmd }: { cmd: Command }) {
             {modelPick}
             <Section title="Orientation">
               <div className="mate-types">
-                {ORIENTS.map(([o, l]) => (
+                {orientsFor(modelDoc).map(([o, l]) => (
                   <button key={o} className={cmd.orient === o ? 'on' : ''} onClick={() => set({ orient: o })}>
                     {l}
                   </button>
@@ -291,7 +295,7 @@ export function DrawingSelection() {
         {!view.derived && (
           <Section title="Orientation">
             <select aria-label="Orientation" value={view.orient} onChange={(e) => patchView(view.id, { orient: e.target.value as ViewOrient })}>
-              {ORIENTS.map(([o, l]) => (
+              {orientsFor(model).map(([o, l]) => (
                 <option key={o} value={o}>
                   {l}
                 </option>

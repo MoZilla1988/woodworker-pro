@@ -69,7 +69,9 @@ export type FeatureKind =
   | 'circularPattern'
   | 'plane'
   | 'hole'
-  | 'thin';
+  | 'thin'
+  | 'sheetMetal'
+  | import('./sheetActions').SheetKind;
 
 export type Command =
   /** Waiting for a plane or flat face to sketch on. `then` opens a feature when the sketch is closed. */

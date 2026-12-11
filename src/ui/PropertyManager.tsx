@@ -16,6 +16,7 @@ import { relationsOf } from '../lib/sketch/edit';
 import { formatLength, type UnitSystem } from '../lib/units';
 import { sketchStatus } from '../view3d/SketchLayer';
 import { DrawingPM } from './DrawingPanels';
+import { SheetForm, SHEET_TITLES } from './SheetMetalPM';
 import { Icon } from './icons';
 import { NumInput } from './LengthInput';
 
@@ -29,7 +30,7 @@ export function Section({ title, children }: { title: string; children: ReactNod
 }
 
 /** A blue selection box: click it to make it the one that clicks in the view fill. */
-function Slot({ name, items, onRemove, hint }: { name: string; items: string[]; onRemove?: (i: number) => void; hint?: string }) {
+export function Slot({ name, items, onRemove, hint }: { name: string; items: string[]; onRemove?: (i: number) => void; hint?: string }) {
   const cmd = useApp((s) => s.cmd);
   const active = cmd?.t === 'feature' && cmd.slot === name;
   return (
@@ -83,6 +84,7 @@ const TITLES: Record<string, [string, string]> = {
   circularPattern: ['cpattern', 'Circular Pattern'],
   plane: ['plane', 'Plane'],
   hole: ['hole', 'Hole Wizard'],
+  ...SHEET_TITLES,
 };
 
 function Header({ icon, title, onOk, onCancel, okTitle }: { icon: string; title: string; onOk?: () => void; onCancel?: () => void; okTitle?: string }) {
@@ -134,7 +136,12 @@ function FeatureForm({ cmd, unit }: { cmd: Extract<Command, { t: 'feature' }>; u
                 <option value="midplane">Mid Plane</option>
               </select>
             </div>
-            {d.end !== 'throughAll' && <NumInput label="Depth (D1)" value={d.depth} unit={unit} min={0.01} onChange={(v) => set({ depth: v })} autoFocus />}
+            {d.op === 'cut' && part?.features.some((f) => f.type === 'baseFlange') && (
+              <label className="check">
+                <input type="checkbox" checked={!!d.linkThickness} onChange={(e) => set({ linkThickness: e.target.checked || undefined })} /> Link to thickness (cut right through the sheet)
+              </label>
+            )}
+            {d.end !== 'throughAll' && !d.linkThickness && <NumInput label="Depth (D1)" value={d.depth} unit={unit} min={0.01} onChange={(v) => set({ depth: v })} autoFocus />}
           </Section>
           {d.end === 'blind' && (
             <Section title="Direction 2">
@@ -312,7 +319,7 @@ function FeatureForm({ cmd, unit }: { cmd: Extract<Command, { t: 'feature' }>; u
       );
     }
     default:
-      return null;
+      return <SheetForm cmd={cmd} unit={unit} />;
   }
 }
 
