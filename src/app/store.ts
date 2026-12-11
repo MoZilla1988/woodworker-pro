@@ -199,6 +199,12 @@ const listeners = new Set<() => void>();
 
 export const getState = (): AppState => state;
 
+/** Be told after every change (for code outside React, like the project file keeper). Returns a function that stops it. */
+export function subscribe(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 function autosave(): void {
   if (typeof localStorage === 'undefined') return;

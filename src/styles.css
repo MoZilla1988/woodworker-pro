@@ -1245,3 +1245,164 @@ kbd {
   margin-top: 10px;
   color: var(--muted);
 }
+
+/* ---------- project name, saved light, recent projects ---------- */
+.project-bar {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.project-name-input {
+  border: 1px solid transparent;
+  background: none;
+  font: inherit;
+  font-weight: 600;
+  color: var(--text);
+  padding: 2px 5px;
+  border-radius: 3px;
+  text-align: right;
+  min-width: 0;
+  text-overflow: ellipsis;
+}
+
+.project-name-input:hover {
+  border-color: var(--line);
+}
+
+.project-name-input:focus {
+  border-color: var(--blue);
+  background: #fff;
+  outline: none;
+  text-align: left;
+}
+
+.save-state {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid transparent;
+  background: none;
+  border-radius: 10px;
+  padding: 2px 9px 2px 7px;
+  font-size: 12px;
+  white-space: nowrap;
+  color: var(--muted);
+}
+
+.save-state i {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #2e9d57;
+  flex: none;
+}
+
+.save-state.saved {
+  cursor: default;
+}
+
+.save-state.changed,
+.save-state.never {
+  color: #7a4b00;
+  background: #fff1d6;
+  border-color: #eac27c;
+}
+
+.save-state.changed i,
+.save-state.never i {
+  background: #e08a00;
+}
+
+.quick button.save-dirty {
+  position: relative;
+}
+
+.quick button.save-dirty::after {
+  content: '';
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #e08a00;
+}
+
+.file-modal {
+  z-index: 120;
+}
+
+.modal-actions button.primary {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+}
+
+.recent-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 46vh;
+  overflow: auto;
+}
+
+.recent-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.recent-open {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  min-width: 0;
+}
+
+.recent-text {
+  min-width: 0;
+}
+
+.recent-text small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.recent-text em {
+  color: var(--muted);
+}
+
+.recent-x {
+  border: none;
+  background: none;
+  font-size: 18px;
+  color: var(--muted);
+  padding: 0 6px;
+}
+
+.recent-ask {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  max-width: 55%;
+}
+
+.notes {
+  margin: 8px 0;
+  padding-left: 20px;
+  line-height: 1.45;
+}
+
+.notes li {
+  margin-bottom: 4px;
+}
