@@ -22,6 +22,10 @@ import { add, cross, dot, len, normalize, scale, sub, type Vec3 } from './quat';
 import { offsetLoop, thinOutline } from './sketch/offset';
 import { loopPoints, polygonArea, sketchProfiles, splinePoints, type Loop, type P2, type Region } from './sketch/profiles';
 import { solveSketch } from './sketch/solver';
+import { buildSheetFeature, isSheetFeature } from './sheetbuild';
+import type { SmState } from './sheetmetal';
+import { composeBody, cutSheet } from './sheetmetal';
+import type { SheetMetalParams } from './doc';
 
 export interface FaceInfo {
   sig: FaceSig;
@@ -62,6 +66,8 @@ export interface BuiltPart {
   errors: Record<Id, string>;
   planes: Record<Id, Frame>;
   sketches: Record<Id, PlacedSketch>;
+  /** Sheet metal parts: the flanges and bends, for picking and the flat pattern. */
+  sheet?: SmState;
 }
 
 interface Tool {
@@ -69,13 +75,8 @@ interface Tool {
   op: 'boss' | 'cut';
 }
 
-interface Stage {
+interface Stage extends Ctx {
   key: string;
-  body: Shape3D | null;
-  tools: Record<Id, Tool[]>;
-  planes: Record<Id, Frame>;
-  sketches: Record<Id, PlacedSketch>;
-  errors: Record<Id, string>;
 }
 
 const stageCache = new Map<string, Stage[]>();
@@ -201,7 +202,7 @@ function topoOf(shape: Shape3D): Topo {
 
 // ---------------------------------------------------------------- sketch to wires
 
-function loopWire(frame: Frame, loop: Loop): Wire {
+export function loopWire(frame: Frame, loop: Loop): Wire {
   const k = kernel();
   const P = (p: P2) => to3(frame, p[0], p[1]);
   const edges: Edge[] = [];
@@ -235,7 +236,7 @@ function loopWire(frame: Frame, loop: Loop): Wire {
   return k.assembleWire(edges);
 }
 
-function regionFace(frame: Frame, r: Region): Face {
+export function regionFace(frame: Frame, r: Region): Face {
   const k = kernel();
   return k.makeFace(
     loopWire(frame, r.outer),
@@ -251,15 +252,35 @@ function fuseAll(shapes: Shape3D[]): Shape3D | null {
 
 // ---------------------------------------------------------------- the build
 
-interface Ctx {
+export interface Ctx {
   body: Shape3D | null;
   tools: Record<Id, Tool[]>;
   planes: Record<Id, Frame>;
   sketches: Record<Id, PlacedSketch>;
   errors: Record<Id, string>;
+  /** Sheet metal: the default parameters (Sheet-Metal feature) and the flanges and bends so far. */
+  smParams?: SheetMetalParams;
+  sm?: SmState;
+  /** Other features done to a sheet metal body (bosses, fillets), replayed each time the sheet is rebuilt. */
+  smPost?: ((b: Shape3D) => Shape3D)[];
 }
 
-function planeFrame(ctx: Ctx, ref: PlaneRef): Frame {
+/** Rebuild the body of a sheet metal part from its flanges and bends, then redo anything else done to it. */
+export function smRefresh(ctx: Ctx): void {
+  if (!ctx.sm) return;
+  let body = composeBody(ctx.sm);
+  for (const op of ctx.smPost ?? []) {
+    if (!body) break;
+    try {
+      body = op(body);
+    } catch {
+      // a later change made this one impossible: leave it out
+    }
+  }
+  ctx.body = body;
+}
+
+export function planeFrame(ctx: Ctx, ref: PlaneRef): Frame {
   if (ref.kind === 'std') return STD_FRAMES[ref.which];
   if (ref.kind === 'plane') {
     const f = ctx.planes[ref.featureId];
@@ -341,7 +362,7 @@ function placeSketch(ctx: Ctx, sk: SketchFeature): PlacedSketch {
   return { frame, sketch: { ...sk, points: res.points, entities: res.entities } };
 }
 
-function sketchOf(ctx: Ctx, id: Id): PlacedSketch {
+export function sketchOf(ctx: Ctx, id: Id): PlacedSketch {
   const s = ctx.sketches[id];
   if (!s) throw new Error('The sketch for this feature is missing.');
   return s;
@@ -350,6 +371,13 @@ function sketchOf(ctx: Ctx, id: Id): PlacedSketch {
 function apply(ctx: Ctx, f: { id: Id }, tool: Shape3D | null, op: 'boss' | 'cut'): void {
   if (!tool) throw new Error('Nothing to build: the sketch needs a closed outline.');
   (ctx.tools[f.id] ??= []).push({ shape: tool, op });
+  if (ctx.sm) {
+    // Sheet metal: cuts go through the flanges and bends so the flat pattern gets them too.
+    if (op === 'cut') ctx.sm = cutSheet(ctx.sm, tool);
+    else ctx.smPost = [...(ctx.smPost ?? []), (b) => b.fuse(tool)];
+    smRefresh(ctx);
+    return;
+  }
   if (op === 'boss') ctx.body = ctx.body ? ctx.body.fuse(tool) : tool;
   else {
     if (!ctx.body) throw new Error('There is nothing to cut yet.');
@@ -358,7 +386,7 @@ function apply(ctx: Ctx, f: { id: Id }, tool: Shape3D | null, op: 'boss' | 'cut'
 }
 
 /** How far "through all" has to reach to clear the whole part from a plane. */
-function throughDepth(ctx: Ctx, frame: Frame): number {
+export function throughDepth(ctx: Ctx, frame: Frame): number {
   if (!ctx.body) return 1000;
   const { min, max } = topoOf(ctx.body).bbox;
   return len(sub(max, min)) + Math.abs(dot(sub(scale(add(min, max), 0.5), frame.o), frame.n)) + 10;
@@ -419,6 +447,10 @@ function axisOf(ctx: Ctx, axis: FaceSig | EdgeSig | 'x' | 'y' | 'z'): { o: Vec3;
 
 function buildFeature(ctx: Ctx, f: Feature): void {
   const k = kernel();
+  if (isSheetFeature(f)) {
+    buildSheetFeature(ctx, f);
+    return;
+  }
   switch (f.type) {
     case 'sketch':
       ctx.sketches[f.id] = placeSketch(ctx, f);
@@ -426,6 +458,25 @@ function buildFeature(ctx: Ctx, f: Feature): void {
     case 'plane':
       ctx.planes[f.id] = offsetFrame(planeFrame(ctx, f.base), f.offset);
       return;
+    case 'coordSys': {
+      const topo = ctx.body ? topoOf(ctx.body) : null;
+      const dirOf = (e: EdgeSig | null, def: Vec3): Vec3 => {
+        if (!e || !topo) return def;
+        const i = bestMatch(topo.edges, (x) => edgeScore(e, x.sig));
+        if (i < 0) throw new Error('An edge of the coordinate system is gone.');
+        // Point away from the origin, as SolidWorks does for an edge picked near the origin.
+        const { a, b } = topo.edges[i].sig;
+        const o = f.origin ?? [0, 0, 0];
+        return len(sub(a, o)) <= len(sub(b, o)) ? normalize(sub(b, a)) : normalize(sub(a, b));
+      };
+      const x = dirOf(f.x, [1, 0, 0]);
+      let y = dirOf(f.y, [0, 1, 0]);
+      y = sub(y, scale(x, dot(y, x)));
+      if (len(y) < 1e-6) y = Math.abs(x[1]) < 0.9 ? sub([0, 1, 0], scale(x, x[1])) : sub([0, 0, 1], scale(x, x[2]));
+      y = normalize(y);
+      ctx.planes[f.id] = { o: f.origin ?? [0, 0, 0], x, y, n: cross(x, y) };
+      return;
+    }
     case 'import': {
       const s = k.deserializeShape(f.brep) as Shape3D;
       apply(ctx, f, s, 'boss');
@@ -451,7 +502,7 @@ function buildFeature(ctx: Ctx, f: Feature): void {
       if (!regions.length) throw new Error(prof.open.length ? 'The sketch outline is open. Close it, or use a thin feature.' : 'The sketch is empty.');
       // Bosses grow out of the sketch plane; cuts go into the material.
       const sign = (f.op === 'cut' ? -1 : 1) * (f.flip ? -1 : 1);
-      const depth = f.end === 'throughAll' ? throughDepth(ctx, frame) : f.depth;
+      const depth = f.end === 'throughAll' ? throughDepth(ctx, frame) : f.linkThickness && ctx.sm ? ctx.sm.params.thickness : f.depth;
       if (!(depth > 0)) throw new Error('The depth must be more than zero.');
       const from = f.end === 'midplane' ? -depth / 2 : f.op === 'cut' ? -0.0 : 0;
       const start = offsetFrame(frame, sign * from);
@@ -608,20 +659,40 @@ export function buildPart(part: PartDoc, opts: BuildOptions = {}): BuiltPart {
     const key = JSON.stringify(f);
     const old = stages[i];
     if (valid && old && old.key === key) {
-      ctx = { body: old.body, tools: old.tools, planes: old.planes, sketches: old.sketches, errors: old.errors };
+      const { key: _k, ...rest } = old;
+      void _k;
+      ctx = rest;
       next.push(old);
       return;
     }
     valid = false;
     // Copy the records so cached stages stay as they were.
-    ctx = { body: ctx.body, tools: { ...ctx.tools }, planes: { ...ctx.planes }, sketches: { ...ctx.sketches }, errors: { ...ctx.errors } };
+    ctx = { ...ctx, tools: { ...ctx.tools }, planes: { ...ctx.planes }, sketches: { ...ctx.sketches }, errors: { ...ctx.errors } };
     if (!f.suppressed) {
       const before = ctx.body;
+      const smBefore = ctx.sm;
+      const postBefore = ctx.smPost;
       try {
         buildFeature(ctx, f);
         if (ctx.body && ctx.body !== before && ctx.body.isNull) throw new Error('This feature left nothing of the part.');
+        // Fillets, chamfers and shells on sheet metal are redone whenever the sheet changes.
+        if (smBefore && ctx.sm === smBefore && ctx.body !== before && ctx.smPost === postBefore && !isSheetFeature(f)) {
+          const feat = f;
+          const sketches = ctx.sketches;
+          const planes = ctx.planes;
+          ctx.smPost = [
+            ...(ctx.smPost ?? []),
+            (b) => {
+              const c: Ctx = { body: b, tools: {}, planes, sketches, errors: {} };
+              buildFeature(c, feat);
+              return c.body ?? b;
+            },
+          ];
+        }
       } catch (err) {
         ctx.body = before;
+        ctx.sm = smBefore;
+        ctx.smPost = postBefore;
         ctx.errors[f.id] = err instanceof Error && err.message && !/^\d+$/.test(err.message) ? err.message : 'This feature could not be built. Check its sketch and sizes.';
       }
     }
@@ -630,7 +701,7 @@ export function buildPart(part: PartDoc, opts: BuildOptions = {}): BuiltPart {
   // Previews are not kept, so the saved model's cache stays warm.
   if (!opts.preview) stageCache.set(cacheKey, next);
   else stageCache.set(cacheKey, next.slice(0, Math.max(0, next.length - opts.preview.length)));
-  const base = { errors: ctx.errors, planes: ctx.planes, sketches: ctx.sketches };
+  const base = { errors: ctx.errors, planes: ctx.planes, sketches: ctx.sketches, sheet: ctx.sm };
   if (!ctx.body) return { shape: null, ...EMPTY, faces: [], edges: [], vertices: [], bbox: null, volume: 0, ...base };
   const t = topoOf(ctx.body);
   return { shape: ctx.body, ...t, ...base };

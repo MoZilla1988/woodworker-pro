@@ -100,3 +100,28 @@ export function measureTwo(a: Geo, b: Geo): Reading[] {
   out.push({ label: 'Delta X', value: Math.abs(d[0]), kind: 'length' }, { label: 'Delta Y', value: Math.abs(d[1]), kind: 'length' }, { label: 'Delta Z', value: Math.abs(d[2]), kind: 'length' });
   return out;
 }
+
+/**
+ * Volume and centre of mass of a closed triangle mesh (signed tetrahedra from
+ * the origin), in the mesh's own units.
+ */
+export function meshMass(positions: ArrayLike<number>, indices: ArrayLike<number>): { volume: number; centre: [number, number, number] } {
+  let v = 0;
+  let cx = 0;
+  let cy = 0;
+  let cz = 0;
+  for (let t = 0; t + 2 < indices.length; t += 3) {
+    const a = indices[t] * 3;
+    const b = indices[t + 1] * 3;
+    const c = indices[t + 2] * 3;
+    const ax = positions[a], ay = positions[a + 1], az = positions[a + 2];
+    const bx = positions[b], by = positions[b + 1], bz = positions[b + 2];
+    const qx = positions[c], qy = positions[c + 1], qz = positions[c + 2];
+    const d = (ax * (by * qz - bz * qy) - ay * (bx * qz - bz * qx) + az * (bx * qy - by * qx)) / 6;
+    v += d;
+    cx += (d * (ax + bx + qx)) / 4;
+    cy += (d * (ay + by + qy)) / 4;
+    cz += (d * (az + bz + qz)) / 4;
+  }
+  return Math.abs(v) < 1e-12 ? { volume: 0, centre: [0, 0, 0] } : { volume: Math.abs(v), centre: [cx / v, cy / v, cz / v] };
+}

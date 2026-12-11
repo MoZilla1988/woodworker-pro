@@ -535,6 +535,15 @@ export function layoutSheet({ project, drawing, sheet, unit, projector, getBuilt
     if (v.display !== 'hlr' && v.display !== 'shaded') for (const l of p.hidden) prims.push({ t: 'line', pts: poly(l), w: THIN, dash: v.display === 'wireframe' ? undefined : [1.6, 0.9] });
     prims.push(...hatchPrims(p.hatch, map));
     for (const l of p.visible) prims.push({ t: 'line', pts: poly(l), w: THICK });
+    // Flat patterns: bend lines (dash-dot) with their direction, angle and radius.
+    for (const b of p.bends ?? []) {
+      const a = map(b.a);
+      const c = map(b.b);
+      prims.push({ t: 'line', pts: [a[0], a[1], c[0], c[1]], w: THIN, dash: [6, 1.5, 1, 1.5] });
+      let rot = (Math.atan2(c[1] - a[1], c[0] - a[0]) * 180) / Math.PI;
+      if (rot > 90.01 || rot < -89.99) rot += 180;
+      prims.push({ t: 'text', x: (a[0] + c[0]) / 2, y: (a[1] + c[1]) / 2 + 1.2, text: b.text, size: 2.5, anchor: 'middle', rot });
+    }
     if (v.centerMarks)
       for (const c of p.circles) {
         if (!c.full) continue;

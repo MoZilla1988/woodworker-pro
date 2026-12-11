@@ -4,6 +4,7 @@
 
 import type { Quat, Vec3 } from './quat';
 import { setDimension } from './sketch/solver';
+import { solveEquations, type Equation } from './equations';
 
 export type Id = string;
 
@@ -15,7 +16,28 @@ export interface Material {
   name: string;
   kind: StockKind;
   color: string;
+  /** Density in kg/m³, for the weight in Mass Properties (optional). */
+  density?: number;
 }
+
+/** Typical densities (kg/m³) for the built-in materials, used when a material has none set. */
+export const TYPICAL_DENSITY: Record<string, number> = {
+  '3/4" Plywood': 600,
+  '1/2" Plywood': 600,
+  '1/4" Plywood': 600,
+  '18mm Baltic Birch': 680,
+  'White Oak': 770,
+  Walnut: 640,
+  'Hard Maple': 705,
+  Cherry: 560,
+  Pine: 500,
+  Steel: 7850,
+  Brass: 8500,
+  'Stainless Steel': 8000,
+  Aluminum: 2700,
+};
+
+export const densityOf = (m: Material): number | undefined => m.density ?? TYPICAL_DENSITY[m.name];
 
 export const DEFAULT_MATERIALS: Material[] = [
   { name: '3/4" Plywood', kind: 'sheet', color: '#e3c99a' },
@@ -29,6 +51,8 @@ export const DEFAULT_MATERIALS: Material[] = [
   { name: 'Pine', kind: 'solid', color: '#e9cf8f' },
   { name: 'Steel', kind: 'solid', color: '#b9bec4' },
   { name: 'Brass', kind: 'solid', color: '#c9a94f' },
+  { name: 'Aluminum', kind: 'sheet', color: '#d4d8dd' },
+  { name: 'Stainless Steel', kind: 'sheet', color: '#c6cacf' },
 ];
 
 // ---------------------------------------------------------------- geometry references
@@ -183,6 +207,8 @@ export interface ExtrudeFeature extends FeatBase {
   thin?: number;
   /** Draft angle in degrees (0 = straight walls). */
   draft?: number;
+  /** Sheet metal: the cut goes exactly through the sheet (depth = sheet thickness). */
+  linkThickness?: boolean;
 }
 
 export interface RevolveFeature extends FeatBase {
@@ -259,6 +285,16 @@ export interface PlaneFeature extends FeatBase {
   offset: number;
 }
 
+/** Reference Geometry: Coordinate System, for reporting mass properties and measurements from a chosen corner. */
+export interface CoordSysFeature extends FeatBase {
+  type: 'coordSys';
+  /** A corner of the part; null = the part origin. */
+  origin: Vec3 | null;
+  /** Edges giving the X and Y directions; null = the part's own. */
+  x: EdgeSig | null;
+  y: EdgeSig | null;
+}
+
 export type HoleKind = 'simple' | 'counterbore' | 'countersink';
 
 /** Hole Wizard: holes at every sketch point of a sketch on a face. */
@@ -280,8 +316,175 @@ export interface ImportFeature extends FeatBase {
   brep: string;
 }
 
+// ---------------------------------------------------------------- sheet metal
+
+/** How the flat length of a bend is worked out (Sheet-Metal PropertyManager, Bend Allowance). */
+export type AllowanceType = 'kfactor' | 'allowance' | 'deduction';
+export type ReliefType = 'rectangular' | 'tear' | 'obround';
+/** Flange Position: where the bend sits relative to the picked edge. */
+export type FlangePosition = 'materialInside' | 'materialOutside' | 'bendOutside' | 'virtualSharp';
+/** Flange Length: measured from the outer virtual sharp, the inner virtual sharp or the bend tangent. */
+export type LengthRef = 'outer' | 'inner' | 'tangent';
+
+export interface SheetMetalParams {
+  thickness: number;
+  /** Default inside bend radius. */
+  radius: number;
+  allowance: AllowanceType;
+  /** K-Factor: where the neutral axis sits in the thickness (0 = inside, 1 = outside). */
+  k: number;
+  /** Bend allowance or bend deduction (mm) when that type is used. */
+  allowanceValue?: number;
+  relief: ReliefType;
+  /** Relief ratio: relief width and depth past the bend, as a fraction of the thickness. */
+  reliefRatio: number;
+  /** Gauge table and gauge, when the thickness came from one. */
+  gaugeTable?: string;
+  gauge?: string;
+}
+
+/** Sheet-Metal: the default thickness, bend radius and bend allowance for the whole part. */
+export interface SheetMetalFeature extends FeatBase {
+  type: 'sheetMetal';
+  params: SheetMetalParams;
+}
+
+/** Base-Flange/Tab: a sketch made into sheet. A closed outline gives a flat plate (or a Tab on an existing face); an open outline of lines gives a bent channel. */
+export interface BaseFlangeFeature extends FeatBase {
+  type: 'baseFlange';
+  sketchId: Id;
+  /** Open outlines: how far the outline is pulled (Direction 1). */
+  depth: number;
+  end: 'blind' | 'midplane';
+  /** Direction 1 the other way. */
+  flip?: boolean;
+  /** Thickness on the other side of the sketch. */
+  reverse?: boolean;
+  /** Sheet metal parameters being set while the PropertyManager is open (saved into the Sheet-Metal feature on OK). */
+  params?: SheetMetalParams;
+}
+
+export interface EdgeFlangeFeature extends FeatBase {
+  type: 'edgeFlange';
+  edges: EdgeSig[];
+  angle: number;
+  length: number;
+  lengthRef: LengthRef;
+  position: FlangePosition;
+  /** Flip the flange to the other side of the sheet. */
+  reverse?: boolean;
+  /** Use a bend radius other than the default. */
+  radius?: number;
+  /** Gap where two flanges of this feature meet at a corner. */
+  gap: number;
+  /** Custom width: pull the flange in from the start and end of the edge. */
+  offsetStart?: number;
+  offsetEnd?: number;
+}
+
+/** Miter Flange: an open profile sketched at the end of an edge, run along one or more edges with mitred corners. */
+export interface MiterFlangeFeature extends FeatBase {
+  type: 'miterFlange';
+  sketchId: Id;
+  edges: EdgeSig[];
+  position: FlangePosition;
+  gap: number;
+  offsetStart?: number;
+  offsetEnd?: number;
+  radius?: number;
+}
+
+export type HemKind = 'closed' | 'open' | 'tearDrop' | 'rolled';
+
+export interface HemFeature extends FeatBase {
+  type: 'hem';
+  edges: EdgeSig[];
+  kind: HemKind;
+  length: number;
+  /** Open hem: gap between the two layers. */
+  gap: number;
+  /** Tear drop and rolled hems. */
+  angle: number;
+  radius: number;
+  position: 'materialInside' | 'bendOutside';
+  reverse?: boolean;
+}
+
+/** Bend Position for sketched bends and jogs. */
+export type BendPosition = 'centerline' | 'materialInside' | 'materialOutside' | 'bendOutside';
+
+export interface SketchedBendFeature extends FeatBase {
+  type: 'sketchedBend';
+  sketchId: Id;
+  /** The face that stays put. */
+  fixed: FaceSig | null;
+  position: BendPosition;
+  angle: number;
+  radius?: number;
+  reverse?: boolean;
+}
+
+export interface JogFeature extends FeatBase {
+  type: 'jog';
+  sketchId: Id;
+  fixed: FaceSig | null;
+  offset: number;
+  /** Dimension position of the offset. */
+  dimPos: 'outside' | 'inside' | 'overall';
+  /** Fix projected length: the jogged side keeps its length as seen from above. */
+  fixProjected: boolean;
+  position: BendPosition;
+  angle: number;
+  radius?: number;
+  reverse?: boolean;
+}
+
+/** Unfold and Fold: flatten some bends to work across them (cuts), then bend them back. */
+export interface UnfoldFeature extends FeatBase {
+  type: 'unfold' | 'fold';
+  /** Unfold only: the face that stays put. */
+  fixed: FaceSig | null;
+  /** Bend ids, or 'all' (Collect All Bends). */
+  bends: string[] | 'all';
+}
+
+/** Flat-Pattern: always last in the tree. Suppressed = folded; unsuppressed (Flatten) = laid flat. */
+export interface FlatPatternFeature extends FeatBase {
+  type: 'flatPattern';
+  fixed: FaceSig | null;
+}
+
+/** Break-Corner/Corner-Trim: round or bevel the corners of the sheet (edges through the thickness). */
+export interface BreakCornerFeature extends FeatBase {
+  type: 'breakCorner';
+  edges: EdgeSig[];
+  kind: 'chamfer' | 'fillet';
+  size: number;
+}
+
+/** Closed Corner: stretch flanges to close the gap where they meet. */
+export interface ClosedCornerFeature extends FeatBase {
+  type: 'closedCorner';
+  faces: FaceSig[];
+  kind: 'butt' | 'overlap' | 'underlap';
+  gap: number;
+}
+
+export type SheetMetalFeatureType = 'sheetMetal' | 'baseFlange' | 'edgeFlange' | 'miterFlange' | 'hem' | 'sketchedBend' | 'jog' | 'unfold' | 'fold' | 'flatPattern' | 'breakCorner' | 'closedCorner';
+
 export type Feature =
   | SketchFeature
+  | SheetMetalFeature
+  | BaseFlangeFeature
+  | EdgeFlangeFeature
+  | MiterFlangeFeature
+  | HemFeature
+  | SketchedBendFeature
+  | JogFeature
+  | UnfoldFeature
+  | FlatPatternFeature
+  | BreakCornerFeature
+  | ClosedCornerFeature
   | ExtrudeFeature
   | RevolveFeature
   | SweepFeature
@@ -293,6 +496,7 @@ export type Feature =
   | LinearPatternFeature
   | CircularPatternFeature
   | PlaneFeature
+  | CoordSysFeature
   | HoleFeature
   | ImportFeature;
 
@@ -325,6 +529,11 @@ export interface PartDoc {
   /** Bought-in hardware (hinges, screws): listed in the BOM, never in the cut list. */
   hardware?: boolean;
   description?: string;
+  /** Tools > Equations: global variables ("Width" = 600) and dimension equations ("D1@Sketch1" = "Width" / 2). */
+  globals?: Equation[];
+  equations?: Equation[];
+  /** The units the equations were typed in. */
+  eqUnit?: 'mm' | 'in';
 }
 
 // ---------------------------------------------------------------- assemblies
@@ -403,7 +612,8 @@ export const SHEET_SIZES: Record<SheetSize, [number, number]> = {
   E: [1117.6, 863.6],
 };
 
-export type ViewOrient = 'front' | 'back' | 'top' | 'bottom' | 'left' | 'right' | 'iso' | 'dimetric' | 'trimetric';
+/** 'flat' is a sheet metal part's flat pattern, seen from above (SolidWorks' "(A) Flat pattern"). */
+export type ViewOrient = 'front' | 'back' | 'top' | 'bottom' | 'left' | 'right' | 'iso' | 'dimetric' | 'trimetric' | 'flat';
 export type DisplayStyle = 'hlv' | 'hlr' | 'shaded' | 'wireframe';
 
 export interface DrawingDim {
@@ -604,9 +814,23 @@ const FEATURE_BASE: Record<string, string> = {
   plane: 'Plane',
   hole: 'Hole',
   import: 'Imported',
+  sheetMetal: 'Sheet-Metal',
+  baseFlange: 'Base-Flange',
+  tab: 'Tab',
+  edgeFlange: 'Edge-Flange',
+  miterFlange: 'Miter Flange',
+  hem: 'Hem',
+  sketchedBend: 'SketchedBend',
+  jog: 'Jog',
+  unfold: 'Unfold',
+  fold: 'Fold',
+  flatPattern: 'Flat-Pattern',
+  breakCorner: 'Break-Corner',
+  closedCorner: 'Closed Corner',
+  coordSys: 'Coordinate System',
 };
 
-export function featureName(part: PartDoc, type: FeatureType, op?: 'boss' | 'cut', thin?: boolean): string {
+export function featureName(part: PartDoc, type: FeatureType | 'tab', op?: 'boss' | 'cut', thin?: boolean): string {
   let base = FEATURE_BASE[op ? `${type}:${op}` : type] ?? 'Feature';
   if (thin && type === 'extrude') base = op === 'cut' ? 'Cut-Extrude-Thin' : 'Extrude-Thin';
   return uniqueName(
@@ -616,10 +840,11 @@ export function featureName(part: PartDoc, type: FeatureType, op?: 'boss' | 'cut
 }
 
 /** "D1@Sketch1" style names for every dimension that drives a part, with its value. */
-export function partDimensions(part: PartDoc): { key: string; value: number; featureId: Id; angle?: boolean }[] {
-  const out: { key: string; value: number; featureId: Id; angle?: boolean }[] = [];
+export function partDimensions(part: PartDoc): { key: string; value: number; featureId: Id; angle?: boolean; count?: boolean }[] {
+  const out: { key: string; value: number; featureId: Id; angle?: boolean; count?: boolean }[] = [];
   for (const f of part.features) {
-    const push = (name: string, value: number, angle?: boolean) => out.push({ key: `${name}@${f.name}`, value, featureId: f.id, angle });
+    const push = (name: string, value: number, angle?: boolean) =>
+      out.push({ key: `${name}@${f.name}`, value, featureId: f.id, angle, ...((f.type === 'linearPattern' && name === 'D2') || (f.type === 'circularPattern' && name === 'D1') ? { count: true } : {}) });
     switch (f.type) {
       case 'sketch':
         for (const d of f.dims) if (!d.driven) push(d.name, d.value, d.type === 'angle');
@@ -656,6 +881,27 @@ export function partDimensions(part: PartDoc): { key: string; value: number; fea
         push('D1', f.diameter);
         if (f.depth !== null) push('D2', f.depth);
         break;
+      case 'sheetMetal':
+        push('Thickness', f.params.thickness);
+        push('BendRadius', f.params.radius);
+        break;
+      case 'baseFlange':
+        push('D1', f.depth);
+        break;
+      case 'edgeFlange':
+        push('D1', f.length);
+        push('D2', f.angle, true);
+        break;
+      case 'hem':
+        push('D1', f.length);
+        break;
+      case 'sketchedBend':
+        push('D1', f.angle, true);
+        break;
+      case 'jog':
+        push('D1', f.offset);
+        push('D2', f.angle, true);
+        break;
       default:
         break;
     }
@@ -671,13 +917,21 @@ export function activeConfig(part: PartDoc, configId?: Id): Config {
  * The part as one configuration sees it: dimension overrides and suppression
  * applied to a copy of the features. This is what gets built.
  */
+/** Dimension values set by the part's equations (model units). */
+export function equationDims(part: PartDoc): Record<string, number> {
+  if (!part.globals?.length && !part.equations?.length) return {};
+  const cur = partDimensions(part).map((d) => ({ key: d.key, value: d.value, plain: d.angle || d.count }));
+  return solveEquations(part.globals ?? [], part.equations ?? [], cur, part.eqUnit ?? 'mm').dims;
+}
+
 export function resolveFeatures(part: PartDoc, configId?: Id): Feature[] {
   const cfg = activeConfig(part, configId);
-  if (!cfg || (!Object.keys(cfg.dims).length && !Object.keys(cfg.suppressed).length)) return part.features;
+  const dims = { ...equationDims(part), ...(cfg?.dims ?? {}) };
+  if (!cfg || (!Object.keys(dims).length && !Object.keys(cfg.suppressed).length)) return part.features;
   return part.features.map((f0) => {
     let f = f0;
     if (cfg.suppressed[f.id] !== undefined) f = { ...f, suppressed: cfg.suppressed[f.id] };
-    const v = (name: string): number | undefined => cfg.dims[`${name}@${f0.name}`];
+    const v = (name: string): number | undefined => dims[`${name}@${f0.name}`];
     switch (f.type) {
       case 'sketch': {
         // Walk each overridden dimension to its value so the sketch keeps its shape.
@@ -707,6 +961,18 @@ export function resolveFeatures(part: PartDoc, configId?: Id): Feature[] {
         return { ...f, count: Math.round(v('D1') ?? f.count), angle: v('D2') ?? f.angle };
       case 'hole':
         return { ...f, diameter: v('D1') ?? f.diameter, depth: f.depth === null ? null : (v('D2') ?? f.depth) };
+      case 'sheetMetal':
+        return { ...f, params: { ...f.params, thickness: v('Thickness') ?? f.params.thickness, radius: v('BendRadius') ?? f.params.radius } };
+      case 'baseFlange':
+        return { ...f, depth: v('D1') ?? f.depth };
+      case 'edgeFlange':
+        return { ...f, length: v('D1') ?? f.length, angle: v('D2') ?? f.angle };
+      case 'hem':
+        return { ...f, length: v('D1') ?? f.length };
+      case 'sketchedBend':
+        return { ...f, angle: v('D1') ?? f.angle };
+      case 'jog':
+        return { ...f, offset: v('D1') ?? f.offset, angle: v('D2') ?? f.angle };
       default:
         return f;
     }
@@ -745,6 +1011,18 @@ export function setPartDimension(part: PartDoc, key: string, value: number, this
           return name === 'D1' ? { ...f, count: Math.max(1, Math.round(value)) } : { ...f, angle: value };
         case 'hole':
           return name === 'D1' ? { ...f, diameter: value } : { ...f, depth: value };
+        case 'sheetMetal':
+          return { ...f, params: name === 'Thickness' ? { ...f.params, thickness: value, gauge: undefined } : { ...f.params, radius: value } };
+        case 'baseFlange':
+          return { ...f, depth: value };
+        case 'edgeFlange':
+          return name === 'D1' ? { ...f, length: value } : { ...f, angle: value };
+        case 'hem':
+          return { ...f, length: value };
+        case 'sketchedBend':
+          return { ...f, angle: value };
+        case 'jog':
+          return name === 'D1' ? { ...f, offset: value } : { ...f, angle: value };
         default:
           return f;
       }
@@ -758,6 +1036,10 @@ export function sketchesOf(f: Feature): Id[] {
     case 'extrude':
     case 'revolve':
     case 'hole':
+    case 'baseFlange':
+    case 'miterFlange':
+    case 'sketchedBend':
+    case 'jog':
       return [f.sketchId];
     case 'sweep':
       return [f.profileId, f.pathId];

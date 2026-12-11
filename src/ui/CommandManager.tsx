@@ -9,6 +9,7 @@ import { convertEntities, mirrorSelected, startOffset, toggleConstruction, toggl
 import { activeDoc, getState, setState, useApp, workPart, type Command, type FeatureKind, type SketchTool } from '../app/store';
 import { startPlaceView } from './DrawingPanels';
 import { Icon } from './icons';
+import { exportFlatDxf, isFlattened, toggleFlatten } from '../app/sheetActions';
 
 interface Btn {
   icon: string;
@@ -59,7 +60,43 @@ function featureGroups(): Group[] {
     [
       { icon: 'shell', label: 'Shell', title: 'Shell: hollow the part, leaving walls of a set thickness', run: feat('shell'), active: on('shell') },
       { icon: 'plane', label: 'Reference Geometry: Plane', title: 'Plane: a new plane at a distance from a plane or face, to sketch on', run: feat('plane'), active: on('plane') },
+      { icon: 'coordSys', label: 'Coordinate System', title: 'Coordinate System: a reference origin and axes, for mass properties and measuring', run: feat('coordSys'), active: on('coordSys') },
     ],
+  ];
+}
+
+function sheetGroups(): Group[] {
+  const c = getState().cmd;
+  const on = (type: string) => c?.t === 'feature' && c.draft.type === type;
+  const flat = isFlattened(workPart());
+  return [
+    [
+      { icon: 'baseFlange', label: 'Base Flange/Tab', title: 'Base Flange/Tab: make a sketch into sheet metal. A closed sketch gives a flat plate (or a tab on a face of the sheet); an open sketch of lines gives a bent channel', run: feat('baseFlange'), big: true, active: on('baseFlange') },
+      { icon: 'sheetMetal', label: 'Sheet Metal', title: 'Sheet Metal parameters: thickness, bend radius, K-factor or bend allowance, relief and gauge table', run: feat('sheetMetal'), big: true, active: on('sheetMetal') },
+    ],
+    [
+      { icon: 'edgeFlange', label: 'Edge Flange', title: 'Edge Flange: bend a wall up from one or more edges of the sheet', run: feat('edgeFlange'), big: true, active: on('edgeFlange') },
+      { icon: 'miterFlange', label: 'Miter Flange', title: 'Miter Flange: run a sketched profile along one or more edges, mitred at the corners', run: feat('miterFlange'), big: true, active: on('miterFlange') },
+    ],
+    [
+      { icon: 'hem', label: 'Hem', title: 'Hem: fold an edge back on itself (closed, open, tear drop or rolled)', run: feat('hem'), active: on('hem') },
+      { icon: 'jog', label: 'Jog', title: 'Jog: two bends from one sketched line, stepping the sheet up or down', run: feat('jog'), active: on('jog') },
+      { icon: 'sketchedBend', label: 'Sketched Bend', title: 'Sketched Bend: bend the sheet along a sketched line', run: feat('sketchedBend'), active: on('sketchedBend') },
+    ],
+    [
+      { icon: 'unfold', label: 'Unfold', title: 'Unfold: lay chosen bends flat (to cut across them), then Fold them back', run: feat('unfold'), active: on('unfold') },
+      { icon: 'fold', label: 'Fold', title: 'Fold: bend unfolded bends back', run: feat('fold'), active: on('fold') },
+      { icon: 'flatPattern', label: flat ? 'Exit Flatten' : 'Flatten', title: 'Flatten: show the flat pattern (the blank cut from the sheet, with bend lines); click again to fold', run: toggleFlatten, active: flat },
+    ],
+    [
+      { icon: 'cut', label: 'Extruded Cut', title: 'Extruded Cut: cut through the sheet (tick Link to thickness)', run: feat('cut'), active: on('extrude') },
+      { icon: 'hole', label: 'Hole Wizard', title: 'Hole Wizard: holes through the sheet', run: feat('hole'), active: on('hole') },
+    ],
+    [
+      { icon: 'closedCorner', label: 'Closed Corner', title: 'Closed Corner: stretch flanges to close the gap where they meet (butt, overlap, underlap)', run: feat('closedCorner'), active: on('closedCorner') },
+      { icon: 'breakCorner', label: 'Break-Corner/Corner-Trim', title: 'Break Corner: round or bevel the sharp corners of the sheet', run: feat('breakCorner'), active: on('breakCorner') },
+    ],
+    [{ icon: 'import', label: 'Export Flat DXF', title: 'Export to DXF/DWG: the flat pattern at full size, with bend lines, for a laser or punch', run: () => exportFlatDxf(), big: true }],
   ];
 }
 
@@ -121,7 +158,7 @@ function evaluateGroups(): Group[] {
   const g: Group[] = [
     [
       { icon: 'measure', label: 'Measure', title: 'Measure: sizes, distances and angles', run: startMeasure, big: true, active: s.cmd?.t === 'measure' },
-      { icon: 'mass', label: 'Mass Properties', title: 'Mass Properties: volume, surface area and overall size', run: () => setState({ dialog: 'mass' }), big: true },
+      { icon: 'mass', label: 'Mass Properties', title: 'Mass Properties: mass, volume, surface area and centre of mass', run: () => setState({ dialog: 'mass' }), big: true },
     ],
     [
       { icon: 'cutlist', label: 'Cut List', title: 'Cut List: every part with its finished size and material', run: () => setState({ dialog: 'cutList' }), big: true },
@@ -129,6 +166,7 @@ function evaluateGroups(): Group[] {
     ],
   ];
   if (doc?.kind === 'assembly') g.push([{ icon: 'interference', label: 'Interference Detection', title: 'Interference Detection', run: startInterference, big: true }]);
+  if (doc?.kind === 'part') g.push([{ icon: 'equations', label: 'Equations', title: 'Equations: global variables and formulas that drive dimensions', run: () => setState({ dialog: 'equations' }), big: true }]);
   if (doc?.kind === 'part') g.push([{ icon: 'table', label: 'Design Table', title: 'Design Table: a table of sizes for each configuration of the part', run: () => setState({ dialog: 'designTable' }), big: true }]);
   return g;
 }
@@ -186,8 +224,8 @@ export function tabsFor(): string[] {
   const doc = activeDoc();
   if (!doc) return [];
   if (doc.kind === 'drawing') return ['Drawing', 'Evaluate'];
-  if (doc.kind === 'assembly') return getState().context ? ['Assembly', 'Features', 'Sketch', 'Evaluate'] : ['Assembly', 'Evaluate'];
-  return ['Features', 'Sketch', 'Evaluate'];
+  if (doc.kind === 'assembly') return getState().context ? ['Assembly', 'Features', 'Sheet Metal', 'Sketch', 'Evaluate'] : ['Assembly', 'Evaluate'];
+  return ['Features', 'Sheet Metal', 'Sketch', 'Evaluate'];
 }
 
 export function CommandManager() {
@@ -204,6 +242,7 @@ export function CommandManager() {
   let groups: Group[] = [];
   if (cur === 'Features' && part) groups = featureGroups();
   else if (cur === 'Sketch' && part) groups = sketchGroups();
+  else if (cur === 'Sheet Metal' && part) groups = sheetGroups();
   else if (cur === 'Assembly') groups = assemblyGroups();
   else if (cur === 'Drawing') groups = drawingGroups();
   else if (cur === 'Evaluate') groups = doc?.kind === 'drawing' ? [] : evaluateGroups();

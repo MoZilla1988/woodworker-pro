@@ -13,6 +13,7 @@ import { instanceLabels, mateLabel } from '../lib/assembly';
 import { activeConfig, findDoc, sketchesOf, type AssemblyDoc, type Component, type DrawingDoc, type Feature, type Id, type PartDoc, type Project } from '../lib/doc';
 import { sketchStatus } from '../view3d/SketchLayer';
 import { Icon } from './icons';
+import { exportFlatDxf, toggleFlatten } from '../app/sheetActions';
 
 export const FEATURE_ICON = (f: Feature): string => {
   switch (f.type) {
@@ -22,6 +23,8 @@ export const FEATURE_ICON = (f: Feature): string => {
       return f.thin ? 'thin' : f.op === 'cut' ? 'cut' : 'extrude';
     case 'linearPattern':
       return 'lpattern';
+    case 'baseFlange':
+      return f.name.startsWith('Tab') ? 'tab' : 'baseFlange';
     case 'circularPattern':
       return 'cpattern';
     default:
@@ -184,6 +187,10 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
       items.push({ label: 'Edit Feature', icon: FEATURE_ICON(f), run: () => editFeature(f.id) });
       if (sketchIds.length) items.push({ label: 'Edit Sketch', icon: 'sketch', run: () => editSketch(sketchIds[0]) });
     }
+    if (f.type === 'flatPattern') {
+      items.push({ label: sup ? 'Flatten' : 'Exit Flatten', icon: 'flatPattern', run: toggleFlatten });
+      items.push({ label: 'Export to DXF/DWG', icon: 'import', run: () => exportFlatDxf() });
+    }
     items.push({ label: sup ? 'Unsuppress' : 'Suppress', icon: 'suppress', run: () => toggleSuppress(f.id) });
     if (f.type === 'sketch' || f.type === 'plane') items.push({ label: f.hidden ? 'Show' : 'Hide', icon: 'eye', run: () => patchFeature(f.id, { hidden: !f.hidden }) });
     if (f.type === 'sketch') items.push({ label: 'Normal To', icon: 'plane', run: () => viewBus.emit({ t: 'normalTo', plane: f.plane }) });
@@ -286,6 +293,7 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
           }}
         />
       ))}
+      {(part.globals?.length || part.equations?.length) ? <Row icon="equations" depth={1} testId="Equations" label="Equations" onDoubleClick={() => setState({ dialog: 'equations' })} onClick={(e) => e.stopPropagation()} /> : null}
       <Row icon="origin" depth={1} label="Origin" onClick={(e) => e.stopPropagation()} />
       <div onClick={(e) => e.stopPropagation()}>{rows}</div>
       {menu && <ContextMenu at={menu} items={menu.items} close={() => setMenu(null)} />}

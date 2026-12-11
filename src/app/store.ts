@@ -68,8 +68,11 @@ export type FeatureKind =
   | 'linearPattern'
   | 'circularPattern'
   | 'plane'
+  | 'coordSys'
   | 'hole'
-  | 'thin';
+  | 'thin'
+  | 'sheetMetal'
+  | import('./sheetActions').SheetKind;
 
 export type Command =
   /** Waiting for a plane or flat face to sketch on. `then` opens a feature when the sketch is closed. */
@@ -102,7 +105,7 @@ export interface SketchSession {
 
 export type DisplayMode = 'shadedEdges' | 'shaded' | 'hiddenRemoved' | 'hiddenVisible' | 'wireframe';
 
-export type Dialog = null | 'new' | 'options' | 'designTable' | 'cutList' | 'library' | 'about' | 'shortcuts' | 'sheet' | 'materials' | 'mass';
+export type Dialog = null | 'new' | 'options' | 'designTable' | 'cutList' | 'library' | 'about' | 'shortcuts' | 'sheet' | 'materials' | 'mass' | 'equations';
 
 export interface AppState {
   project: Project;

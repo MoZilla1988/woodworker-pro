@@ -6,6 +6,7 @@ import type { BuiltPart } from './build';
 import { findDoc, type DrawingView, type Id, type Project, type ViewOrient } from './doc';
 import { posedShape } from './interference';
 import { kernel } from './kernel';
+import { flatPattern } from './sheetmetal';
 import { cross, dot, normalize, qFromUnitVectors, scale, sub, type Vec3 } from './quat';
 
 export interface Camera {
@@ -34,6 +35,7 @@ export const CAMERAS: Record<ViewOrient, Camera> = {
   iso: cam([1, 1, 1], [1, 0, -1]),
   dimetric: cam([1, 0.6, 2], [2, 0, -1]),
   trimetric: cam([1.4, 0.9, 2], [2, 0, -1.4]),
+  flat: cam([0, 0, 1], [1, 0, 0]),
 };
 
 export const viewCamera = (v: Pick<DrawingView, 'orient' | 'cam'>): Camera => v.cam ?? CAMERAS[v.orient];
@@ -68,6 +70,8 @@ export interface Projected {
   points: P2[];
   /** Section views: triangles of the cut faces, for the hatching. */
   hatch: number[][];
+  /** Sheet metal flat patterns: bend lines (centrelines) with their notes. */
+  bends?: { a: P2; b: P2; text: string }[];
   /** Where each part sits in the view, for balloons. */
   parts: { docId: Id; configId?: Id; c: P2 }[];
   bbox: { min: P2; max: P2 } | null;
@@ -187,6 +191,32 @@ export interface SectionCut {
   b: P2;
 }
 
+const flatCache = new WeakMap<object, Map<string, Projected>>();
+
+/** A flat pattern view: the blank laid flat, its outline, and its bend lines with UP/DOWN notes. */
+function flatView(built: BuiltPart, c: Camera): Projected {
+  const key = JSON.stringify(c);
+  let per = flatCache.get(built);
+  if (!per) flatCache.set(built, (per = new Map()));
+  const hit = per.get(key);
+  if (hit) return hit;
+  const fp = flatPattern(built.sheet!);
+  if (!fp.shape) return EMPTY;
+  const out = { ...projectShape(fp.shape, c, true) };
+  const top = Math.abs(c.dir[2]) > 0.999;
+  out.bends = top
+    ? fp.bendLines.map((b) => ({
+        a: project2(c, [b.a[0], b.a[1], 0]),
+        b: project2(c, [b.b[0], b.b[1], 0]),
+        text: `${b.up ? 'UP' : 'DOWN'} ${Math.round(b.angle * 100) / 100}° R ${Math.round(b.radius * 100) / 100}`,
+      }))
+    : [];
+  const bb = fp.shape.boundingBox.bounds;
+  out.parts = [{ docId: '', c: project2(c, [(bb[0][0] + bb[1][0]) / 2, (bb[0][1] + bb[1][1]) / 2, 0]) }];
+  per.set(key, out);
+  return out;
+}
+
 /** The camera of a section view: looking at the cut from the left of the line a→b. */
 export function sectionCamera(cut: SectionCut): Camera {
   const l = normalize([cut.b[0] - cut.a[0], cut.b[1] - cut.a[1], 0]);
@@ -206,6 +236,10 @@ export function projectView(project: Project, view: Pick<DrawingView, 'model' | 
   const doc = findDoc(project, view.model);
   if (!doc || doc.kind === 'drawing') return EMPTY;
   const c = cut ? sectionCamera(cut) : viewCamera(view);
+  if (view.orient === 'flat' && doc.kind === 'part') {
+    const built = getBuilt(doc, view.config);
+    if (built?.sheet) return flatView(built, c);
+  }
   const solids =
     doc.kind === 'part'
       ? [{ built: getBuilt(doc, view.config), pose: { pos: [0, 0, 0] as Vec3, quat: [0, 0, 0, 1] as [number, number, number, number] }, docId: doc.id, configId: view.config }]

@@ -9,11 +9,14 @@ import { addHardware, exportCutList } from '../app/io';
 import { activeDoc, commit, commitDoc, getState, setState, useApp, workPart } from '../app/store';
 import { instances } from '../lib/assembly';
 import { bomRows, cutSummary } from '../lib/bom';
-import { partDimensions, type Feature, type Id, type Material, type PartDoc, type SheetSize } from '../lib/doc';
+import { densityOf, materialFor, partDimensions, type Feature, type Id, type Material, type PartDoc, type SheetSize } from '../lib/doc';
 import { HARDWARE } from '../lib/hardware';
-import { faceArea } from '../lib/measure';
+import { faceArea, meshMass } from '../lib/measure';
+import { add, qRotate, type Quat, type Vec3 } from '../lib/quat';
+import { fLocal } from '../lib/sheetmetal';
 import { setDimension } from '../lib/sketch/solver';
 import { formatForInput, formatLength, parseLength, type UnitSystem } from '../lib/units';
+import { solveEquations } from '../lib/equations';
 import { Icon } from './icons';
 
 function Modal({ title, children, wide }: { title: string; children: ReactNode; wide?: boolean }) {
@@ -318,34 +321,186 @@ function DesignTableDialog() {
   );
 }
 
+function EquationsDialog() {
+  useApp((s) => s.project);
+  const unit = useApp((s) => s.unit);
+  const part = workPart();
+  const [newDim, setNewDim] = useState('');
+  if (!part) return <Modal title="Equations">Open a part first.</Modal>;
+  const eqUnit = part.eqUnit ?? unit;
+  const globals = part.globals ?? [];
+  const equations = part.equations ?? [];
+  const dims = partDimensions(part);
+  const cur = dims.map((d) => ({ key: d.key, value: d.value, plain: d.angle || d.count }));
+  const res = solveEquations(globals, equations, cur, eqUnit);
+  const save = (patch: Partial<PartDoc>) => commitDoc({ ...part, eqUnit, ...patch });
+  const plainOf = (key: string) => !!cur.find((d) => d.key === key)?.plain;
+  const show = (key: string, v: number | undefined) => (v === undefined ? '' : plainOf(key) ? String(Math.round(v * 1000) / 1000) : formatLength(v, unit));
+  const free = dims.filter((d) => !equations.some((e) => e.name === d.key));
+  const row = (list: typeof globals, i: number, which: 'globals' | 'equations') => {
+    const e = list[i];
+    const value = which === 'globals' ? res.globals[e.name] : res.dims[e.name];
+    const set = (patch: Partial<typeof e>) => save({ [which]: list.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
+    return (
+      <tr key={`${which}${i}`} className={res.errors[e.name] ? 'bad' : ''}>
+        <td>{which === 'globals' ? <input aria-label="Name" value={e.name} onChange={(ev) => set({ name: ev.target.value.replace(/"/g, '') })} /> : <code>"{e.name}"</code>}</td>
+        <td>
+          = <input aria-label="Value / Equation" className="expr" value={e.expr} onChange={(ev) => set({ expr: ev.target.value })} placeholder='e.g. "Width" / 2 - 18' />
+        </td>
+        <td title={res.errors[e.name]}>{res.errors[e.name] ? `⚠ ${res.errors[e.name]}` : which === 'globals' ? String(Math.round((value ?? 0) * 10000) / 10000) : show(e.name, value)}</td>
+        <td>
+          <button aria-label="Delete" onClick={() => save({ [which]: list.filter((_, j) => j !== i) })}>
+            ×
+          </button>
+        </td>
+      </tr>
+    );
+  };
+  return (
+    <Modal title={`Equations, Global Variables, and Dimensions: ${part.name}`} wide>
+      <p className="hint">
+        Global variables hold sizes you use in many places, like the cabinet width. Equations set a dimension from them, for example <code>"D1@Sketch1" = "Width" / 2 - 18</code>. Put names in double quotes. Numbers are in{' '}
+        <select aria-label="Equation units" value={eqUnit} onChange={(ev) => save({ eqUnit: ev.target.value as 'mm' | 'in' })}>
+          <option value="mm">millimetres</option>
+          <option value="in">inches</option>
+        </select>
+        ; angles in degrees. You can use + − × ÷ ^, brackets, sin, cos, tan, sqr, abs, int, min, max.
+      </p>
+      <table className="grid equations">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Value / Equation</th>
+            <th>Evaluates to</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          <tr className="group">
+            <td colSpan={4}>Global Variables</td>
+          </tr>
+          {globals.map((_, i) => row(globals, i, 'globals'))}
+          <tr>
+            <td colSpan={4}>
+              <button onClick={() => save({ globals: [...globals, { name: `Var${globals.length + 1}`, expr: '100' }] })}>Add global variable</button>
+            </td>
+          </tr>
+          <tr className="group">
+            <td colSpan={4}>Equations</td>
+          </tr>
+          {equations.map((_, i) => row(equations, i, 'equations'))}
+          <tr>
+            <td colSpan={4}>
+              <select aria-label="Dimension" value={newDim} onChange={(ev) => setNewDim(ev.target.value)}>
+                <option value="">Pick a dimension…</option>
+                {free.map((d) => (
+                  <option key={d.key} value={d.key}>
+                    {d.key} ({show(d.key, d.value)})
+                  </option>
+                ))}
+              </select>{' '}
+              <button
+                disabled={!newDim}
+                onClick={() => {
+                  const d = dims.find((x) => x.key === newDim);
+                  if (!d) return;
+                  const plain = d.angle || d.count;
+                  const v = plain ? d.value : eqUnit === 'in' ? d.value / 25.4 : d.value;
+                  save({ equations: [...equations, { name: d.key, expr: String(Math.round(v * 10000) / 10000) }] });
+                  setNewDim('');
+                }}
+              >
+                Add equation
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p className="hint">Dimensions set by an equation follow it: change the global variable and the part rebuilds.</p>
+    </Modal>
+  );
+}
+
 function MassDialog() {
   const project = useApp((s) => s.project);
   const unit = useApp((s) => s.unit);
+  const [csys, setCsys] = useState('');
   const doc = activeDoc();
-  const solids = doc?.kind === 'part' ? [getBuilt(doc)] : doc?.kind === 'assembly' ? instances(project, doc).map((i) => getBuilt(i.part, i.configId)) : [];
+  const items =
+    doc?.kind === 'part'
+      ? [{ part: doc, built: getBuilt(doc), pose: null as null | { pos: Vec3; quat: Quat } }]
+      : doc?.kind === 'assembly'
+        ? instances(project, doc).map((i) => ({ part: i.part, built: getBuilt(i.part, i.configId), pose: i.pose as { pos: Vec3; quat: Quat } }))
+        : [];
   let volume = 0;
   let area = 0;
-  for (const b of solids) {
-    if (!b) continue;
-    volume += b.volume;
-    for (let i = 0; i < b.faces.length; i++) area += faceArea(b, i);
+  let mass = 0;
+  let massKnown = true;
+  const moment: Vec3 = [0, 0, 0];
+  for (const { part, built, pose } of items) {
+    if (!built) continue;
+    volume += built.volume;
+    for (let i = 0; i < built.faces.length; i++) area += faceArea(built, i);
+    const density = densityOf(materialFor(project, part.material));
+    if (density === undefined) massKnown = false;
+    const m = built.volume * 1e-9 * (density ?? 0);
+    mass += m;
+    let c = meshMass(built.positions, built.indices).centre;
+    if (pose) c = add(pose.pos, qRotate(pose.quat, c));
+    for (let k = 0; k < 3; k++) moment[k] += c[k] * (density === undefined ? built.volume : m);
   }
+  const total = massKnown && mass > 0 ? mass : volume;
+  let centre: Vec3 = total > 0 ? [moment[0] / total, moment[1] / total, moment[2] / total] : [0, 0, 0];
+  const systems = doc?.kind === 'part' ? doc.features.filter((f) => f.type === 'coordSys') : [];
+  const frame = csys && doc?.kind === 'part' ? getBuilt(doc)?.planes[csys] : undefined;
+  if (frame) centre = fLocal(frame, centre);
   const box = doc?.kind === 'part' ? getBuilt(doc)?.bbox : null;
+  const len3 = (v: Vec3) => v.map((x) => formatLength(x, unit)).join(', ');
   return (
     <Modal title={`Mass Properties: ${doc?.name ?? ''}`}>
+      {systems.length > 0 && (
+        <label className="pm-row">
+          Output coordinate system{' '}
+          <select value={csys} onChange={(e) => setCsys(e.target.value)}>
+            <option value="">-- default --</option>
+            {systems.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <table className="readings">
         <tbody>
+          {doc?.kind === 'part' && (
+            <tr>
+              <td>Material</td>
+              <td>
+                {doc.material}
+                {massKnown ? ` (${densityOf(materialFor(project, doc.material))} kg/m³)` : ''}
+              </td>
+            </tr>
+          )}
+          <tr>
+            <td>Mass</td>
+            <td>{massKnown ? (unit === 'in' ? `${(mass * 2.20462).toFixed(3)} pounds` : `${mass.toFixed(3)} kilograms`) : 'Set a density in Tools > Materials'}</td>
+          </tr>
           <tr>
             <td>Volume</td>
             <td>{unit === 'in' ? `${(volume / 16387.064).toFixed(3)} cubic inches` : `${volume.toFixed(1)} cubic millimetres`}</td>
           </tr>
           <tr>
-            <td>Board feet</td>
-            <td>{(volume / (25.4 ** 3 * 144)).toFixed(3)}</td>
-          </tr>
-          <tr>
             <td>Surface area</td>
             <td>{unit === 'in' ? `${(area / 645.16).toFixed(2)} square inches` : `${area.toFixed(1)} square millimetres`}</td>
+          </tr>
+          <tr>
+            <td>Centre of mass (X, Y, Z)</td>
+            <td data-testid="com">{len3(centre)}</td>
+          </tr>
+          <tr>
+            <td>Board feet</td>
+            <td>{(volume / (25.4 ** 3 * 144)).toFixed(3)}</td>
           </tr>
           {box && (
             <tr>
@@ -358,12 +513,14 @@ function MassDialog() {
           {doc?.kind === 'assembly' && (
             <tr>
               <td>Parts</td>
-              <td>{solids.length}</td>
+              <td>{items.length}</td>
             </tr>
           )}
         </tbody>
       </table>
-      <p className="hint">Weight is left out on purpose: this app does not keep material densities.</p>
+      <p className="hint">
+        Mass uses each material's density (Tools &gt; Materials). Centre of mass is measured from {frame ? systems.find((f) => f.id === csys)?.name : 'the origin'}.
+      </p>
     </Modal>
   );
 }
@@ -385,6 +542,7 @@ function MaterialsDialog() {
             <th>Name</th>
             <th>Bought as</th>
             <th>Colour</th>
+            <th>Density (kg/m³)</th>
           </tr>
         </thead>
         <tbody>
@@ -401,6 +559,16 @@ function MaterialsDialog() {
               </td>
               <td>
                 <input type="color" value={m.color} aria-label="Colour" onChange={(e) => set(i, { color: e.target.value })} />
+              </td>
+              <td>
+                <input
+                  type="number"
+                  min={0}
+                  aria-label="Density"
+                  style={{ width: 80 }}
+                  value={densityOf(m) ?? ''}
+                  onChange={(e) => set(i, { density: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)) })}
+                />
               </td>
             </tr>
           ))}
@@ -478,6 +646,8 @@ export function Dialogs() {
       return <DesignTableDialog />;
     case 'mass':
       return <MassDialog />;
+    case 'equations':
+      return <EquationsDialog />;
     case 'materials':
       return <MaterialsDialog />;
     case 'shortcuts':
