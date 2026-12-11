@@ -106,3 +106,16 @@ export function formatLength(mm: number, unit: UnitSystem, denominator = 32): st
 export function formatForInput(mm: number, unit: UnitSystem): string {
   return formatLength(mm, unit).replace(/ mm$/, '').replace(/"$/, '');
 }
+
+/**
+ * The exact value for a size box, so the box never shows a rounded size that
+ * is not the real one: 19.05 stays 19.05 in mm, and a length that is not a
+ * clean 1/64" shows as decimal inches instead of the nearest fraction.
+ */
+export function formatExact(mm: number, unit: UnitSystem): string {
+  if (unit === 'mm') return String(Math.round(mm * 1000) / 1000);
+  const inches = mm / MM_PER_INCH;
+  const ticks = Math.abs(inches) * 64;
+  if (Math.abs(ticks - Math.round(ticks)) < 64 * 5e-5) return formatLength(mm, unit, 64).replace(/"$/, '');
+  return String(Math.round(inches * 10000) / 10000);
+}
