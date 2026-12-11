@@ -111,6 +111,14 @@ function modelBox(project: Project, shown: Shown): { min: Vec3; max: Vec3 } | nu
           max = max ? [Math.max(max[0], w[0]), Math.max(max[1], w[1]), Math.max(max[2], w[2])] : w;
         }
   }
+  // Sketches count too, so a part that is only sketch lines so far (a weldment layout) can be zoomed to fit.
+  for (const sk of shown.sketches)
+    for (const pt of sk.placed.sketch.points) {
+      const f = sk.placed.frame;
+      const w = poseApply(sk.pose, [f.o[0] + f.x[0] * pt.x + f.y[0] * pt.y, f.o[1] + f.x[1] * pt.x + f.y[1] * pt.y, f.o[2] + f.x[2] * pt.x + f.y[2] * pt.y]);
+      min = min ? [Math.min(min[0], w[0]), Math.min(min[1], w[1]), Math.min(min[2], w[2])] : w;
+      max = max ? [Math.max(max[0], w[0]), Math.max(max[1], w[1]), Math.max(max[2], w[2])] : w;
+    }
   void project;
   return min && max ? { min, max } : null;
 }

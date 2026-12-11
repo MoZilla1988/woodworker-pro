@@ -89,7 +89,7 @@ export function finishWeldFeature(part: PartDoc, draft: Feature): PartDoc {
     // A new part starts as plywood, which no tube or 2x4 is made of.
     if (first && mat?.kind === 'sheet' && s.project.materials.some((m) => m.name === want)) next = { ...next, material: want };
     // The first members of an empty part: bring the whole frame into view.
-    if (!getBuilt(part)?.shape) setTimeout(() => viewBus.emit({ t: 'fit' }), 60);
+    if (!getBuilt({ ...part, features: part.features.filter((f) => f.id !== draft.id) })?.shape) setTimeout(() => viewBus.emit({ t: 'fit' }), 60);
   }
   return next;
 }
