@@ -1,7 +1,7 @@
 // A box for typing a length in the current units (accepts "3/4", "1' 2 1/2", "19mm" ...), or a plain number.
 
 import { useEffect, useState } from 'react';
-import { formatForInput, parseLength, type UnitSystem } from '../lib/units';
+import { formatExact, parseLength, type UnitSystem } from '../lib/units';
 
 interface Props {
   value: number;
@@ -16,11 +16,13 @@ interface Props {
   disabled?: boolean;
 }
 
-const show = (v: number, kind: Props['kind'], unit: UnitSystem) => (kind === 'length' ? formatForInput(v, unit) : String(Math.round(v * 1000) / 1000));
+const show = (v: number, kind: Props['kind'], unit: UnitSystem) => (kind === 'length' ? formatExact(v, unit) : String(Math.round(v * 1000) / 1000));
 
 export function NumInput({ value, onChange, unit = 'mm', kind = 'length', min, label, title, autoFocus, disabled }: Props) {
   const [text, setText] = useState(show(value, kind, unit));
   const [focus, setFocus] = useState(false);
+  // Only what the user actually typed is applied: clicking into a box and out again must never change the size.
+  const [edited, setEdited] = useState(false);
   useEffect(() => {
     if (!focus) setText(show(value, kind, unit));
   }, [value, unit, kind, focus]);
@@ -45,16 +47,18 @@ export function NumInput({ value, onChange, unit = 'mm', kind = 'length', min, l
         }}
         onChange={(e) => {
           setText(e.target.value);
+          setEdited(true);
           // Whole numbers typed with the arrows or quickly apply as you type, for a live preview.
           apply(e.target.value);
         }}
         onBlur={() => {
           setFocus(false);
-          apply(text);
+          if (edited) apply(text);
+          setEdited(false);
         }}
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
-            apply(text);
+            if (edited) apply(text);
             (e.target as HTMLInputElement).blur();
           }
         }}

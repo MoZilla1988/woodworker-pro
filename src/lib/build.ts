@@ -578,6 +578,17 @@ function buildFeature(ctx: Ctx, f: Feature): void {
     case 'shell': {
       if (!ctx.body) throw new Error('There is nothing to shell yet.');
       const open = findFaces(ctx.body, f.faces);
+      if (!open.length) {
+        // No face to open: the kernel hands back just the inner (shrunken) solid, so hollow the body with it
+        // and keep the outside as it was. This is also what the preview shows before a face is clicked.
+        try {
+          const inner = ctx.body.shell(f.thickness, (fd) => fd.when(() => false));
+          ctx.body = ctx.body.cut(inner) as Shape3D;
+        } catch {
+          throw new Error('The part could not be hollowed with walls this thick. Click the face to open up, or try thinner walls.');
+        }
+        return;
+      }
       ctx.body = ctx.body.shell(f.thickness, (fd) => fd.when(({ element }) => open.some((o) => o.isSame(element))));
       return;
     }

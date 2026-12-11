@@ -88,6 +88,28 @@ describe('solveAssembly', () => {
     expect(out.components[1].pos).toEqual([40, 32, 35]);
   });
 
+  it('a distance mate between faces that look the same way holds, whichever part was clicked first', () => {
+    const project = newProject();
+    const a = block(project, 'a', 120, 18, 80);
+    const b = block(project, 'b', 80, 18, 80);
+    project.docs.push(a, b);
+    for (const fixedFirst of [true, false]) {
+      const ends: [[string, FaceSig], [string, FaceSig]] = [
+        ['a', face(a, [1, 0, 0])],
+        ['b', face(b, [1, 0, 0])],
+      ];
+      const asm: AssemblyDoc = {
+        ...newAssembly(project),
+        components: [comp('a', a.id, [0, 0, 0], true), comp('b', b.id, [160, 5, 3])],
+        mates: [mate('m1', 'distance', fixedFirst ? ends[0] : ends[1], fixedFirst ? ends[1] : ends[0], { value: 50, aligned: true })],
+      };
+      const out = solveAssembly(project, asm, getBuilt);
+      expect(out.status.m1).toBe('ok');
+      // b's right face ends 50 mm beyond a's right face (x = 120).
+      expect(out.components[1].pos[0] + 80).toBeCloseTo(170, 6);
+    }
+  });
+
   it('concentric and coincident seat a peg in a hole', () => {
     const project = newProject();
     let hole = emptySketch('hs', 'Sketch2', { kind: 'std', which: 'front' });
