@@ -3,6 +3,7 @@ import { flatPattern } from './sheetmetal';
 
 import { instances, type GetBuilt } from './assembly';
 import { findDoc, materialFor, type AssemblyDoc, type Id, type PartDoc, type Project, type StockKind } from './doc';
+import { joineryNote } from './joinery';
 import { formatLength, type UnitSystem } from './units';
 
 export interface BomRow {
@@ -20,6 +21,8 @@ export interface BomRow {
   material?: string;
   stock?: StockKind;
   hardware?: boolean;
+  /** Joinery cut on the part ("Tenon ×2"); its length is already in the size. */
+  joinery?: string;
 }
 
 /** Finished size of a part: thickness is the smallest side, length runs along the grain (the longest side unless set). */
@@ -74,6 +77,7 @@ export function bomRows(project: Project, doc: AssemblyDoc | PartDoc, getBuilt: 
       material: part.hardware ? '' : part.material,
       stock: mat.kind,
       hardware: !!part.hardware,
+      ...(joineryNote(part) ? { joinery: joineryNote(part) } : {}),
     });
   };
   if (doc.kind === 'part') addPart(doc);
@@ -115,8 +119,10 @@ const csvCell = (s: string | number): string => {
 };
 
 export function cutListCsv(rows: BomRow[], unit: UnitSystem): string {
-  const head = ['Item', 'Part', 'Qty', 'Length', 'Width', 'Thickness', 'Material', 'Description'];
+  // The Joinery column only shows up when some part has joinery.
+  const joinery = rows.some((r) => r.joinery);
+  const head = ['Item', 'Part', 'Qty', 'Length', 'Width', 'Thickness', 'Material', 'Description', ...(joinery ? ['Joinery'] : [])];
   const f = (v?: number) => (v === undefined ? '' : formatLength(v, unit));
-  const lines = rows.map((r) => [r.item, r.name, r.qty, f(r.length), f(r.width), f(r.thickness), r.hardware ? 'Hardware' : (r.material ?? ''), r.description]);
+  const lines = rows.map((r) => [r.item, r.name, r.qty, f(r.length), f(r.width), f(r.thickness), r.hardware ? 'Hardware' : (r.material ?? ''), r.description, ...(joinery ? [r.joinery ?? ''] : [])]);
   return [head, ...lines].map((l) => l.map(csvCell).join(',')).join('\n');
 }

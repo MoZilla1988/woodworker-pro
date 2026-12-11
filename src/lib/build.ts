@@ -23,6 +23,7 @@ import { offsetLoop, thinOutline } from './sketch/offset';
 import { loopPoints, polygonArea, sketchProfiles, splinePoints, type Loop, type P2, type Region } from './sketch/profiles';
 import { solveSketch } from './sketch/solver';
 import { buildSheetFeature, isSheetFeature } from './sheetbuild';
+import { jointTools } from './joinerybuild';
 import type { SmState } from './sheetmetal';
 import { composeBody, cutSheet } from './sheetmetal';
 import type { SheetMetalParams } from './doc';
@@ -574,6 +575,9 @@ function buildFeature(ctx: Ctx, f: Feature): void {
     }
     case 'hole':
       apply(ctx, f, holeTools(ctx, f), 'cut');
+      return;
+    case 'joint':
+      for (const t of jointTools(f)) apply(ctx, f, t.shape, t.op);
       return;
     case 'shell': {
       if (!ctx.body) throw new Error('There is nothing to shell yet.');

@@ -3,12 +3,13 @@
 
 import { useState, type ReactNode } from 'react';
 import { createDoc, openDoc } from '../app/actions';
-import { getBuilt } from '../app/built';
+import { getBuilt, getBuiltBase } from '../app/built';
 import { exportPartDxf } from '../app/drawingActions';
 import { addHardware, exportCutList } from '../app/io';
 import { activeDoc, commit, commitDoc, getState, setState, useApp, workPart } from '../app/store';
 import { instances } from '../lib/assembly';
 import { bomRows, cutSummary } from '../lib/bom';
+import { jointHardware } from '../lib/joinery';
 import { densityOf, materialFor, partDimensions, type Feature, type Id, type Material, type PartDoc, type SheetSize } from '../lib/doc';
 import { HARDWARE } from '../lib/hardware';
 import { faceArea, meshMass } from '../lib/measure';
@@ -119,6 +120,8 @@ function CutListDialog() {
   const rows = bomRows(project, doc, getBuilt, 'parts');
   const sum = cutSummary(rows);
   const f = (v?: number) => (v === undefined ? '' : formatLength(v, unit));
+  const joinery = rows.some((r) => r.joinery);
+  const loose = doc.kind === 'assembly' ? jointHardware(project, doc, getBuiltBase) : [];
   return (
     <Modal title={`Cut List: ${doc.name}`} wide>
       <table className="grid">
@@ -131,6 +134,7 @@ function CutListDialog() {
             <th>Width</th>
             <th>Thickness</th>
             <th>Material</th>
+            {joinery && <th title="Joinery cut on the part. Tenons, tongues and tails are already included in the length.">Joinery</th>}
             <th />
           </tr>
         </thead>
@@ -144,6 +148,7 @@ function CutListDialog() {
               <td>{f(r.width)}</td>
               <td>{f(r.thickness)}</td>
               <td>{r.hardware ? 'Hardware' : r.material}</td>
+              {joinery && <td>{r.joinery}</td>}
               <td>
                 {!r.hardware && (
                   <button title="A 1:1 outline of this part for a CNC router or laser" onClick={() => exportPartDxf(r.docId)}>
@@ -167,6 +172,13 @@ function CutListDialog() {
           </span>
         ))}
       </div>
+      {loose.length > 0 && (
+        <div className="summary">
+          {loose.map((h, i) => (
+            <span key={i}>{h.kind === 'dowel' ? `Dowels ${formatLength(h.diameter ?? 0, unit)} × ${formatLength(h.length ?? 0, unit)}: ${h.qty}` : `Biscuits #${h.size}: ${h.qty}`}</span>
+          ))}
+        </div>
+      )}
       <div className="modal-actions">
         <button onClick={exportCutList}>Export CSV</button>
       </div>

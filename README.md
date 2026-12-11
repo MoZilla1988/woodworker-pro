@@ -26,6 +26,8 @@ under, fully or over defined. Work in millimetres (MMGS) or inches (IPS).
 - Mates: coincident, parallel, perpendicular, distance, angle, concentric, tangent, with aligned / anti-aligned.
 - Sub-assemblies, new part in the context of an assembly, hardware library (screws, dowels, shelf pins, hinges, pulls, brackets).
 - Interference Detection and Exploded View.
+- Joinery: click two parts that touch and pick a joint from the library (dado, groove or rabbet, mortise and tenon, dowels, biscuits, through or half-blind dovetails, box joint, half lap, tongue and groove). Each part gets its half of the joint, the joint follows the parts when they move or change size, and tenon and tongue lengths are added to the cut list.
+- Cut With Part: wherever one part runs into another, the second is cut to fit the first.
 
 **Drawings**
 - Sheets A4 to A0 and US sizes with a title block; Standard 3 View, Model View, Projected, Section and Detail views.

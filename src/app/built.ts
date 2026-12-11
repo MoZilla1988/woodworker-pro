@@ -3,6 +3,7 @@
 
 import { buildPart, type BuiltPart } from '../lib/build';
 import type { Feature, Id, PartDoc } from '../lib/doc';
+import { basePart } from '../lib/joinery';
 import { kernelReady } from '../lib/kernel';
 
 const cache = new WeakMap<PartDoc, Map<string, BuiltPart>>();
@@ -27,6 +28,9 @@ export function getBuilt(part: PartDoc, configId?: Id): BuiltPart | null {
   }
   return b;
 }
+
+/** The part without its woodworking joints: what mates and the joints themselves are worked out from. */
+export const getBuiltBase = (part: PartDoc, configId?: Id): BuiltPart | null => getBuilt(basePart(part), configId);
 
 /** Build with a different rollback point, or with extra features on top (live previews). Not cached per part. */
 export function getBuiltWith(part: PartDoc, opts: { upTo?: number; preview?: Feature[] }): BuiltPart | null {
