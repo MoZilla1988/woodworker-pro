@@ -20,6 +20,7 @@ import { emptySketch } from '../lib/sketch/edit';
 import { solveSketch } from '../lib/sketch/solver';
 import { getBuilt } from './built';
 import { finishSheetFeature, isFlattened, isSheetPart, sheetDraft, sheetFeature, SHEET_KINDS, SHEET_SLOT, SKETCH_SHEET, type SheetKind } from './sheetActions';
+import { MORE_KINDS, MORE_SLOT, moreDraft, moreStartSlot, SKETCH_MORE, type MoreKind } from './moreActions';
 import { activeDoc, commit, commitDoc, getState, replaceDoc, setState, toast, workPart, type FeatureKind, type Sel, type SketchTool } from './store';
 
 // ---------------------------------------------------------------- documents
@@ -339,6 +340,13 @@ export function startFeature(kind: FeatureKind): void {
     setState({ cmd: { t: 'feature', draft, isNew: true, slot: SHEET_SLOT[draft.type] ?? '' }, leftTab: 'pm', sel: [] });
     return;
   }
+  if ((MORE_KINDS as string[]).includes(kind)) {
+    const mk = kind as MoreKind;
+    if (SKETCH_MORE.includes(mk) && needSketch(kind)) return;
+    const d = moreDraft(part, mk, selSketch[0]?.id ?? null);
+    setState({ cmd: { t: 'feature', draft: d, isNew: true, slot: moreStartSlot(d) }, leftTab: 'pm', sel: [], showPlanes: mk === 'draft' || mk === 'surfaceTrim' ? true : s.showPlanes });
+    return;
+  }
   if (kind === 'sheetMetal') {
     const sm = sheetFeature(part);
     if (sm) editFeature(sm.id);
@@ -416,7 +424,7 @@ export function editFeature(id: Id): void {
   if (f.type === 'import') return;
   // Editing a Base-Flange shows the sheet metal parameters too.
   const draft: Feature = f.type === 'baseFlange' && f.id === part.features.find((x) => x.type === 'baseFlange')?.id ? { ...f, params: { ...(sheetFeature(part)?.params ?? f.params!) } } : f;
-  setState({ cmd: { t: 'feature', draft, isNew: false, slot: FEATURE_TAB_SLOT[f.type] ?? SHEET_SLOT[f.type] ?? '' }, leftTab: 'pm', sel: [] });
+  setState({ cmd: { t: 'feature', draft, isNew: false, slot: FEATURE_TAB_SLOT[f.type] ?? SHEET_SLOT[f.type] ?? (MORE_SLOT as Record<string, string>)[f.type] ?? '' }, leftTab: 'pm', sel: [] });
 }
 
 export function setDraft(patch: Partial<Feature>): void {

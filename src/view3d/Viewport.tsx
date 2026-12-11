@@ -4,6 +4,7 @@
 import { Html, Line } from '@react-three/drei';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { pickAllFaces, SelectionFilter, SelectOtherBox, type OtherMenu } from './SelectTools';
 import * as THREE from 'three';
 import { cancelCommand, editFeature, exitSketch, okFeature, setDraft, viewBus } from '../app/actions';
 import { assemblyBox, cancelMate, componentCollides, dragComponent, okMate } from '../app/assemblyActions';
@@ -120,6 +121,7 @@ export function Viewport() {
   const [api, setApi] = useState<ViewApi | null>(null);
   const [hover, setHover] = useState<Sel | null>(null);
   const [menu, setMenu] = useState<'orient' | 'display' | 'show' | null>(null);
+  const [other, setOther] = useState<OtherMenu | null>(null);
   const [, setTick] = useState(0);
   const wrap = useRef<HTMLDivElement>(null);
   const sketchHandlers = useRef<SketchHandlers | null>(null);
@@ -255,6 +257,7 @@ export function Viewport() {
     if (!api) return;
     (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
     setMenu(null);
+    setOther(null);
     const base = { x: e.clientX, y: e.clientY, moved: false, hit: null as Hit | null, button: e.button };
     if (e.button === 1 || (e.button === 0 && e.altKey)) {
       drag.current = { ...base, mode: e.shiftKey || e.ctrlKey || e.metaKey ? 'pan' : 'orbit' };
@@ -396,6 +399,12 @@ export function Viewport() {
     if (!api || !d) return;
     if (d.mode === 'sketch') {
       sketchHandlers.current?.up(e.nativeEvent);
+      return;
+    }
+    if (d.button === 2 && !d.moved && !sketch) {
+      // Right-click without dragging: Select Other lists the faces under the pointer, front to back.
+      const hits = pickAllFaces(api, shown, e.clientX, e.clientY);
+      if (hits.length > 1) setOther({ x: e.clientX + 4, y: e.clientY + 4, hits });
       return;
     }
     if (d.mode === 'comp') {
@@ -594,11 +603,23 @@ export function Viewport() {
             </div>
           )}
         </div>
+        <SelectionFilter />
         <button title="Section View: cut the model in half to see inside" className={state.section ? 'active' : ''} onClick={() => setState({ section: !state.section })}>
           ◧ Section
         </button>
       </div>
 
+      {other && (
+        <SelectOtherBox
+          menu={other}
+          onHover={setHover}
+          onPick={(h, additive) => handlePick(h.sel, additive)}
+          close={() => {
+            setOther(null);
+            setHover(null);
+          }}
+        />
+      )}
       {confirm && (
         <div className="confirm-corner" onPointerDown={(e) => e.stopPropagation()}>
           <button className="ok" title={confirm.okTitle} aria-label={confirm.sketch ? 'Exit Sketch' : 'OK'} onClick={confirm.ok}>

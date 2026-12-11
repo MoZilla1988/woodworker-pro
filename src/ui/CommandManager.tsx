@@ -23,7 +23,11 @@ interface Btn {
 type Group = Btn[];
 
 const feat = (kind: FeatureKind) => () => startFeature(kind);
-const tool = (t: SketchTool) => () => sketchTool(t);
+const tool = (t: SketchTool) => () => {
+  sketchTool(t);
+  // Tools with settings show them in the PropertyManager.
+  if (getState().sketch && (t === 'polygon' || t === 'sketchFillet' || t === 'sketchChamfer')) setState({ leftTab: 'pm' });
+};
 const annotate = (kind: Extract<Command, { t: 'annotate' }>['kind']) => () => setState({ cmd: { t: 'annotate', kind }, leftTab: 'pm', sel: [] });
 
 function featureGroups(): Group[] {
@@ -62,6 +66,31 @@ function featureGroups(): Group[] {
       { icon: 'plane', label: 'Reference Geometry: Plane', title: 'Plane: a new plane at a distance from a plane or face, to sketch on', run: feat('plane'), active: on('plane') },
       { icon: 'coordSys', label: 'Coordinate System', title: 'Coordinate System: a reference origin and axes, for mass properties and measuring', run: feat('coordSys'), active: on('coordSys') },
     ],
+    [
+      { icon: 'rib', label: 'Rib', title: 'Rib: a thin bracing wall grown from one sketched line until it meets the part', run: feat('rib'), active: on('rib') },
+      { icon: 'draft', label: 'Draft', title: 'Draft: lean faces by an angle from a neutral plane (tapered legs, mould release)', run: feat('draft'), active: on('draft') },
+      { icon: 'dome', label: 'Dome', title: 'Dome: a rounded cap on a round flat face (knobs, dowel ends)', run: feat('dome'), active: on('dome') },
+    ],
+  ];
+}
+
+function surfaceGroups(): Group[] {
+  const c = getState().cmd;
+  const on = (type: string) => c?.t === 'feature' && c.draft.type === type;
+  return [
+    [
+      { icon: 'surfaceExtrude', label: 'Extruded Surface', title: 'Extruded Surface: pull a sketch (open or closed) into a sheet with no thickness', run: feat('surfaceExtrude'), big: true, active: on('surfaceExtrude') },
+      { icon: 'surfaceRevolve', label: 'Revolved Surface', title: 'Revolved Surface: spin a sketch about a centerline into a surface', run: feat('surfaceRevolve'), big: true, active: on('surfaceRevolve') },
+    ],
+    [
+      { icon: 'surfacePlanar', label: 'Planar Surface', title: 'Planar Surface: a flat surface filling a closed sketch', run: feat('surfacePlanar'), big: true, active: on('surfacePlanar') },
+      { icon: 'surfaceOffset', label: 'Offset Surface', title: 'Offset Surface: copy faces a set distance away (0 copies them in place)', run: feat('surfaceOffset'), big: true, active: on('surfaceOffset') },
+    ],
+    [
+      { icon: 'surfaceTrim', label: 'Trim Surface', title: 'Trim Surface: cut a surface with a sketch or a plane and keep one side', run: feat('surfaceTrim'), big: true, active: on('surfaceTrim') },
+      { icon: 'surfaceKnit', label: 'Knit Surface', title: 'Knit Surface: join surfaces that touch into one; can make a solid when they close up', run: feat('surfaceKnit'), big: true, active: on('surfaceKnit') },
+    ],
+    [{ icon: 'thicken', label: 'Thicken', title: 'Thicken: give a surface a thickness, turning it into a solid', run: feat('thicken'), big: true, active: on('thicken') }],
   ];
 }
 
@@ -115,6 +144,11 @@ function sketchGroups(): Group[] {
     [t('rect', 'rect', 'Corner Rectangle', 'Corner Rectangle: click two opposite corners'), t('centerRect', 'centerRect', 'Center Rectangle', 'Center Rectangle: click the middle, then a corner'), t('slot', 'slot', 'Straight Slot', 'Straight Slot: click the two ends, then the width')],
     [t('circle', 'circle', 'Circle', 'Circle: click the centre, then the edge'), t('ellipse', 'ellipse', 'Ellipse', 'Ellipse: click the centre, then the two radii'), t('spline', 'spline', 'Spline', 'Spline: click points for a smooth curve; double-click to finish')],
     [t('centerArc', 'centerArc', 'Centerpoint Arc', 'Centerpoint Arc: centre, start, end'), t('tangentArc', 'tangentArc', 'Tangent Arc', 'Tangent Arc: continue smoothly from the end of a line'), t('arc3', 'arc3', '3 Point Arc', '3 Point Arc: the two ends, then a point on the arc')],
+    [
+      t('sketchFillet', 'sketchFillet', 'Sketch Fillet', 'Sketch Fillet: click a corner to round it with a tangent arc; set the radius on the left'),
+      t('sketchChamfer', 'sketchChamfer', 'Sketch Chamfer', 'Sketch Chamfer: click a corner to cut it off straight; set the distance on the left'),
+      t('polygon', 'polygon', 'Polygon', 'Polygon: click the centre, then a corner; set the number of sides on the left'),
+    ],
     [
       t('trim', 'trim', 'Trim Entities', 'Trim Entities: click the pieces to remove'),
       { icon: 'convert', label: 'Convert Entities', title: 'Convert Entities: copy the edges of the face you are sketching on into the sketch', run: () => void convertEntities() },
@@ -224,8 +258,8 @@ export function tabsFor(): string[] {
   const doc = activeDoc();
   if (!doc) return [];
   if (doc.kind === 'drawing') return ['Drawing', 'Evaluate'];
-  if (doc.kind === 'assembly') return getState().context ? ['Assembly', 'Features', 'Sheet Metal', 'Sketch', 'Evaluate'] : ['Assembly', 'Evaluate'];
-  return ['Features', 'Sheet Metal', 'Sketch', 'Evaluate'];
+  if (doc.kind === 'assembly') return getState().context ? ['Assembly', 'Features', 'Surfaces', 'Sheet Metal', 'Sketch', 'Evaluate'] : ['Assembly', 'Evaluate'];
+  return ['Features', 'Surfaces', 'Sheet Metal', 'Sketch', 'Evaluate'];
 }
 
 export function CommandManager() {
@@ -243,6 +277,7 @@ export function CommandManager() {
   if (cur === 'Features' && part) groups = featureGroups();
   else if (cur === 'Sketch' && part) groups = sketchGroups();
   else if (cur === 'Sheet Metal' && part) groups = sheetGroups();
+  else if (cur === 'Surfaces' && part) groups = surfaceGroups();
   else if (cur === 'Assembly') groups = assemblyGroups();
   else if (cur === 'Drawing') groups = drawingGroups();
   else if (cur === 'Evaluate') groups = doc?.kind === 'drawing' ? [] : evaluateGroups();
