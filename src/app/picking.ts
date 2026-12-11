@@ -9,6 +9,7 @@ import { featureOf, insertFeature, startSketch } from './actions';
 import { getBuilt } from './built';
 import { addMatePick } from './assemblyActions';
 import { sheetPick } from './sheetActions';
+import { isWeldDraft, weldMarks, weldPick, weldTreePick } from './weldActions';
 import { getState, replaceDoc, sameSel, select, setState, toast, workPart, type Sel } from './store';
 
 const sameSig = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -99,6 +100,11 @@ export function handlePick(sel: Sel | null, additive: boolean): void {
       const face: FaceSig | null = sel.k === 'geo' && sel.ref.t === 'face' && onWorkPart(sel) ? sel.ref.sig : null;
       const edge: EdgeSig | null = sel.k === 'geo' && sel.ref.t === 'edge' && onWorkPart(sel) ? sel.ref.sig : null;
       const sketch = sel.k === 'feature' ? featureOf(workPart(), sel.id) : undefined;
+      if (isWeldDraft(d)) {
+        const patch = weldPick(d, cmd.slot, sel, face, edge);
+        if (patch) setDraft(patch);
+        return;
+      }
       const sheet = sheetPick(d, cmd.slot, face, edge);
       if (sheet) {
         // Unfold: after the fixed face, clicks pick bends.
@@ -187,6 +193,11 @@ export function treePick(id: Id): boolean {
   }
   if (cmd?.t !== 'feature' || !f) return false;
   const d = cmd.draft;
+  if (isWeldDraft(d)) {
+    const patch = weldTreePick(d, f);
+    if (patch) setDraft(patch);
+    return !!patch;
+  }
   const isSketch = f.type === 'sketch';
   const patternable = ['extrude', 'revolve', 'sweep', 'loft', 'hole', 'mirror', 'linearPattern', 'circularPattern', 'import'].includes(f.type);
   switch (d.type) {
@@ -266,6 +277,6 @@ export function commandMarks(): Sel[] {
     case 'flatPattern':
       return d.fixed ? faces([d.fixed]) : [];
     default:
-      return [];
+      return weldMarks(d, path);
   }
 }

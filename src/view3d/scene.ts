@@ -109,7 +109,7 @@ export function computeShown(s: AppState): Shown {
     const used = new Set(part.features.flatMap(sketchesOf));
     const selected = new Set(s.sel.flatMap((x) => (x.k === 'feature' ? [x.id] : [])));
     // While a feature that takes sketches is open, show them all so they can be clicked.
-    const wantsSketch = s.cmd?.t === 'feature' && ['sweep', 'loft', 'revolve', 'extrude'].includes(s.cmd.draft.type);
+    const wantsSketch = s.cmd?.t === 'feature' && ['sweep', 'loft', 'revolve', 'extrude', 'structuralMember'].includes(s.cmd.draft.type);
     const draftUses = new Set(s.cmd?.t === 'feature' ? sketchesOf(s.cmd.draft) : []);
     for (const f of part.features) {
       if (f.type !== 'sketch') continue;

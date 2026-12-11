@@ -18,8 +18,9 @@ import { setDimension } from '../lib/sketch/solver';
 import { formatForInput, formatLength, parseLength, type UnitSystem } from '../lib/units';
 import { solveEquations } from '../lib/equations';
 import { Icon } from './icons';
+import { WeldCutListDialog } from './WeldmentPM';
 
-function Modal({ title, children, wide }: { title: string; children: ReactNode; wide?: boolean }) {
+export function Modal({ title, children, wide }: { title: string; children: ReactNode; wide?: boolean }) {
   const close = () => setState({ dialog: null });
   return (
     <div className="modal-back" onPointerDown={(e) => e.target === e.currentTarget && getState().project.docs.length > 0 && close()}>
@@ -648,6 +649,8 @@ export function Dialogs() {
       return <MassDialog />;
     case 'equations':
       return <EquationsDialog />;
+    case 'weldCutList':
+      return <WeldCutListDialog />;
     case 'materials':
       return <MaterialsDialog />;
     case 'shortcuts':

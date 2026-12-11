@@ -41,6 +41,11 @@ const P: Record<string, string> = {
   origin: 'M12 3v18M3 12h18M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
   equations: 'M5 4h12M5 4l7 8-7 8h12M15 9h5M15 15h5',
   // sheet metal
+  weldment: 'M3 7h18v3H3zM3 14h18v3H3zM6 10v4M18 10v4M12 10l-3 4M12 10l3 4',
+  structuralMember: 'M3 16l11-9h7v4l-11 9H3zM14 7v4M14 11l-11 9M14 11h7',
+  trimExtend: 'M4 4v16M4 12h9M16 8l4 4-4 4M13 6v12',
+  endCap: 'M4 8h11v8H4zM18 6v12M15 8l3-2M15 16l3 2',
+  gusset: 'M5 4v16h16M5 9l11 11M5 9v11h11',
   sheetMetal: 'M3 15l9-5 9 5-9 5zM3 15v2l9 5 9-5v-2',
   baseFlange: 'M3 14l9-5 9 5-9 5zM3 14v1.5l9 5 9-5V14',
   tab: 'M3 14l9-5 9 5-9 5zM9 10.5l3-1.7 3 1.7-3 1.7z',

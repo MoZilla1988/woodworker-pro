@@ -72,7 +72,8 @@ export type FeatureKind =
   | 'hole'
   | 'thin'
   | 'sheetMetal'
-  | import('./sheetActions').SheetKind;
+  | import('./sheetActions').SheetKind
+  | import('./weldActions').WeldKind;
 
 export type Command =
   /** Waiting for a plane or flat face to sketch on. `then` opens a feature when the sketch is closed. */
@@ -105,7 +106,7 @@ export interface SketchSession {
 
 export type DisplayMode = 'shadedEdges' | 'shaded' | 'hiddenRemoved' | 'hiddenVisible' | 'wireframe';
 
-export type Dialog = null | 'new' | 'options' | 'designTable' | 'cutList' | 'library' | 'about' | 'shortcuts' | 'sheet' | 'materials' | 'mass' | 'equations';
+export type Dialog = null | 'new' | 'options' | 'designTable' | 'cutList' | 'library' | 'about' | 'shortcuts' | 'sheet' | 'materials' | 'mass' | 'equations' | 'weldCutList';
 
 export interface AppState {
   project: Project;
