@@ -242,9 +242,12 @@ export function loopWire(frame: Frame, loop: Loop): Wire {
 
 export function regionFace(frame: Frame, r: Region): Face {
   const k = kernel();
+  // Holes must run the opposite way round to the outline, or the kernel counts them as extra material.
+  const turn = (l: Loop) => Math.sign(polygonArea(loopPoints(l)));
+  const outer = turn(r.outer);
   return k.makeFace(
     loopWire(frame, r.outer),
-    r.holes.map((h) => loopWire(frame, h)),
+    r.holes.map((h) => (turn(h) === outer ? (k.cast(loopWire(frame, h).wrapped.Reversed()) as Wire) : loopWire(frame, h))),
   );
 }
 
