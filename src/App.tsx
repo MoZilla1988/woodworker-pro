@@ -5,7 +5,7 @@
 import { useEffect } from 'react';
 import { sketchTool, viewBus } from './app/actions';
 import { confirmCommand, deleteSelection, escapeCommand, rebuild } from './app/commands';
-import { openProject, saveProject } from './app/io';
+import { openProject, saveProject, saveProjectAs } from './app/io';
 import { activeDoc, getState, redo, setState, solveAll, undo, useApp } from './app/store';
 import { loadKernel } from './lib/kernel';
 import { CommandManager } from './ui/CommandManager';
@@ -16,6 +16,7 @@ import { DrawingSheet } from './ui/DrawingSheet';
 import { FeatureTree } from './ui/FeatureTree';
 import { Icon } from './ui/icons';
 import { DocTabs, MenuBar, StatusBar } from './ui/MenuBar';
+import { ProjectDialogs } from './ui/ProjectUI';
 import { PropertyManager } from './ui/PropertyManager';
 import { Viewport } from './view3d/Viewport';
 
@@ -41,7 +42,7 @@ function useShortcuts(): void {
       }
       if (mod && key === 's') {
         e.preventDefault();
-        saveProject();
+        void (e.shiftKey ? saveProjectAs() : saveProject());
         return;
       }
       if (mod && key === 'o') {
@@ -154,6 +155,7 @@ export default function App() {
       </div>
       <StatusBar />
       <Dialogs />
+      <ProjectDialogs />
     </div>
   );
 }

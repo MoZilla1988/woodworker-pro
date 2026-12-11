@@ -18,6 +18,7 @@ import { setDimension } from '../lib/sketch/solver';
 import { formatForInput, formatLength, parseLength, type UnitSystem } from '../lib/units';
 import { solveEquations } from '../lib/equations';
 import { Icon } from './icons';
+import { WelcomeProjects } from './ProjectUI';
 
 function Modal({ title, children, wide }: { title: string; children: ReactNode; wide?: boolean }) {
   const close = () => setState({ dialog: null });
@@ -68,6 +69,7 @@ function NewDialog() {
           ))}
         </select>
       </label>
+      {docs.length === 0 && <WelcomeProjects />}
       {docs.length > 0 && (
         <>
           <h4>Or open a document in this project</h4>
@@ -104,7 +106,7 @@ function OptionsDialog() {
       </label>
       <p className="hint">You can type either unit in any size box at any time, for example 3/4", 19mm or 1' 2 1/2.</p>
       <h4>Project name</h4>
-      <input className="wide-input" aria-label="Project name" value={project.name} onChange={(e) => commit({ ...project, name: e.target.value })} />
+      <input className="wide-input" aria-label="Project name in Options" value={project.name} onChange={(e) => commit({ ...project, name: e.target.value })} />
       <h4>Materials</h4>
       <button onClick={() => setState({ dialog: 'materials' })}>Edit the material list…</button>
     </Modal>
