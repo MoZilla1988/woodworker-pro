@@ -171,6 +171,20 @@ export interface SmPanel {
   id: Id;
   /** The sheet in its own flat coordinates. */
   slab: Shape3D;
+  /** Forming tool features pressed into this piece (louvers, lances, dimples). */
+  forms?: SmForm[];
+}
+
+/** One hit of a forming tool, in its panel's coordinates. The flat pattern keeps the sheet whole and only marks where the tool lands. */
+export interface SmForm {
+  /** The formed metal. */
+  add: Shape3D;
+  /** The flat sheet it replaces (through the thickness). */
+  remove: Shape3D;
+  /** Outline of the tool on the sheet, x y pairs (closed). */
+  outline: [number, number][];
+  centre: [number, number];
+  label: string;
 }
 
 export interface SmBend {
@@ -240,7 +254,8 @@ export function place(shape: Shape3D, f: Frame): Shape3D {
       const cols: Vec3[] = [0, 1, 2].map((j) => [m[0][j] + (j === 0 ? 1 : 0), m[1][j] + (j === 1 ? 1 : 0), m[2][j] + (j === 2 ? 1 : 0)] as Vec3);
       axis = cols.reduce((a, b) => (len(b) > len(a) ? b : a));
     }
-    out = out.rotate((angle * 180) / Math.PI, [0, 0, 0], normalize(axis)) as Shape3D;
+    // A turn too small to have an axis (rounding in a chain of frames) is no turn.
+    if (len(axis) > 1e-9) out = out.rotate((angle * 180) / Math.PI, [0, 0, 0], normalize(axis)) as Shape3D;
   }
   if (len(f.o) > 0) out = out.translate(f.o) as Shape3D;
   return out;
@@ -370,7 +385,20 @@ export function pieces(st: SmState, mode: Mode = 'display'): { id: Id; shape: Sh
   const frames = panelFrames(st, mode);
   const t = T(st);
   const out: { id: Id; shape: Shape3D; bend?: boolean }[] = [];
-  for (const p of st.panels) if (frames[p.id]) out.push({ id: p.id, shape: place(p.slab, frames[p.id]) });
+  for (const p of st.panels) {
+    if (!frames[p.id]) continue;
+    let slab = p.slab;
+    // Formed features show on the part (folded or laid flat on screen); the flat pattern for cutting leaves them out.
+    if (mode !== 'flat')
+      for (const f of p.forms ?? []) {
+        try {
+          slab = slab.cut(f.remove).fuse(f.add);
+        } catch {
+          // a form the kernel cannot join: leave the sheet plain there
+        }
+      }
+    out.push({ id: p.id, shape: place(slab, frames[p.id]) });
+  }
   for (const b of st.bends) {
     if (!frames[b.parent]) continue;
     const s = bendShape(b, t, isFoldedIn(st, mode, b));
@@ -753,7 +781,17 @@ export function splitAndBend(st0: SmState, line: LineOnPanel, spec: SplitBend): 
     if (dot(sub(mid, A), W) <= 0) return b;
     return { ...b, parent: movingId, A0: fApply(toMoving, b.A0), E: fDir(toMoving, b.E), W: fDir(toMoving, b.W) };
   });
-  st = { ...st, bends, panels: [...st.panels, { id: movingId, slab: place(movingPart, toMoving) }] };
+  // Formed features on the moving side go with it.
+  const goes = (f: SmForm) => dot(sub([f.centre[0], f.centre[1], 0], A), W) > 0;
+  const movedForms = (pan.forms ?? []).filter(goes).map((f): SmForm => {
+    const at = (q: [number, number]): [number, number] => {
+      const w = fApply(toMoving, [q[0], q[1], 0]);
+      return [w[0], w[1]];
+    };
+    return { ...f, add: place(f.add, toMoving), remove: place(f.remove, toMoving), outline: f.outline.map(at), centre: at(f.centre) };
+  });
+  st = { ...st, panels: st.panels.map((p) => (p.id === pan.id && p.forms ? { ...p, forms: p.forms.filter((f) => !goes(f)) } : p)) };
+  st = { ...st, bends, panels: [...st.panels, { id: movingId, slab: place(movingPart, toMoving), ...(movedForms.length ? { forms: movedForms } : {}) }] };
   if (!spec.jog) {
     const bend: SmBend = { id: `${spec.id}b`, parent: pan.id, child: movingId, A0: A, E, W, up: spec.up, angle: spec.angle, radius: spec.radius, ba, x0, x1, cuts: missing(0, ba), foldedCuts: [], feature: spec.feature };
     st = { ...st, bends: [...st.bends, bend] };
@@ -813,6 +851,8 @@ export interface BendLine {
 export interface FlatResult {
   shape: Shape3D | null;
   bendLines: BendLine[];
+  /** Forming tool hits: the tool's outline and centre on the blank. */
+  forms: { outline: [number, number][]; centre: [number, number]; label: string }[];
   size: { length: number; width: number };
 }
 
@@ -856,5 +896,84 @@ function makeFlat(st: SmState): FlatResult {
     const dy = bb[1][1] - bb[0][1];
     size = { length: Math.max(dx, dy), width: Math.min(dx, dy) };
   }
-  return { shape, bendLines, size };
+  const forms = st.panels.flatMap((p) => {
+    const f = frames[p.id];
+    if (!f) return [];
+    const at = (q: [number, number]): [number, number] => {
+      const w = fApply(f, [q[0], q[1], 0]);
+      return [w[0], w[1]];
+    };
+    return (p.forms ?? []).map((fm) => ({ outline: fm.outline.map(at), centre: at(fm.centre), label: fm.label }));
+  });
+  return { shape, bendLines, forms, size };
+}
+
+// ---------------------------------------------------------------- helpers for converted and lofted parts
+
+/**
+ * Make every bend exactly as wide as the sheet on both of its sides (where
+ * flanges were trimmed at corners, the bend stops too, leaving a corner relief).
+ */
+export function fitBends(st: SmState, only?: (b: SmBend) => boolean): SmState {
+  const k = kernel();
+  const t = T(st);
+  const L = 1e5;
+  const eps = Math.min(0.02, t / 10);
+  const range = (slab: Shape3D, frame: Frame, y0: number, y1: number): [number, number] | null => {
+    let hit: Shape3D;
+    try {
+      hit = slab.intersect(place(k.makeBox([-L, y0, t * 0.25], [L, y1, t * 0.75]) as Shape3D, frame));
+    } catch {
+      return null;
+    }
+    if (!hit.faces.length) return null;
+    const bb = place(hit, fInverse(frame)).boundingBox.bounds;
+    return [bb[0][0], bb[1][0]];
+  };
+  const bends = st.bends.map((b) => {
+    if (only && !only(b)) return b;
+    const parent = st.panels.find((p) => p.id === b.parent);
+    if (!parent) return b;
+    const rp = range(parent.slab, bendFlatFrame(b), -eps, 0);
+    let x0 = b.x0;
+    let x1 = b.x1;
+    if (rp) {
+      x0 = Math.max(x0, rp[0]);
+      x1 = Math.min(x1, rp[1]);
+    }
+    const child = b.child ? st.panels.find((p) => p.id === b.child) : null;
+    if (child) {
+      const rc = range(child.slab, XY, 0, eps);
+      if (rc) {
+        x0 = Math.max(x0, rc[0]);
+        x1 = Math.min(x1, rc[1]);
+      }
+    }
+    return { ...b, x0, x1: Math.max(x0, x1) };
+  });
+  return { ...st, bends };
+}
+
+/** Where two walls cross at a corner, one laps over the end of the other, with a gap (Overlap and Underlap corners). */
+export function lapWalls(st0: SmState, over: Id, under: Id, gap: number): SmState {
+  let st = st0;
+  const t = T(st);
+  const fr = panelFrames(st, 'folded');
+  if (!fr[over] || !fr[under]) return st;
+  const planes = (id: Id): { p: Vec3; n: Vec3 }[] => [
+    { p: fr[id].o, n: fr[id].n },
+    { p: fApply(fr[id], [0, 0, t]), n: fr[id].n },
+  ];
+  const oc = panelCentre(st, fr, over);
+  const uc = panelCentre(st, fr, under);
+  const dist = (pl: { p: Vec3; n: Vec3 }, c: Vec3) => Math.abs(dot(sub(c, pl.p), pl.n));
+  // The overlapping wall runs to the outside of the other one.
+  const uPl = planes(under).sort((x, y) => dist(y, oc) - dist(x, oc))[0];
+  const outward = dot(sub(oc, uPl.p), uPl.n) > 0 ? scale(uPl.n, -1) : uPl.n;
+  st = cutPanelWorld(st, fr, over, halfSpace(uPl.p, outward));
+  // The other one stops short of its inside face, leaving the gap.
+  const oPl = planes(over).sort((x, y) => dist(x, uc) - dist(y, uc))[0];
+  const toward = dot(sub(uc, oPl.p), oPl.n) > 0 ? oPl.n : scale(oPl.n, -1);
+  st = cutPanelWorld(st, fr, under, halfSpace(add(oPl.p, scale(toward, gap)), scale(toward, -1)));
+  return st;
 }

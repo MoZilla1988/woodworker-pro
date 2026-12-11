@@ -75,6 +75,10 @@ function sheetGroups(): Group[] {
       { icon: 'sheetMetal', label: 'Sheet Metal', title: 'Sheet Metal parameters: thickness, bend radius, K-factor or bend allowance, relief and gauge table', run: feat('sheetMetal'), big: true, active: on('sheetMetal') },
     ],
     [
+      { icon: 'convertSheet', label: 'Convert to Sheet Metal', title: 'Convert to Sheet Metal: turn a solid into sheet metal. Pick the fixed face and the edges to bend; the other corners are ripped open', run: feat('convertSheet'), big: true, active: on('convertSheet') },
+      { icon: 'loftedBend', label: 'Lofted-Bend', title: 'Lofted Bend: join two open profile sketches on two planes with flat faces and bends (hoppers, transitions)', run: feat('loftedBend'), big: true, active: on('loftedBend') },
+    ],
+    [
       { icon: 'edgeFlange', label: 'Edge Flange', title: 'Edge Flange: bend a wall up from one or more edges of the sheet', run: feat('edgeFlange'), big: true, active: on('edgeFlange') },
       { icon: 'miterFlange', label: 'Miter Flange', title: 'Miter Flange: run a sketched profile along one or more edges, mitred at the corners', run: feat('miterFlange'), big: true, active: on('miterFlange') },
     ],
@@ -86,11 +90,14 @@ function sheetGroups(): Group[] {
     [
       { icon: 'unfold', label: 'Unfold', title: 'Unfold: lay chosen bends flat (to cut across them), then Fold them back', run: feat('unfold'), active: on('unfold') },
       { icon: 'fold', label: 'Fold', title: 'Fold: bend unfolded bends back', run: feat('fold'), active: on('fold') },
+      { icon: 'rip', label: 'Rip', title: 'Rip: open a gap along the corner edges of a shelled part, so Insert Bends can lay it flat', run: feat('rip'), active: on('rip') },
+      { icon: 'flattenBends', label: 'Insert Bends', title: 'Insert Bends: turn a thin-walled (shelled) part into sheet metal, with a bend at every sharp corner', run: feat('insertBends'), active: on('flattenBends') },
       { icon: 'flatPattern', label: flat ? 'Exit Flatten' : 'Flatten', title: 'Flatten: show the flat pattern (the blank cut from the sheet, with bend lines); click again to fold', run: toggleFlatten, active: flat },
     ],
     [
       { icon: 'cut', label: 'Extruded Cut', title: 'Extruded Cut: cut through the sheet (tick Link to thickness)', run: feat('cut'), active: on('extrude') },
       { icon: 'hole', label: 'Hole Wizard', title: 'Hole Wizard: holes through the sheet', run: feat('hole'), active: on('hole') },
+      { icon: 'formTool', label: 'Forming Tool', title: 'Forming Tool: press a louver, lance, dimple, flange or rib into the sheet. Click a face to place each one', run: feat('formTool'), active: on('formTool') },
     ],
     [
       { icon: 'closedCorner', label: 'Closed Corner', title: 'Closed Corner: stretch flanges to close the gap where they meet (butt, overlap, underlap)', run: feat('closedCorner'), active: on('closedCorner') },

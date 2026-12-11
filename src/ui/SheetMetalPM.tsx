@@ -2,8 +2,11 @@
 
 import { featureOf, setDraft } from '../app/actions';
 import { getBuilt } from '../app/built';
+import { builtBefore, formToolName } from '../app/sheetActions';
+import { edgesAround, ripCount } from '../lib/sheetconvert';
+import { FORM_TOOLS, formToolInfo } from '../lib/sheetform';
 import { getState, setState, useApp, workPart, type Command } from '../app/store';
-import type { BendPosition, Feature, FlangePosition, Id, PartDoc, SheetMetalParams } from '../lib/doc';
+import type { BendPosition, EdgeSig, Feature, FlangePosition, FormToolKind, Id, PartDoc, SheetMetalParams } from '../lib/doc';
 import { allowanceLabel, bendAllowance, bendDeduction, GAUGE_TABLES } from '../lib/sheetmetal';
 import { formatLength, type UnitSystem } from '../lib/units';
 import { NumInput } from './LengthInput';
@@ -33,12 +36,13 @@ function Flip({ on, onChange, title = 'Reverse Direction' }: { on: boolean; onCh
 }
 
 /** The Sheet-Metal parameters: gauge table, thickness, bend radius, bend allowance and relief. */
-export function SheetParams({ p, unit, onChange }: { p: SheetMetalParams; unit: UnitSystem; onChange: (p: SheetMetalParams) => void }) {
+export function SheetParams({ p, unit, onChange, noThickness }: { p: SheetMetalParams; unit: UnitSystem; onChange: (p: SheetMetalParams) => void; noThickness?: boolean }) {
   const table = GAUGE_TABLES.find((t) => t.name === p.gaugeTable);
   const ba = bendAllowance(90, p.radius, p.thickness, p);
   const bd = bendDeduction(90, p.radius, p.thickness, p);
   return (
     <>
+      {!noThickness && (
       <Section title="Sheet Metal Gauges">
         <label className="check">
           <input type="checkbox" checked={!!table} onChange={(e) => onChange({ ...p, gaugeTable: e.target.checked ? GAUGE_TABLES[0].name : undefined, gauge: undefined })} /> Use gauge table
@@ -68,8 +72,10 @@ export function SheetParams({ p, unit, onChange }: { p: SheetMetalParams; unit: 
           </>
         )}
       </Section>
-      <Section title="Sheet Metal Parameters">
-        <NumInput label="Thickness (T1)" value={p.thickness} unit={unit} min={0.01} onChange={(v) => onChange({ ...p, thickness: v, gauge: undefined })} />
+      )}
+      <Section title={noThickness ? 'Bend Parameters' : 'Sheet Metal Parameters'}>
+        {!noThickness && <NumInput label="Thickness (T1)" value={p.thickness} unit={unit} min={0.01} onChange={(v) => onChange({ ...p, thickness: v, gauge: undefined })} />}
+        {noThickness && <div className="pm-static">Thickness: taken from the walls of the part.</div>}
         <NumInput label="Bend Radius (R1)" value={p.radius} unit={unit} min={0} onChange={(v) => onChange({ ...p, radius: v })} />
       </Section>
       <Section title="Bend Allowance">
@@ -321,10 +327,146 @@ export function SheetForm({ cmd, unit }: { cmd: Extract<Command, { t: 'feature' 
           <NumInput label="Gap distance" value={d.gap} unit={unit} min={0} onChange={(v) => set({ gap: v })} />
         </Section>
       );
+    case 'convertSheet': {
+      const before = part ? builtBefore(part, d.id) : null;
+      const rips = before?.shape && d.fixed ? ripCount(before.shape, d.fixed, d.bends) : 0;
+      const collect = () => {
+        if (!before?.shape || !d.fixed) return;
+        const around = edgesAround(before.shape, d.fixed);
+        const sigs: EdgeSig[] = before.edges.filter((e) => e.sig.kind === 'line' && around.some((l) => sameEnds(l, e.sig))).map((e) => e.sig);
+        set({ bends: sigs });
+      };
+      return (
+        <>
+          <Section title="Fixed Face">
+            <Slot name="fixed" items={d.fixed ? ['Face<1>'] : []} hint="Click the flat face that stays put" />
+            <label className="check">
+              <input type="checkbox" checked={!!d.reverse} onChange={(e) => set({ reverse: e.target.checked || undefined })} /> Reverse thickness (metal outside the solid)
+            </label>
+          </Section>
+          <Section title="Bend Edges">
+            <Slot name="bends" items={names('Edge', d.bends.length)} hint="Click the edges to bend" onRemove={(i) => set({ bends: d.bends.filter((_, j) => j !== i) })} />
+            <button className="wide" onClick={collect} disabled={!d.fixed}>
+              Collect All Bends
+            </button>
+            <Radius value={d.radius} def={d.params?.radius ?? defR} unit={unit} onChange={(v) => set({ radius: v })} />
+          </Section>
+          <Section title="Rip Edges Found (Read-only)">
+            <div className="pm-static">{rips ? `${rips} corner${rips > 1 ? 's' : ''} between the flanges will be ripped open.` : 'None yet. Corners between flanges that are not bends become rips.'}</div>
+          </Section>
+          <Section title="Corner Defaults">
+            <Seg value={d.ripKind} options={[['butt', 'Open Butt'], ['overlap', 'Overlap'], ['underlap', 'Underlap']]} onChange={(v) => set({ ripKind: v })} />
+            <NumInput label="Default gap for all rips" value={d.gap} unit={unit} min={0} onChange={(v) => set({ gap: v })} />
+          </Section>
+          {d.params && <SheetParams p={d.params} unit={unit} onChange={(params) => set({ params })} />}
+        </>
+      );
+    }
+    case 'rip':
+      return (
+        <Section title="Rip Parameters">
+          <span className="pm-label">Edges to Rip</span>
+          <Slot name="edges" items={names('Edge', d.edges.length)} hint="Click the corner edges of the shelled part" onRemove={(i) => set({ edges: d.edges.filter((_, j) => j !== i) })} />
+          <span className="pm-label">Change Direction</span>
+          <Seg value={d.direction} options={[['both', 'Both directions'], ['first', 'One wall'], ['second', 'Other wall']]} onChange={(v) => set({ direction: v })} />
+          <NumInput label="Rip Gap" value={d.gap} unit={unit} min={0.01} onChange={(v) => set({ gap: v })} autoFocus />
+          <div className="pm-note">Rip opens the corners of a shelled part. Then use Insert Bends to make it sheet metal.</div>
+        </Section>
+      );
+    case 'flattenBends':
+      return (
+        <>
+          <Section title="Bend Parameters">
+            <span className="pm-label">Fixed face or edge</span>
+            <Slot name="fixed" items={d.fixed ? ['Face<1>'] : []} hint="Click the flat face that stays put" />
+          </Section>
+          {d.params && <SheetParams p={d.params} unit={unit} onChange={(params) => set({ params })} noThickness />}
+          {!d.params && <Radius value={d.radius} def={defR} unit={unit} onChange={(v) => set({ radius: v })} />}
+          <Section title="Rip Parameters">
+            <span className="pm-label">Edges to rip (optional)</span>
+            <Slot name="rips" items={names('Edge', d.rips.length)} hint="Click corner edges to open, if they are not ripped yet" onRemove={(i) => set({ rips: d.rips.filter((_, j) => j !== i) })} />
+          </Section>
+          <div className="pm-note">Insert Bends adds Flatten-Bends and Process-Bends to the tree: the part laid flat, then bent back. Cuts put between the two are made on the flat sheet.</div>
+        </>
+      );
+    case 'processBends':
+      return <div className="pm-note">Process-Bends bends the flattened part back up. Edit Flatten-Bends to change the fixed face or the bend radius.</div>;
+    case 'loftedBend':
+      return (
+        <>
+          <Section title="Manufacturing Method">
+            <div className="pm-static">Bent: flat faces with press-brake bends between them.</div>
+          </Section>
+          <Section title="Profiles">
+            <Slot name="profiles" items={d.profileIds.map((i) => featName(part, i))} hint="Click two open profile sketches in the tree" onRemove={(i) => set({ profileIds: d.profileIds.filter((_, j) => j !== i) })} />
+            <Flip on={!!d.reverse} onChange={(v) => set({ reverse: v || undefined })} title="Reverse direction (thickness on the other side)" />
+          </Section>
+          <Section title="Faceting Options">
+            <select aria-label="Facet value type" value={d.facetBy} onChange={(e) => set({ facetBy: e.target.value as typeof d.facetBy, facetValue: e.target.value === 'count' ? 4 : e.target.value === 'chord' ? 0.5 : e.target.value === 'length' ? 10 : 15 })}>
+              <option value="count">Number of Bends</option>
+              <option value="chord">Chord Tolerance</option>
+              <option value="length">Segment Length</option>
+              <option value="angle">Segment Angle</option>
+            </select>
+            {d.facetBy === 'count' && <NumInput label="Bends per arc" kind="number" value={d.facetValue} min={1} onChange={(v) => set({ facetValue: Math.max(1, Math.round(v)) })} />}
+            {d.facetBy === 'angle' && <NumInput label="Angle" kind="angle" value={d.facetValue} min={1} onChange={(v) => set({ facetValue: v })} />}
+            {(d.facetBy === 'chord' || d.facetBy === 'length') && <NumInput label={d.facetBy === 'chord' ? 'Tolerance' : 'Length'} value={d.facetValue} unit={unit} min={0.01} onChange={(v) => set({ facetValue: v })} />}
+          </Section>
+          {d.params && <SheetParams p={d.params} unit={unit} onChange={(params) => set({ params })} />}
+          {!d.params && <Radius value={d.radius} def={defR} unit={unit} onChange={(v) => set({ radius: v })} />}
+        </>
+      );
+    case 'formTool': {
+      const sk = featureOf(part, d.sketchId);
+      const count = sk?.type === 'sketch' ? sk.points.filter((p) => p.id !== 'origin').length : 0;
+      const info = formToolInfo(d.tool);
+      const pickTool = (tool: FormToolKind) => {
+        const t = formToolInfo(tool);
+        const wasDefault = !part || d.name === formToolName(part, d.tool, d.id);
+        set({ tool, ...t.size, ...(cmd.isNew && wasDefault && part ? { name: formToolName(part, tool, d.id) } : {}) });
+      };
+      return (
+        <>
+          <Section title="Forming Tool">
+            <select aria-label="Forming tool" value={d.tool} onChange={(e) => pickTool(e.target.value as FormToolKind)}>
+              {FORM_TOOLS.map((t) => (
+                <option key={t.kind} value={t.kind}>
+                  {t.folder} / {t.label}
+                </option>
+              ))}
+            </select>
+            <div className="pm-static">{info.tip}</div>
+          </Section>
+          <Section title="Size">
+            {info.round ? (
+              <NumInput label="Diameter" value={d.diameter} unit={unit} min={0.1} onChange={(v) => set({ diameter: v })} />
+            ) : (
+              <>
+                <NumInput label="Length" value={d.length} unit={unit} min={0.1} onChange={(v) => set({ length: v })} />
+                <NumInput label="Width" value={d.width} unit={unit} min={0.1} onChange={(v) => set({ width: v })} />
+              </>
+            )}
+            <NumInput label="Height" value={d.height} unit={unit} min={0.1} onChange={(v) => set({ height: v })} />
+          </Section>
+          <Section title="Rotation Angle">
+            <NumInput label="Angle" kind="angle" value={d.rotation} min={-360} onChange={(v) => set({ rotation: v })} />
+            <Flip on={!!d.flip} onChange={(v) => set({ flip: v || undefined })} title="Flip Tool (push the other way)" />
+          </Section>
+          <Section title="Position">
+            <div className="pm-static">{count ? `${count} placed. Click a face to add more; edit the sketch to move or dimension them.` : 'Click a flat face of the sheet where each one goes.'}</div>
+          </Section>
+        </>
+      );
+    }
     default:
       return null;
   }
 }
+
+const sameEnds = (l: { a: number[]; b: number[] }, e: EdgeSig): boolean => {
+  const near = (p: number[], q: number[]) => Math.hypot(p[0] - q[0], p[1] - q[1], p[2] - q[2]) < 1e-3;
+  return (near(l.a, e.a) && near(l.b, e.b)) || (near(l.a, e.b) && near(l.b, e.a));
+};
 
 function isOpenSketch(sk: Extract<Feature, { type: 'sketch' }>): boolean {
   // Open outlines have line ends that touch only one line.
@@ -350,6 +492,12 @@ export const SHEET_TITLES: Record<string, [string, string]> = {
   flatPattern: ['flatPattern', 'Flat-Pattern'],
   breakCorner: ['breakCorner', 'Break Corner'],
   closedCorner: ['closedCorner', 'Closed Corner'],
+  convertSheet: ['convertSheet', 'Convert To Sheet Metal'],
+  rip: ['rip', 'Rip'],
+  flattenBends: ['flattenBends', 'Bends'],
+  processBends: ['processBends', 'Process-Bends'],
+  loftedBend: ['loftedBend', 'Lofted Bends'],
+  formTool: ['formTool', 'Form Tool Feature'],
 };
 
 export { getState, setState };
