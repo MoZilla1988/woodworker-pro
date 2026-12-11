@@ -17,6 +17,9 @@ import { formatLength, type UnitSystem } from '../lib/units';
 import { sketchStatus } from '../view3d/SketchLayer';
 import { DrawingPM } from './DrawingPanels';
 import { SheetForm, SHEET_TITLES } from './SheetMetalPM';
+import { MoreForm, MORE_TITLES } from './MorePM';
+import { SketchToolOptions } from './SketchToolPM';
+import { isMoreFeature } from '../lib/more';
 import { Icon } from './icons';
 import { NumInput } from './LengthInput';
 
@@ -86,6 +89,7 @@ const TITLES: Record<string, [string, string]> = {
   coordSys: ['coordSys', 'Coordinate System'],
   hole: ['hole', 'Hole Wizard'],
   ...SHEET_TITLES,
+  ...MORE_TITLES,
 };
 
 function Header({ icon, title, onOk, onCancel, okTitle }: { icon: string; title: string; onOk?: () => void; onCancel?: () => void; okTitle?: string }) {
@@ -143,6 +147,17 @@ function FeatureForm({ cmd, unit }: { cmd: Extract<Command, { t: 'feature' }>; u
               </label>
             )}
             {d.end !== 'throughAll' && !d.linkThickness && <NumInput label="Depth (D1)" value={d.depth} unit={unit} min={0.01} onChange={(v) => set({ depth: v })} autoFocus />}
+            <label className="check">
+              <input type="checkbox" checked={!!d.draft} onChange={(e) => set({ draft: e.target.checked ? 3 : undefined })} /> Draft On/Off
+            </label>
+            {!!d.draft && (
+              <>
+                <NumInput label="Draft Angle" kind="angle" value={Math.abs(d.draft)} min={0.01} onChange={(v) => set({ draft: Math.min(89, v) * (d.draft! < 0 ? -1 : 1) })} />
+                <label className="check">
+                  <input type="checkbox" checked={d.draft < 0} onChange={(e) => set({ draft: Math.abs(d.draft!) * (e.target.checked ? -1 : 1) })} /> Draft outward
+                </label>
+              </>
+            )}
           </Section>
           {d.end === 'blind' && (
             <Section title="Direction 2">
@@ -329,6 +344,7 @@ function FeatureForm({ cmd, unit }: { cmd: Extract<Command, { t: 'feature' }>; u
       );
     }
     default:
+      if (isMoreFeature(d)) return <MoreForm cmd={cmd} unit={unit} />;
       return <SheetForm cmd={cmd} unit={unit} />;
   }
 }
@@ -611,6 +627,7 @@ function SketchProperties() {
   return (
     <div className="pm">
       <Header icon="sketch" title={ids.length ? (ids.length === 1 ? (one ? `${one.type[0].toUpperCase()}${one.type.slice(1)} Properties` : 'Point') : 'Properties') : sk.name} onOk={() => exitSketch(true)} okTitle="Exit Sketch and keep it" onCancel={() => exitSketch(false)} />
+      {ids.length === 0 && <SketchToolOptions unit={unit} />}
       {ids.length === 0 && (
         <>
           <div className="pm-note">

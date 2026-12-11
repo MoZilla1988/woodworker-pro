@@ -13,6 +13,7 @@ import { instanceLabels, mateLabel } from '../lib/assembly';
 import { activeConfig, findDoc, sketchesOf, type AssemblyDoc, type Component, type DrawingDoc, type Feature, type Id, type PartDoc, type Project } from '../lib/doc';
 import { sketchStatus } from '../view3d/SketchLayer';
 import { Icon } from './icons';
+import { isSurfaceFeature } from '../lib/more';
 import { exportFlatDxf, toggleFlatten } from '../app/sheetActions';
 
 export const FEATURE_ICON = (f: Feature): string => {
@@ -192,7 +193,7 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
       items.push({ label: 'Export to DXF/DWG', icon: 'import', run: () => exportFlatDxf() });
     }
     items.push({ label: sup ? 'Unsuppress' : 'Suppress', icon: 'suppress', run: () => toggleSuppress(f.id) });
-    if (f.type === 'sketch' || f.type === 'plane') items.push({ label: f.hidden ? 'Show' : 'Hide', icon: 'eye', run: () => patchFeature(f.id, { hidden: !f.hidden }) });
+    if (f.type === 'sketch' || f.type === 'plane' || isSurfaceFeature(f)) items.push({ label: f.hidden ? 'Show' : 'Hide', icon: 'eye', run: () => patchFeature(f.id, { hidden: !f.hidden }) });
     if (f.type === 'sketch') items.push({ label: 'Normal To', icon: 'plane', run: () => viewBus.emit({ t: 'normalTo', plane: f.plane }) });
     items.push({ label: 'Rollback', icon: 'rollback', run: () => setRollback(idx(f.id)) });
     if (part.rollback !== undefined) items.push({ label: 'Roll to End', icon: 'rollback', run: () => setRollback(undefined) });

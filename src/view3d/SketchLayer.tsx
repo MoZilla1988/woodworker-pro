@@ -32,6 +32,7 @@ import {
   type PtIn,
 } from '../lib/sketch/edit';
 import { segPoints, sketchProfiles, type P2 } from '../lib/sketch/profiles';
+import { addPolygon, chamferCorner, filletCorner } from '../lib/sketch/corner';
 import { setDimension, solveSketch, type SolveResult } from '../lib/sketch/solver';
 import { formatForInput, formatLength, parseLength, type UnitSystem } from '../lib/units';
 import { pick, type Shown, type ShownSketch } from './scene';
@@ -372,6 +373,14 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
         setDraft([]);
         return;
       }
+      case 'polygon': {
+        if (all.length < 2) return setDraft(all);
+        const o = getState().sketch?.opts;
+        const made = addPolygon(sk, ptIn(a), ptIn(b), o?.sides ?? 6, o?.circumscribed ? 'circumscribed' : 'inscribed');
+        if (made) commitSketch(made[0], made[1]);
+        setDraft([]);
+        return;
+      }
       case 'spline':
         return setDraft(all);
       case 'point': {
@@ -529,6 +538,16 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
         }
         return true;
       }
+      if (tool === 'sketchFillet' || tool === 'sketchChamfer') {
+        // Click a corner: the two lines are trimmed back and joined by an arc (or a straight cut).
+        const pid = hitPoint(p);
+        const o = getState().sketch?.opts;
+        const size = tool === 'sketchFillet' ? (o?.radius ?? 10) : (o?.chamfer ?? 10);
+        const next = pid ? (tool === 'sketchFillet' ? filletCorner(sk, pid, size) : chamferCorner(sk, pid, size)) : null;
+        if (next) setSketch(next);
+        else toast(pid ? 'That size does not fit this corner. Only corners where two lines meet can be rounded; try a smaller size.' : 'Click a corner where two lines meet.');
+        return true;
+      }
       place(snapAt(p));
       return true;
     },
@@ -547,7 +566,7 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
         if (res.ok) setSketch({ ...cur, points: res.points, entities: res.entities }, false);
         return;
       }
-      if (tool !== 'select' && tool !== 'dimension' && tool !== 'trim') setCursor(snapAt(p));
+      if (!['select', 'dimension', 'trim', 'sketchFillet', 'sketchChamfer'].includes(tool)) setCursor(snapAt(p));
       else if (cursor) setCursor(null);
     },
     up(e) {
@@ -622,6 +641,13 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
         [2 * a.x - c[0], 2 * a.y - c[1]],
       ]);
     else if (tool === 'circle') ghost.push(circlePts([a.x, a.y], Math.hypot(c[0] - a.x, c[1] - a.y)));
+    else if (tool === 'polygon') {
+      const n = Math.max(3, Math.min(40, Math.round(session.opts?.sides ?? 6)));
+      const R = Math.hypot(c[0] - a.x, c[1] - a.y);
+      const a0 = Math.atan2(c[1] - a.y, c[0] - a.x);
+      ghost.push(Array.from({ length: n + 1 }, (_, i): P2 => [a.x + R * Math.cos(a0 + (i / n) * Math.PI * 2), a.y + R * Math.sin(a0 + (i / n) * Math.PI * 2)]));
+      ghost.push(circlePts([a.x, a.y], session.opts?.circumscribed ? R : R * Math.cos(Math.PI / n)));
+    }
     else if (tool === 'arc3' && b) {
       const ctr = circumcentre([a.x, a.y], [b.x, b.y], c);
       if (ctr) ghost.push(circlePts(ctr, Math.hypot(a.x - ctr[0], a.y - ctr[1])));
