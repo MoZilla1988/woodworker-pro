@@ -458,6 +458,25 @@ function buildFeature(ctx: Ctx, f: Feature): void {
     case 'plane':
       ctx.planes[f.id] = offsetFrame(planeFrame(ctx, f.base), f.offset);
       return;
+    case 'coordSys': {
+      const topo = ctx.body ? topoOf(ctx.body) : null;
+      const dirOf = (e: EdgeSig | null, def: Vec3): Vec3 => {
+        if (!e || !topo) return def;
+        const i = bestMatch(topo.edges, (x) => edgeScore(e, x.sig));
+        if (i < 0) throw new Error('An edge of the coordinate system is gone.');
+        // Point away from the origin, as SolidWorks does for an edge picked near the origin.
+        const { a, b } = topo.edges[i].sig;
+        const o = f.origin ?? [0, 0, 0];
+        return len(sub(a, o)) <= len(sub(b, o)) ? normalize(sub(b, a)) : normalize(sub(a, b));
+      };
+      const x = dirOf(f.x, [1, 0, 0]);
+      let y = dirOf(f.y, [0, 1, 0]);
+      y = sub(y, scale(x, dot(y, x)));
+      if (len(y) < 1e-6) y = Math.abs(x[1]) < 0.9 ? sub([0, 1, 0], scale(x, x[1])) : sub([0, 0, 1], scale(x, x[2]));
+      y = normalize(y);
+      ctx.planes[f.id] = { o: f.origin ?? [0, 0, 0], x, y, n: cross(x, y) };
+      return;
+    }
     case 'import': {
       const s = k.deserializeShape(f.brep) as Shape3D;
       apply(ctx, f, s, 'boss');

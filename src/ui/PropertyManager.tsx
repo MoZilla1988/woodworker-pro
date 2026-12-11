@@ -83,6 +83,7 @@ const TITLES: Record<string, [string, string]> = {
   linearPattern: ['lpattern', 'Linear Pattern'],
   circularPattern: ['cpattern', 'Circular Pattern'],
   plane: ['plane', 'Plane'],
+  coordSys: ['coordSys', 'Coordinate System'],
   hole: ['hole', 'Hole Wizard'],
   ...SHEET_TITLES,
 };
@@ -284,6 +285,15 @@ function FeatureForm({ cmd, unit }: { cmd: Extract<Command, { t: 'feature' }>; u
           <label className="check">
             <input type="checkbox" checked={d.offset < 0} onChange={(e) => set({ offset: e.target.checked ? -Math.abs(d.offset) : Math.abs(d.offset) })} /> Flip offset
           </label>
+        </Section>
+      );
+    case 'coordSys':
+      return (
+        <Section title="Selections">
+          <Slot name="origin" items={[d.origin ? 'Vertex<1>' : 'Origin']} hint="Click a corner for the origin (default: the part origin)" />
+          <Slot name="x" items={d.x ? ['Edge<1>'] : []} hint="X axis: click a straight edge (default: model X)" />
+          <Slot name="y" items={d.y ? ['Edge<2>'] : []} hint="Y axis: click a straight edge (default: model Y)" />
+          <p className="hint">Use it in Mass Properties to report the centre of mass from this point.</p>
         </Section>
       );
     case 'hole': {

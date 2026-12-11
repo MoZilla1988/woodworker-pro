@@ -141,6 +141,14 @@ export function handlePick(sel: Sel | null, additive: boolean): void {
           if (plane) setDraft({ base: plane });
           return;
         }
+        case 'coordSys':
+          if (sel.k === 'geo' && sel.ref.t === 'vertex') setDraft({ origin: sel.ref.p }, 'x');
+          else if (sel.k === 'geo' && sel.ref.t === 'origin') setDraft({ origin: null }, 'x');
+          else if (edge?.kind === 'line') {
+            if (cmd.slot === 'y') setDraft({ y: edge }, 'origin');
+            else setDraft({ x: edge }, 'y');
+          }
+          return;
         case 'linearPattern':
           if (cmd.slot === 'dir' && edge?.kind === 'line') setDraft({ dir: edge }, 'features');
           else if (sel.k === 'feature') treePick(sel.id);

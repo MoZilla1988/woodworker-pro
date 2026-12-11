@@ -68,6 +68,7 @@ export type FeatureKind =
   | 'linearPattern'
   | 'circularPattern'
   | 'plane'
+  | 'coordSys'
   | 'hole'
   | 'thin'
   | 'sheetMetal'

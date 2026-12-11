@@ -35,6 +35,7 @@ const P: Record<string, string> = {
   lpattern: 'M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM15 15h6v6h-6z',
   cpattern: 'M12 5m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M5 14m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M19 14m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M12 20m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0',
   plane: 'M3 16l6-9h12l-6 9z',
+  coordSys: 'M6 18V5M6 18h13M6 18l-4 4M4 7l2-2 2 2M17 16l2 2-2 2',
   hole: 'M12 12m-8 0a8 8 0 1 0 16 0a8 8 0 1 0-16 0M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
   thin: 'M4 18V8l8-4 8 4v10M7 18V10l5-2.5 5 2.5v8',
   origin: 'M12 3v18M3 12h18M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0',

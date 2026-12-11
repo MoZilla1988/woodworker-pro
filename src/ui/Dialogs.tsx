@@ -9,9 +9,11 @@ import { addHardware, exportCutList } from '../app/io';
 import { activeDoc, commit, commitDoc, getState, setState, useApp, workPart } from '../app/store';
 import { instances } from '../lib/assembly';
 import { bomRows, cutSummary } from '../lib/bom';
-import { partDimensions, type Feature, type Id, type Material, type PartDoc, type SheetSize } from '../lib/doc';
+import { densityOf, materialFor, partDimensions, type Feature, type Id, type Material, type PartDoc, type SheetSize } from '../lib/doc';
 import { HARDWARE } from '../lib/hardware';
-import { faceArea } from '../lib/measure';
+import { faceArea, meshMass } from '../lib/measure';
+import { add, qRotate, type Quat, type Vec3 } from '../lib/quat';
+import { fLocal } from '../lib/sheetmetal';
 import { setDimension } from '../lib/sketch/solver';
 import { formatForInput, formatLength, parseLength, type UnitSystem } from '../lib/units';
 import { solveEquations } from '../lib/equations';
@@ -422,31 +424,83 @@ function EquationsDialog() {
 function MassDialog() {
   const project = useApp((s) => s.project);
   const unit = useApp((s) => s.unit);
+  const [csys, setCsys] = useState('');
   const doc = activeDoc();
-  const solids = doc?.kind === 'part' ? [getBuilt(doc)] : doc?.kind === 'assembly' ? instances(project, doc).map((i) => getBuilt(i.part, i.configId)) : [];
+  const items =
+    doc?.kind === 'part'
+      ? [{ part: doc, built: getBuilt(doc), pose: null as null | { pos: Vec3; quat: Quat } }]
+      : doc?.kind === 'assembly'
+        ? instances(project, doc).map((i) => ({ part: i.part, built: getBuilt(i.part, i.configId), pose: i.pose as { pos: Vec3; quat: Quat } }))
+        : [];
   let volume = 0;
   let area = 0;
-  for (const b of solids) {
-    if (!b) continue;
-    volume += b.volume;
-    for (let i = 0; i < b.faces.length; i++) area += faceArea(b, i);
+  let mass = 0;
+  let massKnown = true;
+  const moment: Vec3 = [0, 0, 0];
+  for (const { part, built, pose } of items) {
+    if (!built) continue;
+    volume += built.volume;
+    for (let i = 0; i < built.faces.length; i++) area += faceArea(built, i);
+    const density = densityOf(materialFor(project, part.material));
+    if (density === undefined) massKnown = false;
+    const m = built.volume * 1e-9 * (density ?? 0);
+    mass += m;
+    let c = meshMass(built.positions, built.indices).centre;
+    if (pose) c = add(pose.pos, qRotate(pose.quat, c));
+    for (let k = 0; k < 3; k++) moment[k] += c[k] * (density === undefined ? built.volume : m);
   }
+  const total = massKnown && mass > 0 ? mass : volume;
+  let centre: Vec3 = total > 0 ? [moment[0] / total, moment[1] / total, moment[2] / total] : [0, 0, 0];
+  const systems = doc?.kind === 'part' ? doc.features.filter((f) => f.type === 'coordSys') : [];
+  const frame = csys && doc?.kind === 'part' ? getBuilt(doc)?.planes[csys] : undefined;
+  if (frame) centre = fLocal(frame, centre);
   const box = doc?.kind === 'part' ? getBuilt(doc)?.bbox : null;
+  const len3 = (v: Vec3) => v.map((x) => formatLength(x, unit)).join(', ');
   return (
     <Modal title={`Mass Properties: ${doc?.name ?? ''}`}>
+      {systems.length > 0 && (
+        <label className="pm-row">
+          Output coordinate system{' '}
+          <select value={csys} onChange={(e) => setCsys(e.target.value)}>
+            <option value="">-- default --</option>
+            {systems.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
       <table className="readings">
         <tbody>
+          {doc?.kind === 'part' && (
+            <tr>
+              <td>Material</td>
+              <td>
+                {doc.material}
+                {massKnown ? ` (${densityOf(materialFor(project, doc.material))} kg/m³)` : ''}
+              </td>
+            </tr>
+          )}
+          <tr>
+            <td>Mass</td>
+            <td>{massKnown ? (unit === 'in' ? `${(mass * 2.20462).toFixed(3)} pounds` : `${mass.toFixed(3)} kilograms`) : 'Set a density in Tools > Materials'}</td>
+          </tr>
           <tr>
             <td>Volume</td>
             <td>{unit === 'in' ? `${(volume / 16387.064).toFixed(3)} cubic inches` : `${volume.toFixed(1)} cubic millimetres`}</td>
           </tr>
           <tr>
-            <td>Board feet</td>
-            <td>{(volume / (25.4 ** 3 * 144)).toFixed(3)}</td>
-          </tr>
-          <tr>
             <td>Surface area</td>
             <td>{unit === 'in' ? `${(area / 645.16).toFixed(2)} square inches` : `${area.toFixed(1)} square millimetres`}</td>
+          </tr>
+          <tr>
+            <td>Centre of mass (X, Y, Z)</td>
+            <td data-testid="com">{len3(centre)}</td>
+          </tr>
+          <tr>
+            <td>Board feet</td>
+            <td>{(volume / (25.4 ** 3 * 144)).toFixed(3)}</td>
           </tr>
           {box && (
             <tr>
@@ -459,12 +513,14 @@ function MassDialog() {
           {doc?.kind === 'assembly' && (
             <tr>
               <td>Parts</td>
-              <td>{solids.length}</td>
+              <td>{items.length}</td>
             </tr>
           )}
         </tbody>
       </table>
-      <p className="hint">Weight is left out on purpose: this app does not keep material densities.</p>
+      <p className="hint">
+        Mass uses each material's density (Tools &gt; Materials). Centre of mass is measured from {frame ? systems.find((f) => f.id === csys)?.name : 'the origin'}.
+      </p>
     </Modal>
   );
 }
@@ -486,6 +542,7 @@ function MaterialsDialog() {
             <th>Name</th>
             <th>Bought as</th>
             <th>Colour</th>
+            <th>Density (kg/m³)</th>
           </tr>
         </thead>
         <tbody>
@@ -502,6 +559,16 @@ function MaterialsDialog() {
               </td>
               <td>
                 <input type="color" value={m.color} aria-label="Colour" onChange={(e) => set(i, { color: e.target.value })} />
+              </td>
+              <td>
+                <input
+                  type="number"
+                  min={0}
+                  aria-label="Density"
+                  style={{ width: 80 }}
+                  value={densityOf(m) ?? ''}
+                  onChange={(e) => set(i, { density: e.target.value === '' ? undefined : Math.max(0, Number(e.target.value)) })}
+                />
               </td>
             </tr>
           ))}

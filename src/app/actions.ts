@@ -293,6 +293,7 @@ const FEATURE_TAB_SLOT: Record<string, string> = {
   linearPattern: 'dir',
   circularPattern: 'axis',
   plane: 'base',
+  coordSys: 'origin',
   sweep: 'profile',
   loft: 'profiles',
   hole: 'positions',
@@ -389,6 +390,9 @@ export function startFeature(kind: FeatureKind): void {
       break;
     case 'plane':
       draft = { type: 'plane', id, name: featureName(part, 'plane'), base: planeFromSelection(s.sel) ?? { kind: 'std', which: 'top' }, offset: 10 };
+      break;
+    case 'coordSys':
+      draft = { type: 'coordSys', id, name: featureName(part, 'coordSys'), origin: null, x: null, y: null };
       break;
     case 'hole':
       draft = { type: 'hole', id, name: featureName(part, 'hole'), sketchId: '', kind: 'simple', diameter: 5, depth: 10 };

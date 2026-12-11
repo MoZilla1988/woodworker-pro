@@ -60,6 +60,7 @@ function featureGroups(): Group[] {
     [
       { icon: 'shell', label: 'Shell', title: 'Shell: hollow the part, leaving walls of a set thickness', run: feat('shell'), active: on('shell') },
       { icon: 'plane', label: 'Reference Geometry: Plane', title: 'Plane: a new plane at a distance from a plane or face, to sketch on', run: feat('plane'), active: on('plane') },
+      { icon: 'coordSys', label: 'Coordinate System', title: 'Coordinate System: a reference origin and axes, for mass properties and measuring', run: feat('coordSys'), active: on('coordSys') },
     ],
   ];
 }
@@ -157,7 +158,7 @@ function evaluateGroups(): Group[] {
   const g: Group[] = [
     [
       { icon: 'measure', label: 'Measure', title: 'Measure: sizes, distances and angles', run: startMeasure, big: true, active: s.cmd?.t === 'measure' },
-      { icon: 'mass', label: 'Mass Properties', title: 'Mass Properties: volume, surface area and overall size', run: () => setState({ dialog: 'mass' }), big: true },
+      { icon: 'mass', label: 'Mass Properties', title: 'Mass Properties: mass, volume, surface area and centre of mass', run: () => setState({ dialog: 'mass' }), big: true },
     ],
     [
       { icon: 'cutlist', label: 'Cut List', title: 'Cut List: every part with its finished size and material', run: () => setState({ dialog: 'cutList' }), big: true },

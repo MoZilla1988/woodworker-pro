@@ -16,7 +16,28 @@ export interface Material {
   name: string;
   kind: StockKind;
   color: string;
+  /** Density in kg/m³, for the weight in Mass Properties (optional). */
+  density?: number;
 }
+
+/** Typical densities (kg/m³) for the built-in materials, used when a material has none set. */
+export const TYPICAL_DENSITY: Record<string, number> = {
+  '3/4" Plywood': 600,
+  '1/2" Plywood': 600,
+  '1/4" Plywood': 600,
+  '18mm Baltic Birch': 680,
+  'White Oak': 770,
+  Walnut: 640,
+  'Hard Maple': 705,
+  Cherry: 560,
+  Pine: 500,
+  Steel: 7850,
+  Brass: 8500,
+  'Stainless Steel': 8000,
+  Aluminum: 2700,
+};
+
+export const densityOf = (m: Material): number | undefined => m.density ?? TYPICAL_DENSITY[m.name];
 
 export const DEFAULT_MATERIALS: Material[] = [
   { name: '3/4" Plywood', kind: 'sheet', color: '#e3c99a' },
@@ -30,6 +51,8 @@ export const DEFAULT_MATERIALS: Material[] = [
   { name: 'Pine', kind: 'solid', color: '#e9cf8f' },
   { name: 'Steel', kind: 'solid', color: '#b9bec4' },
   { name: 'Brass', kind: 'solid', color: '#c9a94f' },
+  { name: 'Aluminum', kind: 'sheet', color: '#d4d8dd' },
+  { name: 'Stainless Steel', kind: 'sheet', color: '#c6cacf' },
 ];
 
 // ---------------------------------------------------------------- geometry references
@@ -262,6 +285,16 @@ export interface PlaneFeature extends FeatBase {
   offset: number;
 }
 
+/** Reference Geometry: Coordinate System, for reporting mass properties and measurements from a chosen corner. */
+export interface CoordSysFeature extends FeatBase {
+  type: 'coordSys';
+  /** A corner of the part; null = the part origin. */
+  origin: Vec3 | null;
+  /** Edges giving the X and Y directions; null = the part's own. */
+  x: EdgeSig | null;
+  y: EdgeSig | null;
+}
+
 export type HoleKind = 'simple' | 'counterbore' | 'countersink';
 
 /** Hole Wizard: holes at every sketch point of a sketch on a face. */
@@ -463,6 +496,7 @@ export type Feature =
   | LinearPatternFeature
   | CircularPatternFeature
   | PlaneFeature
+  | CoordSysFeature
   | HoleFeature
   | ImportFeature;
 
@@ -793,6 +827,7 @@ const FEATURE_BASE: Record<string, string> = {
   flatPattern: 'Flat-Pattern',
   breakCorner: 'Break-Corner',
   closedCorner: 'Closed Corner',
+  coordSys: 'Coordinate System',
 };
 
 export function featureName(part: PartDoc, type: FeatureType | 'tab', op?: 'boss' | 'cut', thin?: boolean): string {
