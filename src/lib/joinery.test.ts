@@ -5,6 +5,7 @@ import { solveAssembly, type GetBuilt } from './assembly';
 import { bomRows, cutListCsv, partSize } from './bom';
 import { buildPart, type BuiltPart } from './build';
 import { newAssembly, newId, newPart, newProject, type AssemblyDoc, type Component, type PartDoc, type Project } from './doc';
+import { projectView } from './drawingView';
 import { interferences } from './interference';
 import { baseBuilder, evalJoint, joineryNote, jointHardware, shouldSwap, syncJoints, type Joint, type JointKind, type JointParams } from './joinery';
 import { addDim, addRectangle, emptySketch, ORIGIN } from './sketch/edit';
@@ -332,6 +333,19 @@ describe('joints with mates and the cut list', () => {
       expect(asmOf(p, asm.id).components[1].pos[0]).toBeCloseTo(18, 6);
       expect(vol(p, s.shelfId)).toBeCloseTo(573 * 18 * 300, 0);
     }
+  });
+
+  it('shows in drawing views of the part and of the assembly', () => {
+    const s = sideAndShelf('dado');
+    const before = projectView(s.project, { model: s.sideId, orient: 'right' }, getBuilt);
+    const p = syncJoints(s.project, getBase);
+    // Looking at the inner face of the side, the dado adds its two long edges.
+    const after = projectView(p, { model: s.sideId, orient: 'right' }, getBuilt);
+    expect(after.visible.length + after.hidden.length).toBeGreaterThan(before.visible.length + before.hidden.length);
+    // In the assembly, the shelf end inside the dado shows as hidden lines from the front.
+    const asmBefore = projectView(s.project, { model: s.asmId, orient: 'front' }, getBuilt);
+    const asmAfter = projectView(p, { model: s.asmId, orient: 'front' }, getBuilt);
+    expect(asmAfter.hidden.length).toBeGreaterThan(asmBefore.hidden.length);
   });
 
   it('lists the joinery in the cut list', () => {
