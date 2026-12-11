@@ -270,12 +270,12 @@ export function exitSketch(keep: boolean): void {
   const tab = s.context ? 'Assembly' : 'Features';
   if (!keep || (empty && isNew)) {
     // Put the part back the way it was, without an undo step.
-    setState({ project: replaceDoc(s.project, ses.before), sketch: null, sel: [], cmd: null, tab });
+    setState({ project: replaceDoc(s.project, ses.before), sketch: null, sel: [], cmd: null, tab, leftTab: 'tree' });
     return;
   }
   // One undo step for the whole sketch session.
   setState({ project: replaceDoc(s.project, ses.before), sketch: null, cmd: null });
-  commit(replaceDoc(getState().project, part), { sel: [{ k: 'feature', id: ses.sketchId }], tab });
+  commit(replaceDoc(getState().project, part), { sel: [{ k: 'feature', id: ses.sketchId }], tab, leftTab: 'tree' });
   if (ses.then) {
     startFeature(ses.then);
     // Like SolidWorks, turn the view so the depth of the new feature can be seen.

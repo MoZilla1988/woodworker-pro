@@ -504,6 +504,8 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
         }
         const additive = e.shiftKey || e.ctrlKey || e.metaKey;
         if (!selIds.has(id) || additive) select({ k: 'sk', id }, additive);
+        // Like SolidWorks, picking sketch items shows their PropertyManager (existing and possible relations).
+        if (getState().leftTab !== 'pm') setState({ leftTab: 'pm' });
         const ent = eid ? sk.entities.find((x) => x.id === eid) : null;
         const ids = pid ? [pid] : ent ? entityPoints(ent) : [];
         drag.current = { ids, start: p, orig: new Map(ids.map((i) => [i, pointAt(i)])), moved: false, base: sk };

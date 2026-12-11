@@ -440,12 +440,13 @@ function MassDialog() {
   for (const { part, built, pose } of items) {
     if (!built) continue;
     volume += built.volume;
-    for (let i = 0; i < built.faces.length; i++) area += faceArea(built, i);
+    if (built.area !== undefined) area += built.area;
+    else for (let i = 0; i < built.faces.length; i++) area += faceArea(built, i);
     const density = densityOf(materialFor(project, part.material));
     if (density === undefined) massKnown = false;
     const m = built.volume * 1e-9 * (density ?? 0);
     mass += m;
-    let c = meshMass(built.positions, built.indices).centre;
+    let c = built.centre ?? meshMass(built.positions, built.indices).centre;
     if (pose) c = add(pose.pos, qRotate(pose.quat, c));
     for (let k = 0; k < 3; k++) moment[k] += c[k] * (density === undefined ? built.volume : m);
   }
@@ -455,7 +456,8 @@ function MassDialog() {
   const frame = csys && doc?.kind === 'part' ? getBuilt(doc)?.planes[csys] : undefined;
   if (frame) centre = fLocal(frame, centre);
   const box = doc?.kind === 'part' ? getBuilt(doc)?.bbox : null;
-  const len3 = (v: Vec3) => v.map((x) => formatLength(x, unit)).join(', ');
+  // Millimetres here go to 2 decimal places, like SolidWorks' MMGS mass properties.
+  const len3 = (v: Vec3) => (unit === 'in' ? v.map((x) => formatLength(x, unit)).join(', ') : `${v.map((x) => (Math.abs(x) < 0.005 ? 0 : x).toFixed(2)).join(', ')} mm`);
   return (
     <Modal title={`Mass Properties: ${doc?.name ?? ''}`}>
       {systems.length > 0 && (
@@ -484,15 +486,15 @@ function MassDialog() {
           )}
           <tr>
             <td>Mass</td>
-            <td>{massKnown ? (unit === 'in' ? `${(mass * 2.20462).toFixed(3)} pounds` : `${mass.toFixed(3)} kilograms`) : 'Set a density in Tools > Materials'}</td>
+            <td>{massKnown ? (unit === 'in' ? `${(mass * 2.20462).toFixed(3)} pounds` : `${(mass * 1000).toFixed(2)} grams`) : 'Set a density in Tools > Materials'}</td>
           </tr>
           <tr>
             <td>Volume</td>
-            <td>{unit === 'in' ? `${(volume / 16387.064).toFixed(3)} cubic inches` : `${volume.toFixed(1)} cubic millimetres`}</td>
+            <td>{unit === 'in' ? `${(volume / 16387.064).toFixed(3)} cubic inches` : `${volume.toFixed(2)} cubic millimetres`}</td>
           </tr>
           <tr>
             <td>Surface area</td>
-            <td>{unit === 'in' ? `${(area / 645.16).toFixed(2)} square inches` : `${area.toFixed(1)} square millimetres`}</td>
+            <td>{unit === 'in' ? `${(area / 645.16).toFixed(2)} square inches` : `${area.toFixed(2)} square millimetres`}</td>
           </tr>
           <tr>
             <td>Centre of mass (X, Y, Z)</td>

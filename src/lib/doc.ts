@@ -32,6 +32,7 @@ export const TYPICAL_DENSITY: Record<string, number> = {
   Cherry: 560,
   Pine: 500,
   Steel: 7850,
+  'Alloy Steel': 7700,
   Brass: 8500,
   'Stainless Steel': 8000,
   Aluminum: 2700,
@@ -50,6 +51,7 @@ export const DEFAULT_MATERIALS: Material[] = [
   { name: 'Cherry', kind: 'solid', color: '#b36f45' },
   { name: 'Pine', kind: 'solid', color: '#e9cf8f' },
   { name: 'Steel', kind: 'solid', color: '#b9bec4' },
+  { name: 'Alloy Steel', kind: 'solid', color: '#a9afb6' },
   { name: 'Brass', kind: 'solid', color: '#c9a94f' },
   { name: 'Aluminum', kind: 'sheet', color: '#d4d8dd' },
   { name: 'Stainless Steel', kind: 'sheet', color: '#c6cacf' },
@@ -249,6 +251,10 @@ export interface FilletFeature extends FeatBase {
 export interface ChamferFeature extends FeatBase {
   type: 'chamfer';
   distance: number;
+  /** Angle-Distance chamfer: the angle in degrees (missing or 45 = an even bevel). */
+  angle?: number;
+  /** Angle-Distance: measure the distance on the other face. */
+  flip?: boolean;
   edges: EdgeSig[];
 }
 

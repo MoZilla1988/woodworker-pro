@@ -105,6 +105,53 @@ describe('buildPart', () => {
     expect(b.volume).toBeCloseTo(before - (4 * 4 * 100) / 2, 0);
   });
 
+  it('chamfers the end of a bore 2 x 30 degrees (Angle-Distance), measured on the flat end face', () => {
+    let p = box();
+    const top = buildPart(p).faces.find((f) => f.sig.n[1] > 0.99)!;
+    let sk = emptySketch('skc', 'Sketch2', { kind: 'face', sig: top.sig });
+    [sk] = addCircle(sk, { x: 50, y: -50 }, 20);
+    p = push(p, sk);
+    p = push(p, { type: 'extrude', id: 'cut', name: 'Cut-Extrude1', op: 'cut', sketchId: 'skc', end: 'throughAll', depth: 10 });
+    const plain = buildPart(p);
+    const rim = plain.edges.find((e) => e.circle && Math.abs(e.circle.r - 20) < 1e-6 && Math.abs(e.circle.c[1] - top.sig.p[1]) < 1e-6)!;
+    // What a bevel takes away: a cone frustum less the bore inside it.
+    const bevel = (radial: number, axial: number) => (Math.PI * axial * ((20 + radial) ** 2 + (20 + radial) * 20 + 400)) / 3 - Math.PI * 400 * axial;
+    const short = 2 * Math.tan(Math.PI / 6);
+    const b = buildPart(push(p, { type: 'chamfer', id: 'ch', name: 'Chamfer1', distance: 2, angle: 30, edges: [rim.sig] }));
+    expect(b.errors).toEqual({});
+    expect(plain.volume - b.volume).toBeCloseTo(bevel(2, short), 2);
+    const f = buildPart(push(p, { type: 'chamfer', id: 'ch', name: 'Chamfer1', distance: 2, angle: 30, flip: true, edges: [rim.sig] }));
+    expect(f.errors).toEqual({});
+    expect(plain.volume - f.volume).toBeCloseTo(bevel(short, 2), 2);
+    // Exact centre of mass comes from the kernel.
+    expect(plain.centre?.[0]).toBeCloseTo(50, 6);
+  });
+
+  it('extrudes a ring from two concentric circles, and cuts a ring groove', () => {
+    let p = part();
+    let sk = emptySketch('ring', 'Sketch1', { kind: 'std', which: 'front' });
+    let c: string;
+    [sk, c] = addCircle(sk, { x: 0, y: 0, id: ORIGIN }, 30);
+    void c;
+    [sk] = addCircle(sk, { x: 0, y: 0, id: ORIGIN }, 20);
+    p = push(p, sk);
+    p = push(p, { type: 'extrude', id: 'ex', name: 'Boss-Extrude1', op: 'boss', sketchId: 'ring', end: 'blind', depth: 10 });
+    const b = buildPart(p);
+    expect(b.errors).toEqual({});
+    expect(b.volume).toBeCloseTo(Math.PI * (900 - 400) * 10, 3);
+    // A ring cut into a solid bar leaves the middle standing.
+    let q = part();
+    let bar = emptySketch('bar', 'Sketch1', { kind: 'std', which: 'front' });
+    [bar] = addCircle(bar, { x: 0, y: 0, id: ORIGIN }, 30);
+    q = push(q, bar);
+    q = push(q, { type: 'extrude', id: 'ex', name: 'Boss-Extrude1', op: 'boss', sketchId: 'bar', end: 'blind', depth: 50 });
+    q = push(q, { ...sk, id: 'groove', name: 'Sketch2', entities: sk.entities.map((e, i) => (e.type === 'circle' ? { ...e, r: i === 0 ? 30 : 20 } : e)) });
+    q = push(q, { type: 'extrude', id: 'cut', name: 'Cut-Extrude1', op: 'cut', sketchId: 'groove', end: 'blind', depth: 10, flip: true });
+    const g = buildPart(q);
+    expect(g.errors).toEqual({});
+    expect(g.volume).toBeCloseTo(Math.PI * 900 * 50 - Math.PI * (900 - 400) * 10, 3);
+  });
+
   it('revolves a profile about a centerline', () => {
     let p = part();
     let sk = emptySketch('sk', 'Sketch1', { kind: 'std', which: 'front' });
