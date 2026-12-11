@@ -6,6 +6,7 @@ import { STD_FRAMES } from '../lib/frames';
 import { formatLength } from '../lib/units';
 import { weldMembers, weldPieces, type WeldMember } from '../lib/weldbuild';
 import { libraryProfile, memberAt, memberEndAt, weldCutList, weldCutListCsv, WELD_TYPES, type WeldCutRow, type WeldFeature, type WeldmentFeature, type WeldProfile } from '../lib/weldment';
+import { viewBus } from './actions';
 import { getBuilt } from './built';
 import { commitDoc, getState, toast, workPart, type Sel } from './store';
 
@@ -87,6 +88,8 @@ export function finishWeldFeature(part: PartDoc, draft: Feature): PartDoc {
     const want = draft.profile.std === 'wood' ? 'Pine' : 'Steel';
     // A new part starts as plywood, which no tube or 2x4 is made of.
     if (first && mat?.kind === 'sheet' && s.project.materials.some((m) => m.name === want)) next = { ...next, material: want };
+    // The first members of an empty part: bring the whole frame into view.
+    if (!getBuilt(part)?.shape) setTimeout(() => viewBus.emit({ t: 'fit' }), 60);
   }
   return next;
 }
@@ -151,6 +154,13 @@ export function weldMarks(d: Feature, path: Id[]): Sel[] {
   if (d.type === 'gusset') return faces(d.faces);
   if (d.type === 'trimExtend' && d.boundary?.t === 'face') return faces([d.boundary.sig]);
   return [];
+}
+
+/** Weldment commands that want flat faces: thin members make faces hard to hit between their edges, so edges and corners are left out. */
+export function weldFilter(cmd: { t: string; draft?: Feature; slot?: string } | null): 'face' | undefined {
+  if (cmd?.t !== 'feature' || !cmd.draft) return undefined;
+  const t = cmd.draft.type;
+  return t === 'gusset' || t === 'endCap' || t === 'trimExtend' ? 'face' : undefined;
 }
 
 export const isWeldDraft = (f: Feature): f is WeldFeature => (WELD_KINDS as string[]).includes(f.type);

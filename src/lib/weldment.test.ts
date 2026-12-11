@@ -179,10 +179,10 @@ describe('weldment solids', () => {
   });
 
   it('wood profiles work the same way: a mitred face frame from 3/4 x 2 stock', () => {
-    const b = buildPart(frame({ profile: libraryProfile('wood', 'faceFrame', '3/4 x 2'), angle: 90 }));
+    const b = buildPart(frame({ profile: libraryProfile('wood', 'faceFrame', '3/4 x 2') }));
     ok(b);
     const s = size(b);
-    // Turned 90 degrees the 2 inch face lies in the sketch plane.
+    // The 2 inch face lies in the sketch plane.
     expect(s[0]).toBeCloseTo(600 + 50.8, 3);
     expect(s[1]).toBeCloseTo(19.05, 3);
     expect(weldCutList(weldPieces(b.weld))[0].description).toBe('FACE FRAME 3/4 x 2');

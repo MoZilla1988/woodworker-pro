@@ -14,6 +14,7 @@ import { findAssembly, findDoc, type Frame, type Project } from '../lib/doc';
 import { STD_FRAMES, to3 } from '../lib/frames';
 import { qFromAxisAngle, qMul, qNormalize, qRotate, type Quat, type Vec3 } from '../lib/quat';
 import { formatLength } from '../lib/units';
+import { weldFilter } from '../app/weldActions';
 import { ClosedSketch, OriginMark, PartView, PlaneView } from './Model';
 import { computeShown, pick, type Hit, type Shown } from './scene';
 import { SketchLayer, type SketchHandlers } from './SketchLayer';
@@ -280,7 +281,7 @@ export function Viewport() {
       drag.current = { ...base, mode: 'handle' };
       return;
     }
-    const hit = pick(api, shown, e.clientX, e.clientY, { filter: state.filter });
+    const hit = pick(api, shown, e.clientX, e.clientY, { filter: weldFilter(state.cmd) ?? state.filter });
     if (isAssembly && hit?.part && (!cmd || cmd.t === 'move')) {
       const comp = findAssembly(project, active)?.components.find((c) => c.id === hit.part!.path[0]);
       if (comp) {
@@ -322,7 +323,7 @@ export function Viewport() {
           const s = getState();
           // While sketching only show hover for the dimension tool (it can pick model edges).
           if (s.sketch && s.sketch.tool !== 'dimension') return setHover(null);
-          const hit = pick(api, shownRef.current, x, y, { filter: s.sketch ? 'edge' : s.filter, solidsOnly: !!s.sketch });
+          const hit = pick(api, shownRef.current, x, y, { filter: s.sketch ? 'edge' : (weldFilter(s.cmd) ?? s.filter), solidsOnly: !!s.sketch });
           setHover((prev) => (hit ? (prev && sameSel(prev, hit.sel) ? prev : hit.sel) : null));
         });
       return;

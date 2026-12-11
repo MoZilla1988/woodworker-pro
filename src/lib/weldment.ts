@@ -649,8 +649,11 @@ function rawRegion(p: WeldProfile): Region {
         ]),
       );
     }
+    case 'faceFrame':
+      // The wide face lies in the sketch plane, the way a face frame is drawn.
+      return solid(roundRect(d('h'), d('w'), 0));
     default: {
-      // Boards: lumber, face frame stock, flat bar.
+      // Boards: lumber and flat bar.
       return solid(roundRect(d('w'), d('h'), 0));
     }
   }
