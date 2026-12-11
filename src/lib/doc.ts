@@ -724,6 +724,8 @@ export interface Project {
   name: string;
   materials: Material[];
   docs: Doc[];
+  /** Sheet nesting choices (Tools > Sheet Layout): kerf, sheet sizes, grain. */
+  nesting?: import('./nesting').NestSettings;
 }
 
 let counter = 0;

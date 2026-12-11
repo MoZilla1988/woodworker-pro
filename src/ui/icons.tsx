@@ -71,6 +71,7 @@ const P: Record<string, string> = {
   measure: 'M3 15L15 3l6 6L9 21zM7 13l2 2M10 10l2 2M13 7l2 2',
   mass: 'M12 4m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M7 8h10l3 12H4z',
   cutlist: 'M4 4h16v16H4zM4 9h16M4 14h16M10 4v16',
+  nesting: 'M3 5h18v14H3zM3 12h11M14 5v14M8 12v7M14 10h7',
   section: 'M4 8l8-4 8 4v8l-8 4-8-4zM12 4v16',
   table: 'M3 5h18v14H3zM3 10h18M3 15h18M9 5v14M15 5v14',
   // drawing
