@@ -38,6 +38,7 @@ const P: Record<string, string> = {
   hole: 'M12 12m-8 0a8 8 0 1 0 16 0a8 8 0 1 0-16 0M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
   thin: 'M4 18V8l8-4 8 4v10M7 18V10l5-2.5 5 2.5v8',
   origin: 'M12 3v18M3 12h18M12 12m-3 0a3 3 0 1 0 6 0a3 3 0 1 0-6 0',
+  equations: 'M5 4h12M5 4l7 8-7 8h12M15 9h5M15 15h5',
   // sheet metal
   sheetMetal: 'M3 15l9-5 9 5-9 5zM3 15v2l9 5 9-5v-2',
   baseFlange: 'M3 14l9-5 9 5-9 5zM3 14v1.5l9 5 9-5V14',

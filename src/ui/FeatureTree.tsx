@@ -293,6 +293,7 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
           }}
         />
       ))}
+      {(part.globals?.length || part.equations?.length) ? <Row icon="equations" depth={1} testId="Equations" label="Equations" onDoubleClick={() => setState({ dialog: 'equations' })} onClick={(e) => e.stopPropagation()} /> : null}
       <Row icon="origin" depth={1} label="Origin" onClick={(e) => e.stopPropagation()} />
       <div onClick={(e) => e.stopPropagation()}>{rows}</div>
       {menu && <ContextMenu at={menu} items={menu.items} close={() => setMenu(null)} />}

@@ -165,6 +165,7 @@ function evaluateGroups(): Group[] {
     ],
   ];
   if (doc?.kind === 'assembly') g.push([{ icon: 'interference', label: 'Interference Detection', title: 'Interference Detection', run: startInterference, big: true }]);
+  if (doc?.kind === 'part') g.push([{ icon: 'equations', label: 'Equations', title: 'Equations: global variables and formulas that drive dimensions', run: () => setState({ dialog: 'equations' }), big: true }]);
   if (doc?.kind === 'part') g.push([{ icon: 'table', label: 'Design Table', title: 'Design Table: a table of sizes for each configuration of the part', run: () => setState({ dialog: 'designTable' }), big: true }]);
   return g;
 }

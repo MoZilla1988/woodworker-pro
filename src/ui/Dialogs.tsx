@@ -14,6 +14,7 @@ import { HARDWARE } from '../lib/hardware';
 import { faceArea } from '../lib/measure';
 import { setDimension } from '../lib/sketch/solver';
 import { formatForInput, formatLength, parseLength, type UnitSystem } from '../lib/units';
+import { solveEquations } from '../lib/equations';
 import { Icon } from './icons';
 
 function Modal({ title, children, wide }: { title: string; children: ReactNode; wide?: boolean }) {
@@ -318,6 +319,106 @@ function DesignTableDialog() {
   );
 }
 
+function EquationsDialog() {
+  useApp((s) => s.project);
+  const unit = useApp((s) => s.unit);
+  const part = workPart();
+  const [newDim, setNewDim] = useState('');
+  if (!part) return <Modal title="Equations">Open a part first.</Modal>;
+  const eqUnit = part.eqUnit ?? unit;
+  const globals = part.globals ?? [];
+  const equations = part.equations ?? [];
+  const dims = partDimensions(part);
+  const cur = dims.map((d) => ({ key: d.key, value: d.value, plain: d.angle || d.count }));
+  const res = solveEquations(globals, equations, cur, eqUnit);
+  const save = (patch: Partial<PartDoc>) => commitDoc({ ...part, eqUnit, ...patch });
+  const plainOf = (key: string) => !!cur.find((d) => d.key === key)?.plain;
+  const show = (key: string, v: number | undefined) => (v === undefined ? '' : plainOf(key) ? String(Math.round(v * 1000) / 1000) : formatLength(v, unit));
+  const free = dims.filter((d) => !equations.some((e) => e.name === d.key));
+  const row = (list: typeof globals, i: number, which: 'globals' | 'equations') => {
+    const e = list[i];
+    const value = which === 'globals' ? res.globals[e.name] : res.dims[e.name];
+    const set = (patch: Partial<typeof e>) => save({ [which]: list.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
+    return (
+      <tr key={`${which}${i}`} className={res.errors[e.name] ? 'bad' : ''}>
+        <td>{which === 'globals' ? <input aria-label="Name" value={e.name} onChange={(ev) => set({ name: ev.target.value.replace(/"/g, '') })} /> : <code>"{e.name}"</code>}</td>
+        <td>
+          = <input aria-label="Value / Equation" className="expr" value={e.expr} onChange={(ev) => set({ expr: ev.target.value })} placeholder='e.g. "Width" / 2 - 18' />
+        </td>
+        <td title={res.errors[e.name]}>{res.errors[e.name] ? `⚠ ${res.errors[e.name]}` : which === 'globals' ? String(Math.round((value ?? 0) * 10000) / 10000) : show(e.name, value)}</td>
+        <td>
+          <button aria-label="Delete" onClick={() => save({ [which]: list.filter((_, j) => j !== i) })}>
+            ×
+          </button>
+        </td>
+      </tr>
+    );
+  };
+  return (
+    <Modal title={`Equations, Global Variables, and Dimensions: ${part.name}`} wide>
+      <p className="hint">
+        Global variables hold sizes you use in many places, like the cabinet width. Equations set a dimension from them, for example <code>"D1@Sketch1" = "Width" / 2 - 18</code>. Put names in double quotes. Numbers are in{' '}
+        <select aria-label="Equation units" value={eqUnit} onChange={(ev) => save({ eqUnit: ev.target.value as 'mm' | 'in' })}>
+          <option value="mm">millimetres</option>
+          <option value="in">inches</option>
+        </select>
+        ; angles in degrees. You can use + − × ÷ ^, brackets, sin, cos, tan, sqr, abs, int, min, max.
+      </p>
+      <table className="grid equations">
+        <thead>
+          <tr>
+            <th>Name</th>
+            <th>Value / Equation</th>
+            <th>Evaluates to</th>
+            <th />
+          </tr>
+        </thead>
+        <tbody>
+          <tr className="group">
+            <td colSpan={4}>Global Variables</td>
+          </tr>
+          {globals.map((_, i) => row(globals, i, 'globals'))}
+          <tr>
+            <td colSpan={4}>
+              <button onClick={() => save({ globals: [...globals, { name: `Var${globals.length + 1}`, expr: '100' }] })}>Add global variable</button>
+            </td>
+          </tr>
+          <tr className="group">
+            <td colSpan={4}>Equations</td>
+          </tr>
+          {equations.map((_, i) => row(equations, i, 'equations'))}
+          <tr>
+            <td colSpan={4}>
+              <select aria-label="Dimension" value={newDim} onChange={(ev) => setNewDim(ev.target.value)}>
+                <option value="">Pick a dimension…</option>
+                {free.map((d) => (
+                  <option key={d.key} value={d.key}>
+                    {d.key} ({show(d.key, d.value)})
+                  </option>
+                ))}
+              </select>{' '}
+              <button
+                disabled={!newDim}
+                onClick={() => {
+                  const d = dims.find((x) => x.key === newDim);
+                  if (!d) return;
+                  const plain = d.angle || d.count;
+                  const v = plain ? d.value : eqUnit === 'in' ? d.value / 25.4 : d.value;
+                  save({ equations: [...equations, { name: d.key, expr: String(Math.round(v * 10000) / 10000) }] });
+                  setNewDim('');
+                }}
+              >
+                Add equation
+              </button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p className="hint">Dimensions set by an equation follow it: change the global variable and the part rebuilds.</p>
+    </Modal>
+  );
+}
+
 function MassDialog() {
   const project = useApp((s) => s.project);
   const unit = useApp((s) => s.unit);
@@ -478,6 +579,8 @@ export function Dialogs() {
       return <DesignTableDialog />;
     case 'mass':
       return <MassDialog />;
+    case 'equations':
+      return <EquationsDialog />;
     case 'materials':
       return <MaterialsDialog />;
     case 'shortcuts':

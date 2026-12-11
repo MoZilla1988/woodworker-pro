@@ -4,6 +4,7 @@
 
 import type { Quat, Vec3 } from './quat';
 import { setDimension } from './sketch/solver';
+import { solveEquations, type Equation } from './equations';
 
 export type Id = string;
 
@@ -494,6 +495,11 @@ export interface PartDoc {
   /** Bought-in hardware (hinges, screws): listed in the BOM, never in the cut list. */
   hardware?: boolean;
   description?: string;
+  /** Tools > Equations: global variables ("Width" = 600) and dimension equations ("D1@Sketch1" = "Width" / 2). */
+  globals?: Equation[];
+  equations?: Equation[];
+  /** The units the equations were typed in. */
+  eqUnit?: 'mm' | 'in';
 }
 
 // ---------------------------------------------------------------- assemblies
@@ -799,10 +805,11 @@ export function featureName(part: PartDoc, type: FeatureType | 'tab', op?: 'boss
 }
 
 /** "D1@Sketch1" style names for every dimension that drives a part, with its value. */
-export function partDimensions(part: PartDoc): { key: string; value: number; featureId: Id; angle?: boolean }[] {
-  const out: { key: string; value: number; featureId: Id; angle?: boolean }[] = [];
+export function partDimensions(part: PartDoc): { key: string; value: number; featureId: Id; angle?: boolean; count?: boolean }[] {
+  const out: { key: string; value: number; featureId: Id; angle?: boolean; count?: boolean }[] = [];
   for (const f of part.features) {
-    const push = (name: string, value: number, angle?: boolean) => out.push({ key: `${name}@${f.name}`, value, featureId: f.id, angle });
+    const push = (name: string, value: number, angle?: boolean) =>
+      out.push({ key: `${name}@${f.name}`, value, featureId: f.id, angle, ...((f.type === 'linearPattern' && name === 'D2') || (f.type === 'circularPattern' && name === 'D1') ? { count: true } : {}) });
     switch (f.type) {
       case 'sketch':
         for (const d of f.dims) if (!d.driven) push(d.name, d.value, d.type === 'angle');
@@ -875,13 +882,21 @@ export function activeConfig(part: PartDoc, configId?: Id): Config {
  * The part as one configuration sees it: dimension overrides and suppression
  * applied to a copy of the features. This is what gets built.
  */
+/** Dimension values set by the part's equations (model units). */
+export function equationDims(part: PartDoc): Record<string, number> {
+  if (!part.globals?.length && !part.equations?.length) return {};
+  const cur = partDimensions(part).map((d) => ({ key: d.key, value: d.value, plain: d.angle || d.count }));
+  return solveEquations(part.globals ?? [], part.equations ?? [], cur, part.eqUnit ?? 'mm').dims;
+}
+
 export function resolveFeatures(part: PartDoc, configId?: Id): Feature[] {
   const cfg = activeConfig(part, configId);
-  if (!cfg || (!Object.keys(cfg.dims).length && !Object.keys(cfg.suppressed).length)) return part.features;
+  const dims = { ...equationDims(part), ...(cfg?.dims ?? {}) };
+  if (!cfg || (!Object.keys(dims).length && !Object.keys(cfg.suppressed).length)) return part.features;
   return part.features.map((f0) => {
     let f = f0;
     if (cfg.suppressed[f.id] !== undefined) f = { ...f, suppressed: cfg.suppressed[f.id] };
-    const v = (name: string): number | undefined => cfg.dims[`${name}@${f0.name}`];
+    const v = (name: string): number | undefined => dims[`${name}@${f0.name}`];
     switch (f.type) {
       case 'sketch': {
         // Walk each overridden dimension to its value so the sketch keeps its shape.
