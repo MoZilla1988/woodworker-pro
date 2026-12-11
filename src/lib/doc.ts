@@ -5,6 +5,7 @@
 import type { Quat, Vec3 } from './quat';
 import { setDimension } from './sketch/solver';
 import { solveEquations, type Equation } from './equations';
+import type { WeldFeature } from './weldment';
 
 export type Id = string;
 
@@ -498,7 +499,8 @@ export type Feature =
   | PlaneFeature
   | CoordSysFeature
   | HoleFeature
-  | ImportFeature;
+  | ImportFeature
+  | WeldFeature;
 
 export type FeatureType = Feature['type'];
 
@@ -828,6 +830,10 @@ const FEATURE_BASE: Record<string, string> = {
   breakCorner: 'Break-Corner',
   closedCorner: 'Closed Corner',
   coordSys: 'Coordinate System',
+  structuralMember: 'Structural Member',
+  trimExtend: 'Trim/Extend',
+  endCap: 'End cap',
+  gusset: 'Gusset',
 };
 
 export function featureName(part: PartDoc, type: FeatureType | 'tab', op?: 'boss' | 'cut', thin?: boolean): string {

@@ -10,6 +10,7 @@ import { activeDoc, getState, setState, useApp, workPart, type Command, type Fea
 import { startPlaceView } from './DrawingPanels';
 import { Icon } from './icons';
 import { exportFlatDxf, isFlattened, toggleFlatten } from '../app/sheetActions';
+import { weldGroups } from './WeldmentPM';
 
 interface Btn {
   icon: string;
@@ -224,8 +225,8 @@ export function tabsFor(): string[] {
   const doc = activeDoc();
   if (!doc) return [];
   if (doc.kind === 'drawing') return ['Drawing', 'Evaluate'];
-  if (doc.kind === 'assembly') return getState().context ? ['Assembly', 'Features', 'Sheet Metal', 'Sketch', 'Evaluate'] : ['Assembly', 'Evaluate'];
-  return ['Features', 'Sheet Metal', 'Sketch', 'Evaluate'];
+  if (doc.kind === 'assembly') return getState().context ? ['Assembly', 'Features', 'Sheet Metal', 'Weldments', 'Sketch', 'Evaluate'] : ['Assembly', 'Evaluate'];
+  return ['Features', 'Sheet Metal', 'Weldments', 'Sketch', 'Evaluate'];
 }
 
 export function CommandManager() {
@@ -243,6 +244,7 @@ export function CommandManager() {
   if (cur === 'Features' && part) groups = featureGroups();
   else if (cur === 'Sketch' && part) groups = sketchGroups();
   else if (cur === 'Sheet Metal' && part) groups = sheetGroups();
+  else if (cur === 'Weldments' && part) groups = weldGroups();
   else if (cur === 'Assembly') groups = assemblyGroups();
   else if (cur === 'Drawing') groups = drawingGroups();
   else if (cur === 'Evaluate') groups = doc?.kind === 'drawing' ? [] : evaluateGroups();

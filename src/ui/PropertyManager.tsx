@@ -17,6 +17,8 @@ import { formatLength, type UnitSystem } from '../lib/units';
 import { sketchStatus } from '../view3d/SketchLayer';
 import { DrawingPM } from './DrawingPanels';
 import { SheetForm, SHEET_TITLES } from './SheetMetalPM';
+import { WeldForm, WELD_TITLES } from './WeldmentPM';
+import { isWeldDraft } from '../app/weldActions';
 import { Icon } from './icons';
 import { NumInput } from './LengthInput';
 
@@ -86,6 +88,7 @@ const TITLES: Record<string, [string, string]> = {
   coordSys: ['coordSys', 'Coordinate System'],
   hole: ['hole', 'Hole Wizard'],
   ...SHEET_TITLES,
+  ...WELD_TITLES,
 };
 
 function Header({ icon, title, onOk, onCancel, okTitle }: { icon: string; title: string; onOk?: () => void; onCancel?: () => void; okTitle?: string }) {
@@ -329,7 +332,7 @@ function FeatureForm({ cmd, unit }: { cmd: Extract<Command, { t: 'feature' }>; u
       );
     }
     default:
-      return <SheetForm cmd={cmd} unit={unit} />;
+      return isWeldDraft(d) ? <WeldForm cmd={cmd} unit={unit} /> : <SheetForm cmd={cmd} unit={unit} />;
   }
 }
 

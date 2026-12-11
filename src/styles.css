@@ -1245,3 +1245,52 @@ kbd {
   margin-top: 10px;
   color: var(--muted);
 }
+
+/* Weldments: the profile picture and the locate-profile grid in the Structural Member PropertyManager */
+.weld-profile-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.weld-profile {
+  flex: none;
+  background: #fff;
+  border: 1px solid var(--line);
+  border-radius: 3px;
+}
+
+.weld-profile path {
+  fill: #b9c4d0;
+  stroke: #2b3440;
+  stroke-width: 1.2;
+  vector-effect: non-scaling-stroke;
+}
+
+.weld-profile .pierce {
+  fill: var(--accent);
+}
+
+.weld-anchor {
+  display: grid;
+  grid-template-columns: repeat(3, 22px);
+  gap: 3px;
+  margin: 2px 0 4px;
+}
+
+.weld-anchor button {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  min-width: 0;
+}
+
+.weld-anchor button.on {
+  background: var(--blue);
+  border-color: var(--blue);
+}
+
+.weld-cutlist td:nth-child(3) {
+  text-align: left;
+}

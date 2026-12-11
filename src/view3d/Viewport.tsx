@@ -14,6 +14,7 @@ import { findAssembly, findDoc, type Frame, type Project } from '../lib/doc';
 import { STD_FRAMES, to3 } from '../lib/frames';
 import { qFromAxisAngle, qMul, qNormalize, qRotate, type Quat, type Vec3 } from '../lib/quat';
 import { formatLength } from '../lib/units';
+import { weldFilter } from '../app/weldActions';
 import { ClosedSketch, OriginMark, PartView, PlaneView } from './Model';
 import { computeShown, pick, type Hit, type Shown } from './scene';
 import { SketchLayer, type SketchHandlers } from './SketchLayer';
@@ -110,6 +111,14 @@ function modelBox(project: Project, shown: Shown): { min: Vec3; max: Vec3 } | nu
           max = max ? [Math.max(max[0], w[0]), Math.max(max[1], w[1]), Math.max(max[2], w[2])] : w;
         }
   }
+  // Sketches count too, so a part that is only sketch lines so far (a weldment layout) can be zoomed to fit.
+  for (const sk of shown.sketches)
+    for (const pt of sk.placed.sketch.points) {
+      const f = sk.placed.frame;
+      const w = poseApply(sk.pose, [f.o[0] + f.x[0] * pt.x + f.y[0] * pt.y, f.o[1] + f.x[1] * pt.x + f.y[1] * pt.y, f.o[2] + f.x[2] * pt.x + f.y[2] * pt.y]);
+      min = min ? [Math.min(min[0], w[0]), Math.min(min[1], w[1]), Math.min(min[2], w[2])] : w;
+      max = max ? [Math.max(max[0], w[0]), Math.max(max[1], w[1]), Math.max(max[2], w[2])] : w;
+    }
   void project;
   return min && max ? { min, max } : null;
 }
@@ -280,7 +289,7 @@ export function Viewport() {
       drag.current = { ...base, mode: 'handle' };
       return;
     }
-    const hit = pick(api, shown, e.clientX, e.clientY, { filter: state.filter });
+    const hit = pick(api, shown, e.clientX, e.clientY, { filter: weldFilter(state.cmd) ?? state.filter });
     if (isAssembly && hit?.part && (!cmd || cmd.t === 'move')) {
       const comp = findAssembly(project, active)?.components.find((c) => c.id === hit.part!.path[0]);
       if (comp) {
@@ -322,7 +331,7 @@ export function Viewport() {
           const s = getState();
           // While sketching only show hover for the dimension tool (it can pick model edges).
           if (s.sketch && s.sketch.tool !== 'dimension') return setHover(null);
-          const hit = pick(api, shownRef.current, x, y, { filter: s.sketch ? 'edge' : s.filter, solidsOnly: !!s.sketch });
+          const hit = pick(api, shownRef.current, x, y, { filter: s.sketch ? 'edge' : (weldFilter(s.cmd) ?? s.filter), solidsOnly: !!s.sketch });
           setHover((prev) => (hit ? (prev && sameSel(prev, hit.sel) ? prev : hit.sel) : null));
         });
       return;
