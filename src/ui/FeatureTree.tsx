@@ -5,7 +5,9 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { deleteFeature, editFeature, editSketch, moveFeature, openDoc, ownerOfSketch, patchFeature, renameDoc, setRollback, toggleSuppress, viewBus } from '../app/actions';
 import { deleteComponent, deleteMate, editMate, patchComponent, patchMate } from '../app/assemblyActions';
-import { getBuilt } from '../app/built';
+import { getBuilt, getBuiltBase } from '../app/built';
+import { addJointPick, deleteJoint, editJoint, patchJoint } from '../app/joineryActions';
+import { evalJoint } from '../lib/joinery';
 import { deleteView } from '../app/drawingActions';
 import { handlePick, treePick } from '../app/picking';
 import { activeDoc, commitDoc, getState, select, setState, useApp, workPart, type Sel } from '../app/store';
@@ -235,7 +237,7 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
                 }
               : undefined
           }
-          label={renaming === f.id ? <Rename value={f.name} done={(v) => (setRenaming(null), v && v.trim() && v !== f.name && !part.features.some((x) => x.name === v.trim()) && patchFeature(f.id, { name: v.trim() }))} /> : `${prefix}${f.name}${sup ? ' (suppressed)' : ''}`}
+          label={renaming === f.id ? <Rename value={f.name} done={(v) => (setRenaming(null), v && v.trim() && v !== f.name && !part.features.some((x) => x.name === v.trim()) && patchFeature(f.id, { name: v.trim() }))} /> : `${prefix}${f.name}${f.type === 'joint' ? ' ->' : ''}${sup ? ' (suppressed)' : ''}`}
         />
         {open[f.id] && kids.map((k) => featureRow(k, depth + 1, false))}
       </div>
@@ -345,6 +347,7 @@ function AssemblyTree({ asm, project }: { asm: AssemblyDoc; project: Project }) 
               e.stopPropagation();
               if (topLevel && !getState().cmd) select({ k: 'comp', path: [c.id] }, e.ctrlKey || e.metaKey || e.shiftKey);
               else if (topLevel && getState().cmd?.t === 'explode') select({ k: 'comp', path: [c.id] }, true);
+              else if (topLevel && getState().cmd?.t === 'joint') addJointPick([c.id]);
             }}
             onDoubleClick={() => !getState().cmd && openDoc(c.ref)}
             onContext={topLevel ? (e) => compMenu(c, e) : undefined}
@@ -391,6 +394,38 @@ function AssemblyTree({ asm, project }: { asm: AssemblyDoc; project: Project }) 
                   { label: 'Edit Feature', icon: 'mate', run: () => editMate(m.id) },
                   { label: m.suppressed ? 'Unsuppress' : 'Suppress', icon: 'suppress', run: () => patchMate(m.id, { suppressed: !m.suppressed }) },
                   { label: 'Delete', icon: 'trash', run: () => deleteMate(m.id) },
+                ],
+              });
+            }}
+          />
+        ))}
+      {!!asm.joints?.length && <Row icon="joint" depth={1} label="Joints" expand={open.joints !== false} onExpand={() => setOpen({ ...open, joints: open.joints === false })} onClick={(e) => (e.stopPropagation(), setOpen({ ...open, joints: open.joints === false }))} />}
+      {open.joints !== false &&
+        asm.joints?.map((j) => (
+          <Row
+            key={j.id}
+            icon="joint"
+            depth={2}
+            testId={j.name}
+            selected={sel.some((s) => s.k === 'joint' && s.id === j.id)}
+            dim={!!j.suppressed}
+            bad={j.suppressed ? undefined : evalJoint(project, asm, j, getBuiltBase).error}
+            label={`${j.name} (${labels.get(j.a[0]) ?? '?'}, ${labels.get(j.b[0]) ?? '?'})${j.suppressed ? ' (suppressed)' : ''}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!getState().cmd) select({ k: 'joint', id: j.id });
+            }}
+            onDoubleClick={() => !getState().cmd && editJoint(j.id)}
+            onContext={(e) => {
+              if (getState().cmd) return;
+              select({ k: 'joint', id: j.id });
+              setMenu({
+                x: e.clientX,
+                y: e.clientY,
+                items: [
+                  { label: 'Edit Feature', icon: 'joint', run: () => editJoint(j.id) },
+                  { label: j.suppressed ? 'Unsuppress' : 'Suppress', icon: 'suppress', run: () => patchJoint(j.id, { suppressed: !j.suppressed }) },
+                  { label: 'Delete', icon: 'trash', run: () => deleteJoint(j.id) },
                 ],
               });
             }}

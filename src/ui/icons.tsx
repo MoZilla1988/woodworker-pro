@@ -67,6 +67,8 @@ const P: Record<string, string> = {
   drawing: 'M4 4h16v16H4zM7 8h5v4H7zM14 8h3M14 11h3M7 16h10',
   library: 'M4 4h4v16H4zM10 4h4v16h-4zM16 6l4 1-3 13-4-1z',
   editPart: 'M4 8l8-4 8 4v8l-8 4-8-4zM9 15l6-6 2 2-6 6H9z',
+  joint: 'M3 9h9v3h4v3h-4v3H3zM14 6h7v15h-7v-3h2v-9h-2z',
+  cutWith: 'M3 14h18v6H3zM9 4h6v10H9zM9 14v3h6v-3',
   // evaluate
   measure: 'M3 15L15 3l6 6L9 21zM7 13l2 2M10 10l2 2M13 7l2 2',
   mass: 'M12 4m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M7 8h10l3 12H4z',
@@ -114,7 +116,7 @@ const P: Record<string, string> = {
 
 const ACCENT: Record<string, string> = {
   extrude: '#d9a441', cut: '#d9a441', revolve: '#d9a441', sweep: '#d9a441', loft: '#d9a441', shell: '#d9a441', fillet: '#d9a441', chamfer: '#d9a441',
-  thin: '#d9a441', part: '#d9a441', assembly: '#d9a441', insert: '#d9a441', hole: '#d9a441', import: '#d9a441', editPart: '#d9a441',
+  thin: '#d9a441', joint: '#d9a441', cutWith: '#d9a441', part: '#d9a441', assembly: '#d9a441', insert: '#d9a441', hole: '#d9a441', import: '#d9a441', editPart: '#d9a441',
   check: '#1a9a3c', x: '#d02c2c', warn: '#d02c2c', plane: '#7a8fd6',
 };
 

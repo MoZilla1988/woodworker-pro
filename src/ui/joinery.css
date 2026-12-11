@@ -1,0 +1,41 @@
+/* The Joinery PropertyManager. */
+.joint-types {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.joint-types button {
+  text-align: left;
+}
+
+.joint-types button.on {
+  background: var(--sel);
+  border-color: #5b9be6;
+  font-weight: 600;
+}
+
+.joint-role {
+  color: var(--muted);
+  font-size: 11px;
+  margin-right: 6px;
+}
+
+.joint-error {
+  color: var(--accent);
+  line-height: 1.35;
+}
+
+.joint-warn {
+  background: #fff6dc;
+  border: 1px solid #e5cf8a;
+  border-radius: 4px;
+  padding: 6px 8px;
+  margin: 6px 8px;
+  font-size: 12px;
+  line-height: 1.35;
+}
+
+.joint-warn button {
+  margin-top: 4px;
+}

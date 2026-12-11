@@ -3,6 +3,7 @@
 
 import { exitSketch, sketchTool, startFeature } from '../app/actions';
 import { startMate } from '../app/assemblyActions';
+import { startJoint } from '../app/joineryActions';
 import { editSelectedComponent, newPartInAssembly, startExplode, startInterference, startMeasure, startMove } from '../app/commands';
 import { addBom, autoBalloon, autoDimension, exportDxf, exportPdf, insertModelItems } from '../app/drawingActions';
 import { convertEntities, mirrorSelected, startOffset, toggleConstruction, toggleDynamicMirror } from '../app/sketchActions';
@@ -148,6 +149,10 @@ function assemblyGroups(): Group[] {
     [
       { icon: 'explode', label: 'Exploded View', title: 'Exploded View: spread the components apart to show how it goes together', run: startExplode, big: true, active: c?.t === 'explode' },
       { icon: 'interference', label: 'Interference Detection', title: 'Interference Detection: find parts that run into each other', run: startInterference, big: true, active: c?.t === 'interference' },
+    ],
+    [
+      { icon: 'joint', label: 'Joinery', title: 'Joinery: click two parts that touch and pick a joint (dado, mortise and tenon, dowels, biscuits, dovetail, box joint, half lap). The joint follows the parts when they change', run: () => startJoint('dado'), big: true, active: c?.t === 'joint' && c.kind !== 'cut' },
+      { icon: 'cutWith', label: 'Cut With Part', title: 'Cut With Part: where one part runs into another, cut the second to fit the first (notches, housings, odd shapes)', run: () => startJoint('cut'), big: true, active: c?.t === 'joint' && c.kind === 'cut' },
     ],
   ];
 }

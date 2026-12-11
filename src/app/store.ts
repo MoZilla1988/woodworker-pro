@@ -21,7 +21,8 @@ import {
 import { kernelReady } from '../lib/kernel';
 import type { Vec3 } from '../lib/quat';
 import type { UnitSystem } from '../lib/units';
-import { getBuilt } from './built';
+import { syncJoints, type JointKind, type JointParams } from '../lib/joinery';
+import { getBuiltBase } from './built';
 
 export type Sel =
   | { k: 'feature'; id: Id }
@@ -29,6 +30,7 @@ export type Sel =
   | { k: 'geo'; path: Id[]; ref: GeoRef; at?: Vec3 }
   | { k: 'comp'; path: Id[] }
   | { k: 'mate'; id: Id }
+  | { k: 'joint'; id: Id }
   | { k: 'sk'; id: Id }
   | { k: 'view'; id: Id }
   | { k: 'annot'; id: Id }
@@ -81,6 +83,8 @@ export type Command =
   | { t: 'feature'; draft: Feature; isNew: boolean; slot: string }
   | { t: 'mate'; picks: MateEnd[]; type: MateType | null; value: number; aligned: boolean; editing?: Id }
   | { t: 'insert' }
+  /** Joinery: two parts picked, a joint from the library and its sizes. */
+  | { t: 'joint'; picks: Id[][]; kind: JointKind; params: JointParams; flip: boolean; editing?: Id }
   | { t: 'move'; collision: boolean; stop: boolean; rotate: boolean }
   | { t: 'explode'; stepId: Id | null }
   | { t: 'measure'; picks: Extract<Sel, { k: 'geo' }>[] }
@@ -232,8 +236,11 @@ export function useApp<T>(selector: (s: AppState) => T): T {
 
 // ---------------------------------------------------------------- project changes
 
-/** Re-solve the mates of every assembly (sub-assemblies first), once the kernel is there. */
-export function solveAll(project: Project): { project: Project; status: Record<Id, Record<Id, MateStatus>> } {
+/**
+ * Re-solve the mates of every assembly (sub-assemblies first), once the kernel is there, then bring the
+ * woodworking joints up to date. Mates are solved on the parts without their joints, so a tenon never moves its rail.
+ */
+export function solveAll(project: Project, joints = true): { project: Project; status: Record<Id, Record<Id, MateStatus>> } {
   const status: Record<Id, Record<Id, MateStatus>> = {};
   if (!kernelReady()) return { project, status: state.mateStatus };
   let cur = project;
@@ -246,13 +253,20 @@ export function solveAll(project: Project): { project: Project; status: Record<I
       if (d?.kind === 'assembly') visit(d, depth + 1);
     }
     const fresh = cur.docs.find((x) => x.id === asm.id) as AssemblyDoc;
-    const out = solveAssembly(cur, fresh, getBuilt);
+    const out = solveAssembly(cur, fresh, getBuiltBase);
     status[asm.id] = out.status;
     if (out.components !== fresh.components && out.components.some((c, i) => c !== fresh.components[i])) {
       cur = { ...cur, docs: cur.docs.map((d) => (d.id === asm.id ? { ...fresh, components: out.components } : d)) };
     }
   };
   for (const d of project.docs) if (d.kind === 'assembly') visit(d, 0);
+  if (joints) {
+    try {
+      cur = syncJoints(cur, getBuiltBase);
+    } catch (err) {
+      console.error('joints could not be updated', err);
+    }
+  }
   return { project: cur, status };
 }
 
@@ -275,7 +289,8 @@ export function commit(project: Project, extra: Partial<AppState> = {}): void {
 /** Change the project without an undo step (while dragging); finish with `commitFrom`. */
 export function transient(project: Project, solve = false): void {
   if (solve) {
-    const solved = solveAll(project);
+    // Joints wait for the end of the drag (commitFrom): recutting them on every mouse move would be slow.
+    const solved = solveAll(project, false);
     setState({ project: solved.project, mateStatus: solved.status });
   } else setState({ project });
 }
