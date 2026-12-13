@@ -19,7 +19,7 @@ import {
 import { bestMatch, circleFrom3, edgeScore, faceScore, frameFor, offsetFrame, STD_FRAMES, to2, to3 } from './frames';
 import { kernel } from './kernel';
 import { add, cross, dot, len, normalize, scale, sub, type Vec3 } from './quat';
-import { offsetLoop, reverseLoop, thinOutline } from './sketch/offset';
+import { offsetLoop, thinOutline } from './sketch/offset';
 import { loopPoints, polygonArea, sketchProfiles, splinePoints, type Loop, type P2, type Region } from './sketch/profiles';
 import { solveSketch } from './sketch/solver';
 import { buildSheetFeature, isSheetFeature } from './sheetbuild';
@@ -64,6 +64,9 @@ export interface BuiltPart {
   vertices: Vec3[];
   bbox: { min: Vec3; max: Vec3 } | null;
   volume: number;
+  /** Exact centre of mass and surface area from the kernel (the mesh only approximates round faces). */
+  centre?: Vec3;
+  area?: number;
   /** What went wrong, by feature id. */
   errors: Record<Id, string>;
   planes: Record<Id, Frame>;
@@ -95,6 +98,8 @@ interface Topo {
   triFace: Uint32Array;
   bbox: { min: Vec3; max: Vec3 };
   volume: number;
+  centre?: Vec3;
+  area?: number;
 }
 const topoCache = new WeakMap<object, Topo>();
 
@@ -189,7 +194,17 @@ function topoOf(shape: Shape3D): Topo {
   } catch {
     volume = 0;
   }
+  let centre: Vec3 | undefined;
+  let area: number | undefined;
+  try {
+    centre = [...k.measureShapeVolumeProperties(shape).centerOfMass] as Vec3;
+    area = k.measureArea(shape);
+  } catch {
+    // left to the mesh
+  }
   const topo: Topo = {
+    centre,
+    area,
     faces,
     edges,
     vertices,
@@ -242,14 +257,11 @@ export function loopWire(frame: Frame, loop: Loop): Wire {
 
 export function regionFace(frame: Frame, r: Region): Face {
   const k = kernel();
-  // A hole has to run the other way round from the outside, or the kernel counts it as extra material.
-  const ccw = (l: Loop) => polygonArea(loopPoints(l)) > 0;
-  const outerCcw = ccw(r.outer);
-  const flipped: Frame = { ...frame, n: scale(frame.n, -1) };
-  return k.makeFace(
-    loopWire(frame, r.outer),
-    r.holes.map((h) => (ccw(h) === outerCcw ? loopWire(flipped, reverseLoop(h)) : loopWire(frame, h))),
-  );
+  const outer = k.makeFace(loopWire(frame, r.outer));
+  if (!r.holes.length) return outer;
+  // Holes must run the opposite way round to the outline. Two circles drawn the same way
+  // (a ring) otherwise give a face whose hole adds area instead of removing it.
+  return k.addHolesInFace(outer, r.holes.map((h) => loopWire(frame, h)));
 }
 
 function fuseAll(shapes: Shape3D[]): Shape3D | null {
@@ -612,7 +624,23 @@ function buildFeature(ctx: Ctx, f: Feature): void {
         return sigs.some((s) => edgeScore(s, info.sig) < 1e-4) ? size : null;
       };
       try {
-        ctx.body = f.type === 'fillet' ? ctx.body.fillet(pick) : ctx.body.chamfer(pick);
+        if (f.type === 'chamfer' && f.angle !== undefined && Math.abs(f.angle - 45) > 1e-9) {
+          // Angle-Distance: the distance is measured on the flat face beside the edge (the end
+          // of a hole or a tube), the angle from that face. Flip measures on the other face.
+          if (!(f.angle > 0 && f.angle < 90)) throw new Error('angle');
+          const faces = ctx.body.faces;
+          const angle = f.angle;
+          const flip = !!f.flip;
+          ctx.body = ctx.body.chamfer((e: Edge) => {
+            if (pick(e) === null) return null;
+            const beside = faces.filter((face) => face.edges.some((x) => x.isSame(e)));
+            if (!beside.length) return size;
+            let i = Math.max(0, beside.findIndex((face) => face.geomType === 'PLANE'));
+            if (flip && beside.length > 1) i = i === 0 ? 1 : 0;
+            const on = beside[i];
+            return { distance: size, angle, selectedFace: (ff) => ff.when(({ element }) => on.isSame(element)) };
+          });
+        } else ctx.body = f.type === 'fillet' ? ctx.body.fillet(pick) : ctx.body.chamfer(pick);
       } catch {
         throw new Error(`The ${f.type} could not be built on these edges. Try a smaller size, or pick edges that do not run into a rounded corner.`);
       }
