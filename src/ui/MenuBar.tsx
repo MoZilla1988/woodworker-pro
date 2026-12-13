@@ -2,7 +2,7 @@
 // status bar along the bottom.
 
 import { useEffect, useState } from 'react';
-import { closeDoc, currentSketch, duplicateDoc, openDoc, sketchTool, startFeature, viewBus } from '../app/actions';
+import { canRedoSketch, canUndoSketch, closeDoc, currentSketch, duplicateDoc, openDoc, redoSketch, sketchTool, startFeature, undoSketch, viewBus } from '../app/actions';
 import { startMate } from '../app/assemblyActions';
 import { deleteDoc, deleteSelection, rebuild, startExplode, startInterference, startMeasure } from '../app/commands';
 import { exportDxf, exportPartDxf, exportPdf } from '../app/drawingActions';
@@ -21,7 +21,17 @@ interface Item {
   disabled?: boolean;
 }
 
+// Undo and redo step through the open sketch while one is open, and through the project otherwise.
+const inSketch = (): boolean => !!getState().sketch && !getState().cmd;
+const undoNow = (): void => void (inSketch() ? undoSketch() : undo());
+const redoNow = (): void => void (inSketch() ? redoSketch() : redo());
+const undoState = (): { canUndo: boolean; canRedo: boolean } => {
+  const s = getState();
+  return inSketch() ? { canUndo: canUndoSketch(), canRedo: canRedoSketch() } : { canUndo: s.past.length > 0 && !s.sketch && !s.cmd, canRedo: s.future.length > 0 && !s.sketch && !s.cmd };
+};
+
 function menus(): Record<string, Item[]> {
+  const { canUndo, canRedo } = undoState();
   const s = getState();
   const doc = activeDoc();
   const part = workPart();
@@ -47,8 +57,8 @@ function menus(): Record<string, Item[]> {
       { label: 'Export Sheet as DXF', run: exportDxf, disabled: !drw },
     ],
     Edit: [
-      { label: 'Undo', key: `${MOD}+Z`, run: undo, disabled: !s.past.length },
-      { label: 'Redo', key: `${MOD}+Shift+Z`, run: redo, disabled: !s.future.length },
+      { label: 'Undo', key: `${MOD}+Z`, run: undoNow, disabled: !canUndo },
+      { label: 'Redo', key: `${MOD}+Shift+Z`, run: redoNow, disabled: !canRedo },
       { label: 'Rebuild', key: `${MOD}+B`, run: rebuild, sep: true },
       { label: 'Delete', key: 'Del', run: deleteSelection, disabled: !s.sel.length },
     ],
@@ -123,7 +133,7 @@ export function MenuBar() {
     window.addEventListener('pointerdown', close);
     return () => window.removeEventListener('pointerdown', close);
   }, [open]);
-  const s = getState();
+  const { canUndo, canRedo } = undoState();
   return (
     <div className="menubar">
       <span className="brand">Liquidworks</span>
@@ -164,10 +174,10 @@ export function MenuBar() {
         <button title={`Save Project (${MOD}+S)`} aria-label="Save Project" onClick={saveProject}>
           <Icon name="save" size={18} />
         </button>
-        <button title={`Undo (${MOD}+Z)`} aria-label="Undo" disabled={!s.past.length} onClick={undo}>
+        <button title={`Undo (${MOD}+Z)`} aria-label="Undo" disabled={!canUndo} onClick={undoNow}>
           <Icon name="undo" size={18} />
         </button>
-        <button title={`Redo (${MOD}+Shift+Z)`} aria-label="Redo" disabled={!s.future.length} onClick={redo}>
+        <button title={`Redo (${MOD}+Shift+Z)`} aria-label="Redo" disabled={!canRedo} onClick={redoNow}>
           <Icon name="redo" size={18} />
         </button>
         <button title={`Rebuild (${MOD}+B)`} aria-label="Rebuild" onClick={rebuild}>

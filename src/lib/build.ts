@@ -63,6 +63,9 @@ export interface BuiltPart {
   vertices: Vec3[];
   bbox: { min: Vec3; max: Vec3 } | null;
   volume: number;
+  /** Exact centre of mass and surface area from the kernel (the mesh only approximates round faces). */
+  centre?: Vec3;
+  area?: number;
   /** What went wrong, by feature id. */
   errors: Record<Id, string>;
   planes: Record<Id, Frame>;
@@ -92,6 +95,8 @@ interface Topo {
   triFace: Uint32Array;
   bbox: { min: Vec3; max: Vec3 };
   volume: number;
+  centre?: Vec3;
+  area?: number;
 }
 const topoCache = new WeakMap<object, Topo>();
 
@@ -186,7 +191,17 @@ function topoOf(shape: Shape3D): Topo {
   } catch {
     volume = 0;
   }
+  let centre: Vec3 | undefined;
+  let area: number | undefined;
+  try {
+    centre = [...k.measureShapeVolumeProperties(shape).centerOfMass] as Vec3;
+    area = k.measureArea(shape);
+  } catch {
+    // left to the mesh
+  }
   const topo: Topo = {
+    centre,
+    area,
     faces,
     edges,
     vertices,
@@ -239,10 +254,11 @@ export function loopWire(frame: Frame, loop: Loop): Wire {
 
 export function regionFace(frame: Frame, r: Region): Face {
   const k = kernel();
-  return k.makeFace(
-    loopWire(frame, r.outer),
-    r.holes.map((h) => loopWire(frame, h)),
-  );
+  const outer = k.makeFace(loopWire(frame, r.outer));
+  if (!r.holes.length) return outer;
+  // Holes must run the opposite way round to the outline. Two circles drawn the same way
+  // (a ring) otherwise give a face whose hole adds area instead of removing it.
+  return k.addHolesInFace(outer, r.holes.map((h) => loopWire(frame, h)));
 }
 
 function fuseAll(shapes: Shape3D[]): Shape3D | null {
@@ -582,6 +598,17 @@ function buildFeature(ctx: Ctx, f: Feature): void {
     case 'shell': {
       if (!ctx.body) throw new Error('There is nothing to shell yet.');
       const open = findFaces(ctx.body, f.faces);
+      if (!open.length) {
+        // No face to open: the kernel hands back just the inner (shrunken) solid, so hollow the body with it
+        // and keep the outside as it was. This is also what the preview shows before a face is clicked.
+        try {
+          const inner = ctx.body.shell(f.thickness, (fd) => fd.when(() => false));
+          ctx.body = ctx.body.cut(inner) as Shape3D;
+        } catch {
+          throw new Error('The part could not be hollowed with walls this thick. Click the face to open up, or try thinner walls.');
+        }
+        return;
+      }
       ctx.body = ctx.body.shell(f.thickness, (fd) => fd.when(({ element }) => open.some((o) => o.isSame(element))));
       return;
     }
@@ -596,7 +623,23 @@ function buildFeature(ctx: Ctx, f: Feature): void {
         return sigs.some((s) => edgeScore(s, info.sig) < 1e-4) ? size : null;
       };
       try {
-        ctx.body = f.type === 'fillet' ? ctx.body.fillet(pick) : ctx.body.chamfer(pick);
+        if (f.type === 'chamfer' && f.angle !== undefined && Math.abs(f.angle - 45) > 1e-9) {
+          // Angle-Distance: the distance is measured on the flat face beside the edge (the end
+          // of a hole or a tube), the angle from that face. Flip measures on the other face.
+          if (!(f.angle > 0 && f.angle < 90)) throw new Error('angle');
+          const faces = ctx.body.faces;
+          const angle = f.angle;
+          const flip = !!f.flip;
+          ctx.body = ctx.body.chamfer((e: Edge) => {
+            if (pick(e) === null) return null;
+            const beside = faces.filter((face) => face.edges.some((x) => x.isSame(e)));
+            if (!beside.length) return size;
+            let i = Math.max(0, beside.findIndex((face) => face.geomType === 'PLANE'));
+            if (flip && beside.length > 1) i = i === 0 ? 1 : 0;
+            const on = beside[i];
+            return { distance: size, angle, selectedFace: (ff) => ff.when(({ element }) => on.isSame(element)) };
+          });
+        } else ctx.body = f.type === 'fillet' ? ctx.body.fillet(pick) : ctx.body.chamfer(pick);
       } catch {
         throw new Error(`The ${f.type} could not be built on these edges. Try a smaller size, or pick edges that do not run into a rounded corner.`);
       }

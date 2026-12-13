@@ -1,6 +1,7 @@
 // The graphics area: the 3D view with its heads-up toolbar, the confirmation
 // corner, and all mouse handling (select, rotate, pan, zoom, drag components).
 
+import { usePinch } from '../ui/usePinch';
 import { Html, Line } from '@react-three/drei';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -418,6 +419,8 @@ export function Viewport() {
     const f = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015));
     api.zoomAt(f, e.clientX, e.clientY);
   };
+
+  usePinch(wrap, (f, x, y) => api?.zoomAt(f, x, y));
 
   const onDoubleClick = (e: React.MouseEvent) => {
     if (!api) return;

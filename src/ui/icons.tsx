@@ -54,6 +54,12 @@ const P: Record<string, string> = {
   flatPattern: 'M3 9h18v8H3zM8 9v8M16 9v8',
   breakCorner: 'M4 20V9l5-5h11v16z',
   closedCorner: 'M4 20V6M4 20h14M8 16V6M8 16h10M4 6h4M18 20v-4',
+  convertSheet: 'M3 8l6-3 6 3v8l-6 3-6-3zM9 11v8M3 8l6 3 6-3M17 12h4M19 10l2 2-2 2',
+  rip: 'M4 20V6l7-2v16zM13 20V4l7 2v14zM11 4l2 0M11 20l2 0',
+  flattenBends: 'M4 18V8M4 18h16M20 18V8M8 12h8M10 10l-2 2 2 2M14 10l2 2-2 2',
+  processBends: 'M3 18h18M7 18V8M17 18V8M7 8l2 2M7 8L5 10M17 8l2 2M17 8l-2 2',
+  loftedBend: 'M7 20h10M4 5h16M7 20L4 5M17 20l3-15M10 20L9 5M14 20l1-15',
+  formTool: 'M3 17h5l2-5h4l2 5h5M3 19h18M10 12l2-6 2 6',
   import: 'M12 3v12M7 10l5 5 5-5M4 20h16',
   // assembly
   insert: 'M4 8l8-4 8 4v8l-8 4-8-4zM12 12v8M4 8l8 4 8-4M18 2v6M15 5h6',
