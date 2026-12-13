@@ -9,6 +9,7 @@ import { featureOf, insertFeature, startSketch } from './actions';
 import { getBuilt } from './built';
 import { addMatePick } from './assemblyActions';
 import { sheetPick } from './sheetActions';
+import { addJointPick } from './joineryActions';
 import { moreMarks, morePick } from './moreActions';
 import { isWeldDraft, weldMarks, weldPick, weldTreePick } from './weldActions';
 import { getState, replaceDoc, sameSel, select, setState, toast, workPart, type Sel } from './store';
@@ -89,6 +90,9 @@ export function handlePick(sel: Sel | null, additive: boolean): void {
     }
     case 'mate':
       if (sel.k === 'geo') addMatePick(sel);
+      return;
+    case 'joint':
+      if (sel.k === 'geo' || sel.k === 'comp') addJointPick(sel.path);
       return;
     case 'measure':
       if (sel.k === 'geo') {

@@ -19,6 +19,7 @@ import {
 import { emptySketch } from '../lib/sketch/edit';
 import { solveSketch } from '../lib/sketch/solver';
 import { getBuilt } from './built';
+import { deleteJointOfFeature } from './joineryActions';
 import { finishWeldFeature, weldDraft, WELD_KINDS, WELD_SLOT, type WeldKind } from './weldActions';
 import { editDraft, finishSheetFeature, isFlattened, isSheetPart, sheetDraft, sheetFeature, SHEET_KINDS, SHEET_SLOT, SHEET_STARTERS, SKETCH_SHEET, type SheetKind } from './sheetActions';
 import { MORE_KINDS, MORE_SLOT, moreDraft, moreStartSlot, SKETCH_MORE, type MoreKind } from './moreActions';
@@ -121,6 +122,10 @@ export function deleteFeature(id: Id): void {
   const part = partOf();
   const f = featureOf(part, id);
   if (!part || !f) return;
+  if (f.type === 'joint') {
+    deleteJointOfFeature(f);
+    return;
+  }
   const gone = new Set<Id>([id]);
   if (f.type === 'sketch') {
     const owner = ownerOfSketch(part, id);
@@ -496,6 +501,10 @@ export function editFeature(id: Id): void {
     return;
   }
   if (f.type === 'import') return;
+  if (f.type === 'joint') {
+    toast(`${f.name} is half of a joint made in the assembly. To change it, open the assembly and double-click the joint in its Joints folder.`);
+    return;
+  }
   // Editing the feature that starts a sheet metal part shows the sheet metal parameters too.
   const draft: Feature = editDraft(part, f);
   setState({ cmd: { t: 'feature', draft, isNew: false, slot: FEATURE_TAB_SLOT[draft.type] ?? SHEET_SLOT[draft.type] ?? WELD_SLOT[draft.type] ?? (MORE_SLOT as Record<string, string>)[draft.type] ?? '' }, leftTab: 'pm', sel: [] });

@@ -5,6 +5,7 @@
 import type { Quat, Vec3 } from './quat';
 import { setDimension } from './sketch/solver';
 import { solveEquations, type Equation } from './equations';
+import type { Joint, JointKind, JointSolid } from './joinery';
 import { MORE_NAMES, type MoreFeature } from './more';
 import type { WeldFeature } from './weldment';
 
@@ -478,6 +479,21 @@ export interface ClosedCornerFeature extends FeatBase {
   gap: number;
 }
 
+/**
+ * One part's half of a woodworking joint made in an assembly (a tenon, a
+ * mortise, a dado ...). Its shape is worked out from the assembly and kept
+ * here so the part, its drawings and the cut list all show it.
+ */
+export interface JointFeature extends FeatBase {
+  type: 'joint';
+  /** The joint in the assembly this belongs to, and which end of it. */
+  jointId: Id;
+  asmId: Id;
+  side: 'a' | 'b';
+  kind: JointKind;
+  solids: JointSolid[];
+}
+
 /** Convert to Sheet Metal: the faces of a solid become flanges, bent at the picked edges and ripped at the other corners. */
 export interface ConvertSheetFeature extends FeatBase {
   type: 'convertSheet';
@@ -601,6 +617,7 @@ export type Feature =
   | CoordSysFeature
   | HoleFeature
   | ImportFeature
+  | JointFeature
   | MoreFeature
   | WeldFeature;
 
@@ -693,6 +710,8 @@ export interface AssemblyDoc {
   components: Component[];
   mates: Mate[];
   explode: ExplodeStep[];
+  /** Woodworking joints between components (dado, mortise and tenon, dowels ...). */
+  joints?: Joint[];
   /** Showing the exploded view right now. */
   exploded?: boolean;
   description?: string;

@@ -16,6 +16,7 @@ import { relationsOf } from '../lib/sketch/edit';
 import { formatLength, type UnitSystem } from '../lib/units';
 import { sketchStatus } from '../view3d/SketchLayer';
 import { DrawingPM } from './DrawingPanels';
+import { JointPM } from './JoineryPM';
 import { SheetForm, SHEET_TITLES } from './SheetMetalPM';
 import { MoreForm, MORE_TITLES } from './MorePM';
 import { SketchToolOptions } from './SketchToolPM';
@@ -731,6 +732,8 @@ export function PropertyManager() {
           <MateForm cmd={cmd} unit={unit} />
         </div>
       );
+    case 'joint':
+      return <JointPM cmd={cmd} />;
     case 'insert':
       return (
         <div className="pm">
