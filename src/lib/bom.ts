@@ -5,6 +5,8 @@ import { instances, type GetBuilt } from './assembly';
 import { findDoc, materialFor, type AssemblyDoc, type Id, type PartDoc, type Project, type StockKind } from './doc';
 import { joineryNote } from './joinery';
 import { formatLength, type UnitSystem } from './units';
+import { weldPieces } from './weldbuild';
+import { weldCutList } from './weldment';
 
 export interface BomRow {
   item: number;
@@ -23,6 +25,11 @@ export interface BomRow {
   hardware?: boolean;
   /** Joinery cut on the part ("Tenon ×2"); its length is already in the size. */
   joinery?: string;
+  /** Weldment pieces: end cut angles in degrees off square, and how many of the piece one part has. */
+  angle1?: number;
+  angle2?: number;
+  weld?: 'member' | 'plate';
+  perPart?: number;
 }
 
 /** Finished size of a part: thickness is the smallest side, length runs along the grain (the longest side unless set). */
@@ -62,6 +69,33 @@ export function bomRows(project: Project, doc: AssemblyDoc | PartDoc, getBuilt: 
     const row = rows.get(key);
     if (row) {
       row.qty += 1;
+      return;
+    }
+    // A weldment is listed piece by piece: each structural member and plate with its own length.
+    if (rows.has(`${key}:w0`)) {
+      for (const [k, r] of rows) if (k.startsWith(`${key}:w`)) r.qty += r.perPart ?? 1;
+      return;
+    }
+    const weld = part.hardware ? undefined : getBuilt(part, configId)?.weld;
+    if (weld?.items.length) {
+      weldCutList(weldPieces(weld)).forEach((w, i) => {
+        rows.set(`${key}:w${i}`, {
+          item: rows.size + 1,
+          docId: part.id,
+          configId: cfg,
+          name: part.name + configName(part, configId),
+          description: w.description,
+          qty: w.qty,
+          perPart: w.qty,
+          length: w.length,
+          width: w.width,
+          thickness: w.thickness,
+          material: part.material,
+          stock: 'solid',
+          weld: w.kind,
+          ...(w.kind === 'member' ? { angle1: w.angle1 ?? 0, angle2: w.angle2 ?? 0 } : {}),
+        });
+      });
       return;
     }
     const size = part.hardware ? null : partSize(part, getBuilt, configId);
@@ -123,6 +157,6 @@ export function cutListCsv(rows: BomRow[], unit: UnitSystem): string {
   const joinery = rows.some((r) => r.joinery);
   const head = ['Item', 'Part', 'Qty', 'Length', 'Width', 'Thickness', 'Material', 'Description', ...(joinery ? ['Joinery'] : [])];
   const f = (v?: number) => (v === undefined ? '' : formatLength(v, unit));
-  const lines = rows.map((r) => [r.item, r.name, r.qty, f(r.length), f(r.width), f(r.thickness), r.hardware ? 'Hardware' : (r.material ?? ''), r.description, ...(joinery ? [r.joinery ?? ''] : [])]);
+  const lines = rows.map((r) => [r.item, r.name, r.qty, f(r.length), f(r.width), f(r.thickness), r.hardware ? 'Hardware' : (r.material ?? ''), r.weld === 'member' ? `${r.description} (ends ${r.angle1 ?? 0}° / ${r.angle2 ?? 0}°)` : r.description, ...(joinery ? [r.joinery ?? ''] : [])]);
   return [head, ...lines].map((l) => l.map(csvCell).join(',')).join('\n');
 }

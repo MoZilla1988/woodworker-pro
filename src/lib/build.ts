@@ -27,6 +27,8 @@ import { jointTools } from './joinerybuild';
 import type { SmState } from './sheetmetal';
 import { composeBody, cutSheet } from './sheetmetal';
 import type { SheetMetalParams } from './doc';
+import { buildWeldFeature, weldRefresh, type WeldState } from './weldbuild';
+import { isWeldFeature } from './weldment';
 
 export interface FaceInfo {
   sig: FaceSig;
@@ -72,6 +74,8 @@ export interface BuiltPart {
   sketches: Record<Id, PlacedSketch>;
   /** Sheet metal parts: the flanges and bends, for picking and the flat pattern. */
   sheet?: SmState;
+  /** Weldments: the structural members and plates, for picking and the cut list. */
+  weld?: WeldState;
 }
 
 interface Tool {
@@ -280,6 +284,9 @@ export interface Ctx {
   sm?: SmState;
   /** Other features done to a sheet metal body (bosses, fillets), replayed each time the sheet is rebuilt. */
   smPost?: ((b: Shape3D) => Shape3D)[];
+  /** Weldments: the members and plates so far, and the other features done to them (cuts, holes), replayed when a member changes. */
+  weld?: WeldState;
+  weldPost?: ((b: Shape3D) => Shape3D)[];
 }
 
 /** Rebuild the body of a sheet metal part from its flanges and bends, then redo anything else done to it. */
@@ -395,6 +402,11 @@ function apply(ctx: Ctx, f: { id: Id }, tool: Shape3D | null, op: 'boss' | 'cut'
     smRefresh(ctx);
     return;
   }
+  if (ctx.weld) {
+    ctx.weldPost = [...(ctx.weldPost ?? []), (b) => (op === 'boss' ? b.fuse(tool) : b.cut(tool))];
+    weldRefresh(ctx);
+    return;
+  }
   if (op === 'boss') ctx.body = ctx.body ? ctx.body.fuse(tool) : tool;
   else {
     if (!ctx.body) throw new Error('There is nothing to cut yet.');
@@ -466,6 +478,10 @@ function buildFeature(ctx: Ctx, f: Feature): void {
   const k = kernel();
   if (isSheetFeature(f)) {
     buildSheetFeature(ctx, f);
+    return;
+  }
+  if (isWeldFeature(f)) {
+    buildWeldFeature(ctx, f);
     return;
   }
   switch (f.type) {
@@ -719,6 +735,8 @@ export function buildPart(part: PartDoc, opts: BuildOptions = {}): BuiltPart {
       const before = ctx.body;
       const smBefore = ctx.sm;
       const postBefore = ctx.smPost;
+      const weldBefore = ctx.weld;
+      const weldPostBefore = ctx.weldPost;
       try {
         buildFeature(ctx, f);
         if (ctx.body && ctx.body !== before && ctx.body.isNull) throw new Error('This feature left nothing of the part.');
@@ -736,7 +754,23 @@ export function buildPart(part: PartDoc, opts: BuildOptions = {}): BuiltPart {
             },
           ];
         }
+        // The same for weldments: fillets, chamfers and the like are redone when a member is trimmed later.
+        if (weldBefore && ctx.weld === weldBefore && ctx.body !== before && ctx.weldPost === weldPostBefore && !isWeldFeature(f)) {
+          const feat = f;
+          const sketches = ctx.sketches;
+          const planes = ctx.planes;
+          ctx.weldPost = [
+            ...(ctx.weldPost ?? []),
+            (b) => {
+              const c: Ctx = { body: b, tools: {}, planes, sketches, errors: {} };
+              buildFeature(c, feat);
+              return c.body ?? b;
+            },
+          ];
+        }
       } catch (err) {
+        ctx.weld = weldBefore;
+        ctx.weldPost = weldPostBefore;
         ctx.body = before;
         ctx.sm = smBefore;
         ctx.smPost = postBefore;
@@ -748,7 +782,7 @@ export function buildPart(part: PartDoc, opts: BuildOptions = {}): BuiltPart {
   // Previews are not kept, so the saved model's cache stays warm.
   if (!opts.preview) stageCache.set(cacheKey, next);
   else stageCache.set(cacheKey, next.slice(0, Math.max(0, next.length - opts.preview.length)));
-  const base = { errors: ctx.errors, planes: ctx.planes, sketches: ctx.sketches, sheet: ctx.sm };
+  const base = { errors: ctx.errors, planes: ctx.planes, sketches: ctx.sketches, sheet: ctx.sm, weld: ctx.weld };
   if (!ctx.body) return { shape: null, ...EMPTY, faces: [], edges: [], vertices: [], bbox: null, volume: 0, ...base };
   const t = topoOf(ctx.body);
   return { shape: ctx.body, ...t, ...base };
