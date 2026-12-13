@@ -20,6 +20,9 @@ under, fully or over defined. Work in millimetres (MMGS) or inches (IPS).
 - The feature tree lists every sketch and feature in order. Edit Sketch, Edit Feature, Suppress, Rename, Delete, drag the rollback bar, and the part rebuilds.
 - Configurations and a design table: several sizes of one part in the same file.
 - Materials, Measure, Mass Properties (volume, board feet, overall size).
+- Draft (neutral plane, and Draft On/Off in Extrude), Rib and Dome.
+- Surfaces tab: Extruded, Revolved and Planar Surface, Offset Surface, Trim Surface, Knit Surface and Thicken.
+- Sketch Fillet, Sketch Chamfer and Polygon; the Selection Filter (keys X, E, V, F6) and Select Other (right-click a face).
 
 **Assemblies**
 - Insert Components, the first one is fixed (f); Move Component with collision stop.
