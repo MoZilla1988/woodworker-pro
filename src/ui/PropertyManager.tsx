@@ -17,6 +17,8 @@ import { formatLength, type UnitSystem } from '../lib/units';
 import { sketchStatus } from '../view3d/SketchLayer';
 import { DrawingPM } from './DrawingPanels';
 import { SheetForm, SHEET_TITLES } from './SheetMetalPM';
+import { WeldForm, WELD_TITLES } from './WeldmentPM';
+import { isWeldDraft } from '../app/weldActions';
 import { Icon } from './icons';
 import { NumInput } from './LengthInput';
 
@@ -86,6 +88,7 @@ const TITLES: Record<string, [string, string]> = {
   coordSys: ['coordSys', 'Coordinate System'],
   hole: ['hole', 'Hole Wizard'],
   ...SHEET_TITLES,
+  ...WELD_TITLES,
 };
 
 function Header({ icon, title, onOk, onCancel, okTitle }: { icon: string; title: string; onOk?: () => void; onCancel?: () => void; okTitle?: string }) {
@@ -222,7 +225,15 @@ function FeatureForm({ cmd, unit }: { cmd: Extract<Command, { t: 'feature' }>; u
             {d.type === 'fillet' ? (
               <NumInput label="Radius" value={d.radius} unit={unit} min={0.01} onChange={(v) => set({ radius: v })} autoFocus />
             ) : (
-              <NumInput label="Distance" value={d.distance} unit={unit} min={0.01} onChange={(v) => set({ distance: v })} autoFocus />
+              <>
+                <NumInput label="Distance" value={d.distance} unit={unit} min={0.01} onChange={(v) => set({ distance: v })} autoFocus />
+                <NumInput label="Angle" kind="angle" value={d.angle ?? 45} min={1} title="Angle-Distance chamfer: 45 gives an even bevel; other angles (like 2 x 30°) are measured from the flat face beside the edge" onChange={(v) => set({ angle: Math.min(89, v) === 45 ? undefined : Math.min(89, v) })} />
+                {d.angle !== undefined && (
+                  <label className="check">
+                    <input type="checkbox" checked={!!d.flip} onChange={(e) => set({ flip: e.target.checked || undefined })} /> Flip direction (measure the distance on the other face)
+                  </label>
+                )}
+              </>
             )}
           </Section>
         </>
@@ -329,7 +340,7 @@ function FeatureForm({ cmd, unit }: { cmd: Extract<Command, { t: 'feature' }>; u
       );
     }
     default:
-      return <SheetForm cmd={cmd} unit={unit} />;
+      return isWeldDraft(d) ? <WeldForm cmd={cmd} unit={unit} /> : <SheetForm cmd={cmd} unit={unit} />;
   }
 }
 

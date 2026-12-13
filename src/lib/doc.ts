@@ -5,6 +5,7 @@
 import type { Quat, Vec3 } from './quat';
 import { setDimension } from './sketch/solver';
 import { solveEquations, type Equation } from './equations';
+import type { WeldFeature } from './weldment';
 
 export type Id = string;
 
@@ -32,6 +33,7 @@ export const TYPICAL_DENSITY: Record<string, number> = {
   Cherry: 560,
   Pine: 500,
   Steel: 7850,
+  'Alloy Steel': 7700,
   Brass: 8500,
   'Stainless Steel': 8000,
   Aluminum: 2700,
@@ -50,6 +52,7 @@ export const DEFAULT_MATERIALS: Material[] = [
   { name: 'Cherry', kind: 'solid', color: '#b36f45' },
   { name: 'Pine', kind: 'solid', color: '#e9cf8f' },
   { name: 'Steel', kind: 'solid', color: '#b9bec4' },
+  { name: 'Alloy Steel', kind: 'solid', color: '#a9afb6' },
   { name: 'Brass', kind: 'solid', color: '#c9a94f' },
   { name: 'Aluminum', kind: 'sheet', color: '#d4d8dd' },
   { name: 'Stainless Steel', kind: 'sheet', color: '#c6cacf' },
@@ -249,6 +252,10 @@ export interface FilletFeature extends FeatBase {
 export interface ChamferFeature extends FeatBase {
   type: 'chamfer';
   distance: number;
+  /** Angle-Distance chamfer: the angle in degrees (missing or 45 = an even bevel). */
+  angle?: number;
+  /** Angle-Distance: measure the distance on the other face. */
+  flip?: boolean;
   edges: EdgeSig[];
 }
 
@@ -470,7 +477,95 @@ export interface ClosedCornerFeature extends FeatBase {
   gap: number;
 }
 
-export type SheetMetalFeatureType = 'sheetMetal' | 'baseFlange' | 'edgeFlange' | 'miterFlange' | 'hem' | 'sketchedBend' | 'jog' | 'unfold' | 'fold' | 'flatPattern' | 'breakCorner' | 'closedCorner';
+/** Convert to Sheet Metal: the faces of a solid become flanges, bent at the picked edges and ripped at the other corners. */
+export interface ConvertSheetFeature extends FeatBase {
+  type: 'convertSheet';
+  fixed: FaceSig | null;
+  bends: EdgeSig[];
+  /** Reverse thickness: the metal goes outside the solid's faces instead of inside. */
+  reverse?: boolean;
+  /** How the ripped corners meet (Corner Defaults). */
+  ripKind: 'butt' | 'overlap' | 'underlap';
+  gap: number;
+  radius?: number;
+  /** Set while the PropertyManager is open; saved into the Sheet-Metal feature on OK. */
+  params?: SheetMetalParams;
+}
+
+/** Rip: open a gap along corner edges of a thin-walled part so it can be laid flat. */
+export interface RipFeature extends FeatBase {
+  type: 'rip';
+  edges: EdgeSig[];
+  gap: number;
+  /** Both walls cut back (a mitred gap), or only one of them. */
+  direction: 'both' | 'first' | 'second';
+}
+
+/** Insert Bends, first half (Flatten-Bends): a thin-walled part becomes sheet metal with a bend at every sharp corner, laid flat. */
+export interface FlattenBendsFeature extends FeatBase {
+  type: 'flattenBends';
+  fixed: FaceSig | null;
+  /** Edges to rip. */
+  rips: EdgeSig[];
+  gap: number;
+  radius?: number;
+  params?: SheetMetalParams;
+}
+
+/** Insert Bends, second half (Process-Bends): the flattened part bent back up. */
+export interface ProcessBendsFeature extends FeatBase {
+  type: 'processBends';
+}
+
+/** Lofted Bend (Bent): two open profiles joined by flat facets with bends between. */
+export interface LoftedBendFeature extends FeatBase {
+  type: 'loftedBend';
+  profileIds: Id[];
+  /** Thickness on the other side of the profiles. */
+  reverse?: boolean;
+  /** Faceting Options: how arcs are split into bends. */
+  facetBy: 'count' | 'chord' | 'length' | 'angle';
+  facetValue: number;
+  radius?: number;
+  params?: SheetMetalParams;
+}
+
+export type FormToolKind = 'louver' | 'lance' | 'dimple' | 'counterSink' | 'extrudedFlange' | 'rib';
+
+/** A forming tool (louver, lance, dimple ...) pressed into the sheet at every point of a sketch on a face. */
+export interface FormToolFeature extends FeatBase {
+  type: 'formTool';
+  sketchId: Id;
+  tool: FormToolKind;
+  length: number;
+  width: number;
+  height: number;
+  diameter: number;
+  /** Rotation Angle, degrees. */
+  rotation: number;
+  /** Flip Tool: push toward the face it was placed on. */
+  flip?: boolean;
+}
+
+export type SheetMetalFeatureType =
+  | 'sheetMetal'
+  | 'baseFlange'
+  | 'edgeFlange'
+  | 'miterFlange'
+  | 'hem'
+  | 'sketchedBend'
+  | 'jog'
+  | 'unfold'
+  | 'fold'
+  | 'flatPattern'
+  | 'breakCorner'
+  | 'closedCorner'
+  | 'convertSheet'
+  | 'rip'
+  | 'flattenBends'
+  | 'processBends'
+  | 'loftedBend'
+  | 'formTool';
 
 export type Feature =
   | SketchFeature
@@ -485,6 +580,12 @@ export type Feature =
   | FlatPatternFeature
   | BreakCornerFeature
   | ClosedCornerFeature
+  | ConvertSheetFeature
+  | RipFeature
+  | FlattenBendsFeature
+  | ProcessBendsFeature
+  | LoftedBendFeature
+  | FormToolFeature
   | ExtrudeFeature
   | RevolveFeature
   | SweepFeature
@@ -498,7 +599,8 @@ export type Feature =
   | PlaneFeature
   | CoordSysFeature
   | HoleFeature
-  | ImportFeature;
+  | ImportFeature
+  | WeldFeature;
 
 export type FeatureType = Feature['type'];
 
@@ -738,7 +840,7 @@ export function newProject(): Project {
   return { version: 2, name: 'Untitled project', materials: DEFAULT_MATERIALS, docs: [] };
 }
 
-const uniqueName = (base: string, taken: string[]): string => {
+export const uniqueName = (base: string, taken: string[]): string => {
   for (let n = 1; ; n++) {
     const name = `${base}${n}`;
     if (!taken.includes(name)) return name;
@@ -829,7 +931,17 @@ const FEATURE_BASE: Record<string, string> = {
   flatPattern: 'Flat-Pattern',
   breakCorner: 'Break-Corner',
   closedCorner: 'Closed Corner',
+  convertSheet: 'Convert-Solid',
+  rip: 'Rip',
+  flattenBends: 'Flatten-Bends',
+  processBends: 'Process-Bends',
+  loftedBend: 'Lofted Bend',
+  formTool: 'Form Tool',
   coordSys: 'Coordinate System',
+  structuralMember: 'Structural Member',
+  trimExtend: 'Trim/Extend',
+  endCap: 'End cap',
+  gusset: 'Gusset',
 };
 
 export function featureName(part: PartDoc, type: FeatureType | 'tab', op?: 'boss' | 'cut', thin?: boolean): string {
@@ -1042,10 +1154,12 @@ export function sketchesOf(f: Feature): Id[] {
     case 'miterFlange':
     case 'sketchedBend':
     case 'jog':
+    case 'formTool':
       return [f.sketchId];
     case 'sweep':
       return [f.profileId, f.pathId];
     case 'loft':
+    case 'loftedBend':
       return f.profileIds;
     default:
       return [];

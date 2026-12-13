@@ -31,8 +31,28 @@ import {
 } from './sheetmetal';
 import { sketchProfiles, type Loop, type P2 } from './sketch/profiles';
 import { to3 } from './frames';
+import { buildSheetFeature2 } from './sheetbuild2';
 
-const SHEET_TYPES: SheetMetalFeatureType[] = ['sheetMetal', 'baseFlange', 'edgeFlange', 'miterFlange', 'hem', 'sketchedBend', 'jog', 'unfold', 'fold', 'flatPattern', 'breakCorner', 'closedCorner'];
+const SHEET_TYPES: SheetMetalFeatureType[] = [
+  'sheetMetal',
+  'baseFlange',
+  'edgeFlange',
+  'miterFlange',
+  'hem',
+  'sketchedBend',
+  'jog',
+  'unfold',
+  'fold',
+  'flatPattern',
+  'breakCorner',
+  'closedCorner',
+  'convertSheet',
+  'rip',
+  'flattenBends',
+  'processBends',
+  'loftedBend',
+  'formTool',
+];
 
 export const isSheetFeature = (f: Feature): boolean => (SHEET_TYPES as string[]).includes(f.type);
 
@@ -473,7 +493,7 @@ export function buildSheetFeature(ctx: Ctx, f: Feature): void {
       return;
     }
     default:
-      return;
+      buildSheetFeature2(ctx, f);
   }
 }
 
