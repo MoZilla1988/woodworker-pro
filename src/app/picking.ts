@@ -43,8 +43,8 @@ function setDraft(patch: Partial<Feature>, slot?: string): void {
 function holeClick(sel: Extract<Sel, { k: 'geo' }>): void {
   const s = getState();
   const part = workPart();
-  if (s.cmd?.t !== 'feature' || s.cmd.draft.type !== 'hole' || !part || sel.ref.t !== 'face' || sel.ref.sig.kind !== 'plane' || !sel.at) {
-    toast('Click a flat face where the hole should go.');
+  if (s.cmd?.t !== 'feature' || (s.cmd.draft.type !== 'hole' && s.cmd.draft.type !== 'formTool') || !part || sel.ref.t !== 'face' || sel.ref.sig.kind !== 'plane' || !sel.at) {
+    toast(s.cmd?.t === 'feature' && s.cmd.draft.type === 'formTool' ? 'Click a flat face of the sheet where the forming tool should go.' : 'Click a flat face where the hole should go.');
     return;
   }
   const draft = s.cmd.draft;
@@ -102,7 +102,11 @@ export function handlePick(sel: Sel | null, additive: boolean): void {
       const sheet = sheetPick(d, cmd.slot, face, edge);
       if (sheet) {
         // Unfold: after the fixed face, clicks pick bends.
-        setDraft(sheet, d.type === 'unfold' && 'fixed' in sheet ? 'bends' : undefined);
+        setDraft(sheet, 'fixed' in sheet ? (d.type === 'unfold' || d.type === 'convertSheet' ? 'bends' : d.type === 'flattenBends' ? 'rips' : undefined) : undefined);
+        return;
+      }
+      if (d.type === 'loftedBend' && sketch?.type === 'sketch') {
+        treePick(sketch.id);
         return;
       }
       if ((d.type === 'baseFlange' || d.type === 'miterFlange' || d.type === 'sketchedBend' || d.type === 'jog') && sketch?.type === 'sketch') {
@@ -158,6 +162,7 @@ export function handlePick(sel: Sel | null, additive: boolean): void {
           else if (sel.k === 'feature') treePick(sel.id);
           return;
         case 'hole':
+        case 'formTool':
           if (sel.k === 'geo') holeClick(sel);
           return;
         case 'extrude':
@@ -212,6 +217,9 @@ export function treePick(id: Id): boolean {
     case 'loft':
       if (isSketch) setDraft({ profileIds: d.profileIds.includes(id) ? d.profileIds.filter((x) => x !== id) : [...d.profileIds, id] });
       return isSketch;
+    case 'loftedBend':
+      if (isSketch) setDraft({ profileIds: d.profileIds.includes(id) ? d.profileIds.filter((x) => x !== id) : [...d.profileIds, id].slice(-2) });
+      return isSketch;
     case 'mirror':
       if (f.type === 'plane' && cmd.slot === 'plane') setDraft({ plane: { kind: 'plane', featureId: id } }, 'features');
       else if (patternable) setDraft({ featureIds: d.featureIds.includes(id) ? d.featureIds.filter((x) => x !== id) : [...d.featureIds, id] });
@@ -260,6 +268,12 @@ export function commandMarks(): Sel[] {
       return edges(d.edges);
     case 'closedCorner':
       return faces(d.faces);
+    case 'rip':
+      return edges(d.edges);
+    case 'convertSheet':
+      return [...(d.fixed ? faces([d.fixed]) : []), ...edges(d.bends)];
+    case 'flattenBends':
+      return [...(d.fixed ? faces([d.fixed]) : []), ...edges(d.rips)];
     case 'sketchedBend':
     case 'jog':
     case 'unfold':
