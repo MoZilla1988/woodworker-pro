@@ -19,6 +19,7 @@ import { setDimension } from '../lib/sketch/solver';
 import { formatForInput, formatLength, parseLength, type UnitSystem } from '../lib/units';
 import { solveEquations } from '../lib/equations';
 import { Icon } from './icons';
+import { NestingDialog } from './NestingDialog';
 import { WeldCutListDialog } from './WeldmentPM';
 
 export function Modal({ title, children, wide }: { title: string; children: ReactNode; wide?: boolean }) {
@@ -181,6 +182,9 @@ function CutListDialog() {
         </div>
       )}
       <div className="modal-actions">
+        <button title="Lay the sheet-goods parts out on plywood sheets" onClick={() => setState({ dialog: 'nesting' })}>
+          Sheet Layout…
+        </button>
         <button onClick={exportCutList}>Export CSV</button>
       </div>
     </Modal>
@@ -655,6 +659,8 @@ export function Dialogs() {
       return <OptionsDialog />;
     case 'cutList':
       return <CutListDialog />;
+    case 'nesting':
+      return <NestingDialog />;
     case 'library':
       return <LibraryDialog />;
     case 'designTable':

@@ -112,6 +112,7 @@ function menus(): Record<string, Item[]> {
       { label: 'Mass Properties…', run: () => setState({ dialog: 'mass' }), disabled: !doc || drw },
       { label: 'Interference Detection…', run: startInterference, disabled: !asm },
       { label: 'Cut List…', run: () => setState({ dialog: 'cutList' }), disabled: !doc || drw, sep: true },
+      { label: 'Sheet Layout (Nesting)…', run: () => setState({ dialog: 'nesting' }), disabled: !doc || drw },
       { label: 'Weldment Cut List…', run: () => setState({ dialog: 'weldCutList' }), disabled: !isPart },
       { label: 'Equations…', run: () => setState({ dialog: 'equations' }), disabled: !isPart },
       { label: 'Design Table…', run: () => setState({ dialog: 'designTable' }), disabled: !isPart },

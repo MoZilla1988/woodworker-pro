@@ -116,7 +116,7 @@ export interface SketchSession {
 
 export type DisplayMode = 'shadedEdges' | 'shaded' | 'hiddenRemoved' | 'hiddenVisible' | 'wireframe';
 
-export type Dialog = null | 'new' | 'options' | 'designTable' | 'cutList' | 'library' | 'about' | 'shortcuts' | 'sheet' | 'materials' | 'mass' | 'equations' | 'weldCutList';
+export type Dialog = null | 'new' | 'options' | 'designTable' | 'cutList' | 'library' | 'about' | 'shortcuts' | 'sheet' | 'materials' | 'mass' | 'equations' | 'weldCutList' | 'nesting';
 
 export interface AppState {
   project: Project;
