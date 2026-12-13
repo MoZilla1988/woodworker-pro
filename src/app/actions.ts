@@ -234,6 +234,7 @@ export function editSketch(id: Id): void {
   const part = partOf();
   const f = featureOf(part, id);
   if (!part || f?.type !== 'sketch') return;
+  skHistory.id = null; // a fresh session: nothing to undo yet
   setState({ sketch: { partId: part.id, sketchId: id, tool: 'select', before: part }, cmd: null, sel: [], tab: 'Sketch' });
 }
 
@@ -245,7 +246,58 @@ export const currentSketch = (): SketchFeature | null => {
   return f?.type === 'sketch' ? f : null;
 };
 
-/** Change the open sketch (no undo step: the whole sketch session is one). */
+// Undo and redo inside an open sketch. To the rest of the app the whole sketch
+// session is still one undo step; these remember each thing drawn, deleted,
+// dimensioned or related while the sketch is open, so Ctrl/Cmd+Z takes back
+// the last one instead of doing nothing.
+const skHistory: { id: Id | null; past: SketchFeature[]; future: SketchFeature[] } = { id: null, past: [], future: [] };
+
+/** What makes two versions of a sketch different steps (dragging a point around is not a step). */
+const sketchShape = (sk: SketchFeature): string =>
+  JSON.stringify([sk.points.length, sk.entities.map((e) => [e.id, e.type, !!(e as { construction?: boolean }).construction]), sk.relations.map((r) => r.id), sk.dims.map((d) => [d.id, d.value, !!d.driven])]);
+
+function sketchHistory(): typeof skHistory {
+  const id = getState().sketch?.sketchId ?? null;
+  if (skHistory.id !== id) {
+    skHistory.id = id;
+    skHistory.past = [];
+    skHistory.future = [];
+  }
+  return skHistory;
+}
+
+export const canUndoSketch = (): boolean => !!getState().sketch && sketchHistory().past.length > 0;
+export const canRedoSketch = (): boolean => !!getState().sketch && sketchHistory().future.length > 0;
+
+function putSketch(sk: SketchFeature): void {
+  const s = getState();
+  if (!s.sketch) return;
+  const part = findDoc(s.project, s.sketch.partId) as PartDoc;
+  setState({ project: replaceDoc(s.project, { ...part, features: part.features.map((f) => (f.id === sk.id ? sk : f)) }), sel: [] });
+}
+
+/** Take back the last thing done in the open sketch. False when there is nothing to take back. */
+export function undoSketch(): boolean {
+  const h = sketchHistory();
+  const cur = currentSketch();
+  const prev = h.past.pop();
+  if (!cur || !prev) return false;
+  h.future.push(cur);
+  putSketch(prev);
+  return true;
+}
+
+export function redoSketch(): boolean {
+  const h = sketchHistory();
+  const cur = currentSketch();
+  const next = h.future.pop();
+  if (!cur || !next) return false;
+  h.past.push(cur);
+  putSketch(next);
+  return true;
+}
+
+/** Change the open sketch (no project undo step: the whole sketch session is one). */
 export function setSketch(sk: SketchFeature, solve = true): void {
   const s = getState();
   if (!s.sketch) return;
@@ -254,6 +306,13 @@ export function setSketch(sk: SketchFeature, solve = true): void {
   if (solve) {
     const r = solveSketch(sk, { quick: true });
     next = { ...sk, points: r.points, entities: r.entities };
+  }
+  const h = sketchHistory();
+  const cur = currentSketch();
+  if (cur && cur.id === sk.id && sketchShape(cur) !== sketchShape(next)) {
+    h.past.push(cur);
+    if (h.past.length > 200) h.past.shift();
+    h.future = [];
   }
   setState({ project: replaceDoc(s.project, { ...part, features: part.features.map((f) => (f.id === sk.id ? next : f)) }) });
 }

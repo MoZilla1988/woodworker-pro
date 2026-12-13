@@ -3,7 +3,7 @@
 // PropertyManager, ConfigurationManager), the graphics area and the status bar.
 
 import { useEffect } from 'react';
-import { sketchTool, viewBus } from './app/actions';
+import { redoSketch, sketchTool, undoSketch, viewBus } from './app/actions';
 import { confirmCommand, deleteSelection, escapeCommand, rebuild } from './app/commands';
 import { openProject, saveProject } from './app/io';
 import { activeDoc, getState, redo, setState, solveAll, undo, useApp } from './app/store';
@@ -30,13 +30,16 @@ function useShortcuts(): void {
       if (mod && key === 'z') {
         if (typing) return;
         e.preventDefault();
-        if (e.shiftKey) redo();
+        // Inside an open sketch, undo and redo step through what was drawn.
+        if (getState().sketch && !getState().cmd) e.shiftKey ? redoSketch() : undoSketch();
+        else if (e.shiftKey) redo();
         else undo();
         return;
       }
       if (mod && key === 'y' && !typing) {
         e.preventDefault();
-        redo();
+        if (getState().sketch && !getState().cmd) redoSketch();
+        else redo();
         return;
       }
       if (mod && key === 's') {

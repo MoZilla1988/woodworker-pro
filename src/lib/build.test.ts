@@ -60,6 +60,14 @@ describe('buildPart', () => {
     expect(b.bbox!.max).toEqual([100, 100, 100]);
   });
 
+  it('shell with no face chosen keeps the outside and hollows the inside (what the preview shows before a face is clicked)', () => {
+    const p = push(box(), { type: 'shell', id: 'sh', name: 'Shell1', thickness: 5, faces: [] });
+    const b = buildPart(p);
+    expect(b.errors).toEqual({});
+    expect(b.bbox).toEqual({ min: [0, 0, 0], max: [100, 100, 100] });
+    expect(b.volume).toBeCloseTo(1e6 - 90 * 90 * 90, 0);
+  });
+
   it('makes the lid with a lip sketched on its face, dimensioned 2 mm from the edges', () => {
     let p = part();
     const sk = rectSketch(p, { kind: 'std', which: 'front' }, 100, 100);
