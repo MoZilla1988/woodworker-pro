@@ -352,9 +352,23 @@ export function tableLayout(project: Project, t: BomTable, getBuilt: GetBuilt, u
   const doc = findDoc(project, t.model);
   const rows = doc && doc.kind !== 'drawing' ? bomRows(project, doc, getBuilt, t.mode) : [];
   const f = (v?: number) => (v === undefined ? '' : dimText(v, unit));
+  // A weldment part gets SolidWorks' Weldment Cut List: description, length and the two end cut angles.
+  if (t.cutList && rows.length && rows.every((r) => r.weld)) {
+    const ang = (r: BomRow, v?: number) => (r.weld === 'member' ? `${v ?? 0}°` : '');
+    const wc: TableLayout['cols'] = [
+      { title: 'ITEM NO.', w: 16, get: (r) => String(r.item) },
+      { title: 'QTY.', w: 12, get: (r) => String(r.qty) },
+      { title: 'DESCRIPTION', w: 58, get: (r) => (r.weld === 'plate' ? `${r.description} ${f(r.thickness)} x ${f(r.width)}` : r.description) },
+      { title: 'LENGTH', w: 22, get: (r) => f(r.length) },
+      { title: 'ANGLE1', w: 16, get: (r) => ang(r, r.angle1) },
+      { title: 'ANGLE2', w: 16, get: (r) => ang(r, r.angle2) },
+      { title: 'MATERIAL', w: 30, get: (r) => r.material ?? '' },
+    ];
+    return { cols: wc, rows, rowH: 6, w: wc.reduce((s, c) => s + c.w, 0), h: 6 * (rows.length + 1) };
+  }
   const cols: TableLayout['cols'] = [
     { title: 'ITEM NO.', w: 16, get: (r) => String(r.item) },
-    { title: 'PART NAME', w: 46, get: (r) => r.name },
+    { title: 'PART NAME', w: 46, get: (r) => (r.weld ? `${r.name}: ${r.description}` : r.name) },
   ];
   if (t.cutList)
     cols.push(
@@ -535,6 +549,15 @@ export function layoutSheet({ project, drawing, sheet, unit, projector, getBuilt
     if (v.display !== 'hlr' && v.display !== 'shaded') for (const l of p.hidden) prims.push({ t: 'line', pts: poly(l), w: THIN, dash: v.display === 'wireframe' ? undefined : [1.6, 0.9] });
     prims.push(...hatchPrims(p.hatch, map));
     for (const l of p.visible) prims.push({ t: 'line', pts: poly(l), w: THICK });
+    // Flat patterns: bend lines (dash-dot) with their direction, angle and radius.
+    for (const b of p.bends ?? []) {
+      const a = map(b.a);
+      const c = map(b.b);
+      prims.push({ t: 'line', pts: [a[0], a[1], c[0], c[1]], w: THIN, dash: [6, 1.5, 1, 1.5] });
+      let rot = (Math.atan2(c[1] - a[1], c[0] - a[0]) * 180) / Math.PI;
+      if (rot > 90.01 || rot < -89.99) rot += 180;
+      prims.push({ t: 'text', x: (a[0] + c[0]) / 2, y: (a[1] + c[1]) / 2 + 1.2, text: b.text, size: 2.5, anchor: 'middle', rot });
+    }
     if (v.centerMarks)
       for (const c of p.circles) {
         if (!c.full) continue;

@@ -20,12 +20,17 @@ under, fully or over defined. Work in millimetres (MMGS) or inches (IPS).
 - The feature tree lists every sketch and feature in order. Edit Sketch, Edit Feature, Suppress, Rename, Delete, drag the rollback bar, and the part rebuilds.
 - Configurations and a design table: several sizes of one part in the same file.
 - Materials, Measure, Mass Properties (volume, board feet, overall size).
+- Draft (neutral plane, and Draft On/Off in Extrude), Rib and Dome.
+- Surfaces tab: Extruded, Revolved and Planar Surface, Offset Surface, Trim Surface, Knit Surface and Thicken.
+- Sketch Fillet, Sketch Chamfer and Polygon; the Selection Filter (keys X, E, V, F6) and Select Other (right-click a face).
 
 **Assemblies**
 - Insert Components, the first one is fixed (f); Move Component with collision stop.
 - Mates: coincident, parallel, perpendicular, distance, angle, concentric, tangent, with aligned / anti-aligned.
 - Sub-assemblies, new part in the context of an assembly, hardware library (screws, dowels, shelf pins, hinges, pulls, brackets).
 - Interference Detection and Exploded View.
+- Joinery: click two parts that touch and pick a joint from the library (dado, groove or rabbet, mortise and tenon, dowels, biscuits, through or half-blind dovetails, box joint, half lap, tongue and groove). Each part gets its half of the joint, the joint follows the parts when they move or change size, and tenon and tongue lengths are added to the cut list.
+- Cut With Part: wherever one part runs into another, the second is cut to fit the first.
 
 **Drawings**
 - Sheets A4 to A0 and US sizes with a title block; Standard 3 View, Model View, Projected, Section and Detail views.

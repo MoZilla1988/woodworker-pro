@@ -16,6 +16,13 @@ import { relationsOf } from '../lib/sketch/edit';
 import { formatLength, type UnitSystem } from '../lib/units';
 import { sketchStatus } from '../view3d/SketchLayer';
 import { DrawingPM } from './DrawingPanels';
+import { JointPM } from './JoineryPM';
+import { SheetForm, SHEET_TITLES } from './SheetMetalPM';
+import { MoreForm, MORE_TITLES } from './MorePM';
+import { SketchToolOptions } from './SketchToolPM';
+import { isMoreFeature } from '../lib/more';
+import { WeldForm, WELD_TITLES } from './WeldmentPM';
+import { isWeldDraft } from '../app/weldActions';
 import { Icon } from './icons';
 import { NumInput } from './LengthInput';
 
@@ -29,7 +36,7 @@ export function Section({ title, children }: { title: string; children: ReactNod
 }
 
 /** A blue selection box: click it to make it the one that clicks in the view fill. */
-function Slot({ name, items, onRemove, hint }: { name: string; items: string[]; onRemove?: (i: number) => void; hint?: string }) {
+export function Slot({ name, items, onRemove, hint }: { name: string; items: string[]; onRemove?: (i: number) => void; hint?: string }) {
   const cmd = useApp((s) => s.cmd);
   const active = cmd?.t === 'feature' && cmd.slot === name;
   return (
@@ -82,7 +89,11 @@ const TITLES: Record<string, [string, string]> = {
   linearPattern: ['lpattern', 'Linear Pattern'],
   circularPattern: ['cpattern', 'Circular Pattern'],
   plane: ['plane', 'Plane'],
+  coordSys: ['coordSys', 'Coordinate System'],
   hole: ['hole', 'Hole Wizard'],
+  ...SHEET_TITLES,
+  ...MORE_TITLES,
+  ...WELD_TITLES,
 };
 
 function Header({ icon, title, onOk, onCancel, okTitle }: { icon: string; title: string; onOk?: () => void; onCancel?: () => void; okTitle?: string }) {
@@ -134,7 +145,23 @@ function FeatureForm({ cmd, unit }: { cmd: Extract<Command, { t: 'feature' }>; u
                 <option value="midplane">Mid Plane</option>
               </select>
             </div>
-            {d.end !== 'throughAll' && <NumInput label="Depth (D1)" value={d.depth} unit={unit} min={0.01} onChange={(v) => set({ depth: v })} autoFocus />}
+            {d.op === 'cut' && part?.features.some((f) => f.type === 'baseFlange') && (
+              <label className="check">
+                <input type="checkbox" checked={!!d.linkThickness} onChange={(e) => set({ linkThickness: e.target.checked || undefined })} /> Link to thickness (cut right through the sheet)
+              </label>
+            )}
+            {d.end !== 'throughAll' && !d.linkThickness && <NumInput label="Depth (D1)" value={d.depth} unit={unit} min={0.01} onChange={(v) => set({ depth: v })} autoFocus />}
+            <label className="check">
+              <input type="checkbox" checked={!!d.draft} onChange={(e) => set({ draft: e.target.checked ? 3 : undefined })} /> Draft On/Off
+            </label>
+            {!!d.draft && (
+              <>
+                <NumInput label="Draft Angle" kind="angle" value={Math.abs(d.draft)} min={0.01} onChange={(v) => set({ draft: Math.min(89, v) * (d.draft! < 0 ? -1 : 1) })} />
+                <label className="check">
+                  <input type="checkbox" checked={d.draft < 0} onChange={(e) => set({ draft: Math.abs(d.draft!) * (e.target.checked ? -1 : 1) })} /> Draft outward
+                </label>
+              </>
+            )}
           </Section>
           {d.end === 'blind' && (
             <Section title="Direction 2">
@@ -214,7 +241,15 @@ function FeatureForm({ cmd, unit }: { cmd: Extract<Command, { t: 'feature' }>; u
             {d.type === 'fillet' ? (
               <NumInput label="Radius" value={d.radius} unit={unit} min={0.01} onChange={(v) => set({ radius: v })} autoFocus />
             ) : (
-              <NumInput label="Distance" value={d.distance} unit={unit} min={0.01} onChange={(v) => set({ distance: v })} autoFocus />
+              <>
+                <NumInput label="Distance" value={d.distance} unit={unit} min={0.01} onChange={(v) => set({ distance: v })} autoFocus />
+                <NumInput label="Angle" kind="angle" value={d.angle ?? 45} min={1} title="Angle-Distance chamfer: 45 gives an even bevel; other angles (like 2 x 30°) are measured from the flat face beside the edge" onChange={(v) => set({ angle: Math.min(89, v) === 45 ? undefined : Math.min(89, v) })} />
+                {d.angle !== undefined && (
+                  <label className="check">
+                    <input type="checkbox" checked={!!d.flip} onChange={(e) => set({ flip: e.target.checked || undefined })} /> Flip direction (measure the distance on the other face)
+                  </label>
+                )}
+              </>
             )}
           </Section>
         </>
@@ -279,6 +314,15 @@ function FeatureForm({ cmd, unit }: { cmd: Extract<Command, { t: 'feature' }>; u
           </label>
         </Section>
       );
+    case 'coordSys':
+      return (
+        <Section title="Selections">
+          <Slot name="origin" items={[d.origin ? 'Vertex<1>' : 'Origin']} hint="Click a corner for the origin (default: the part origin)" />
+          <Slot name="x" items={d.x ? ['Edge<1>'] : []} hint="X axis: click a straight edge (default: model X)" />
+          <Slot name="y" items={d.y ? ['Edge<2>'] : []} hint="Y axis: click a straight edge (default: model Y)" />
+          <p className="hint">Use it in Mass Properties to report the centre of mass from this point.</p>
+        </Section>
+      );
     case 'hole': {
       const sk = featureOf(part, d.sketchId);
       const count = sk?.type === 'sketch' ? sk.points.filter((p) => p.id !== 'origin').length : 0;
@@ -312,7 +356,8 @@ function FeatureForm({ cmd, unit }: { cmd: Extract<Command, { t: 'feature' }>; u
       );
     }
     default:
-      return null;
+      if (isMoreFeature(d)) return <MoreForm cmd={cmd} unit={unit} />;
+      return isWeldDraft(d) ? <WeldForm cmd={cmd} unit={unit} /> : <SheetForm cmd={cmd} unit={unit} />;
   }
 }
 
@@ -594,6 +639,7 @@ function SketchProperties() {
   return (
     <div className="pm">
       <Header icon="sketch" title={ids.length ? (ids.length === 1 ? (one ? `${one.type[0].toUpperCase()}${one.type.slice(1)} Properties` : 'Point') : 'Properties') : sk.name} onOk={() => exitSketch(true)} okTitle="Exit Sketch and keep it" onCancel={() => exitSketch(false)} />
+      {ids.length === 0 && <SketchToolOptions unit={unit} />}
       {ids.length === 0 && (
         <>
           <div className="pm-note">
@@ -686,6 +732,8 @@ export function PropertyManager() {
           <MateForm cmd={cmd} unit={unit} />
         </div>
       );
+    case 'joint':
+      return <JointPM cmd={cmd} />;
     case 'insert':
       return (
         <div className="pm">

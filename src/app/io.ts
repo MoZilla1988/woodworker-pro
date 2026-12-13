@@ -3,35 +3,17 @@
 
 import { instances } from '../lib/assembly';
 import { cutListCsv, bomRows } from '../lib/bom';
-import { featureName, isProject, newId, newPart, type Project } from '../lib/doc';
+import { featureName, newId, newPart } from '../lib/doc';
 import { HARDWARE } from '../lib/hardware';
 import { posedShape } from '../lib/interference';
 import { kernel } from '../lib/kernel';
 import { insertComponent } from './assemblyActions';
 import { getBuilt } from './built';
 import { download, pickFile, safeName } from './files';
-import { activeDoc, commit, getState, loadProject, setState, toast } from './store';
+import { activeDoc, commit, getState, setState, toast } from './store';
 
-export function saveProject(): void {
-  const s = getState();
-  download(`${safeName(s.project.name)}.wwp.json`, JSON.stringify({ app: 'woodworker-pro', project: s.project }), 'application/json');
-}
-
-export async function openProject(): Promise<void> {
-  const file = await pickFile('.json,application/json');
-  if (!file) return;
-  try {
-    const data = JSON.parse(await file.text());
-    const project: unknown = data.project ?? data;
-    if (!isProject(project)) {
-      toast(Array.isArray((data as { boards?: unknown }).boards) ? 'That file is from the earlier version of Liquidworks and cannot be opened in this one.' : 'That file is not a Liquidworks project.');
-      return;
-    }
-    loadProject(project as Project);
-  } catch {
-    toast('That file could not be read.');
-  }
-}
+// Saving and opening projects lives in projectFiles.ts; these names are kept so the rest of the app can keep importing them from here.
+export { openProject, saveProject, saveProjectAs, startNewProject } from './projectFiles';
 
 /** Import a STEP file as a new part with one "Imported" feature. */
 export async function importStep(): Promise<void> {

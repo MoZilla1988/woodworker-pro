@@ -19,6 +19,10 @@ import {
 import { emptySketch } from '../lib/sketch/edit';
 import { solveSketch } from '../lib/sketch/solver';
 import { getBuilt } from './built';
+import { deleteJointOfFeature } from './joineryActions';
+import { finishWeldFeature, weldDraft, WELD_KINDS, WELD_SLOT, type WeldKind } from './weldActions';
+import { editDraft, finishSheetFeature, isFlattened, isSheetPart, sheetDraft, sheetFeature, SHEET_KINDS, SHEET_SLOT, SHEET_STARTERS, SKETCH_SHEET, type SheetKind } from './sheetActions';
+import { MORE_KINDS, MORE_SLOT, moreDraft, moreStartSlot, SKETCH_MORE, type MoreKind } from './moreActions';
 import { activeDoc, commit, commitDoc, getState, replaceDoc, setState, toast, workPart, type FeatureKind, type Sel, type SketchTool } from './store';
 
 // ---------------------------------------------------------------- documents
@@ -102,7 +106,9 @@ export function updatePart(part: PartDoc, extra: Parameters<typeof commitDoc>[1]
 
 /** Put a new feature where the rollback bar is (or at the end). */
 export function insertFeature(part: PartDoc, f: Feature): PartDoc {
-  const at = part.rollback ?? part.features.length;
+  let at = part.rollback ?? part.features.length;
+  // The Flat-Pattern always stays last, like SolidWorks.
+  if (at === part.features.length && part.features[at - 1]?.type === 'flatPattern' && f.type !== 'flatPattern') at -= 1;
   const features = [...part.features.slice(0, at), f, ...part.features.slice(at)];
   return { ...part, features, ...(part.rollback !== undefined ? { rollback: at + 1 } : {}) };
 }
@@ -116,6 +122,10 @@ export function deleteFeature(id: Id): void {
   const part = partOf();
   const f = featureOf(part, id);
   if (!part || !f) return;
+  if (f.type === 'joint') {
+    deleteJointOfFeature(f);
+    return;
+  }
   const gone = new Set<Id>([id]);
   if (f.type === 'sketch') {
     const owner = ownerOfSketch(part, id);
@@ -231,6 +241,7 @@ export function editSketch(id: Id): void {
   const part = partOf();
   const f = featureOf(part, id);
   if (!part || f?.type !== 'sketch') return;
+  skHistory.id = null; // a fresh session: nothing to undo yet
   setState({ sketch: { partId: part.id, sketchId: id, tool: 'select', before: part }, cmd: null, sel: [], tab: 'Sketch' });
 }
 
@@ -242,7 +253,58 @@ export const currentSketch = (): SketchFeature | null => {
   return f?.type === 'sketch' ? f : null;
 };
 
-/** Change the open sketch (no undo step: the whole sketch session is one). */
+// Undo and redo inside an open sketch. To the rest of the app the whole sketch
+// session is still one undo step; these remember each thing drawn, deleted,
+// dimensioned or related while the sketch is open, so Ctrl/Cmd+Z takes back
+// the last one instead of doing nothing.
+const skHistory: { id: Id | null; past: SketchFeature[]; future: SketchFeature[] } = { id: null, past: [], future: [] };
+
+/** What makes two versions of a sketch different steps (dragging a point around is not a step). */
+const sketchShape = (sk: SketchFeature): string =>
+  JSON.stringify([sk.points.length, sk.entities.map((e) => [e.id, e.type, !!(e as { construction?: boolean }).construction]), sk.relations.map((r) => r.id), sk.dims.map((d) => [d.id, d.value, !!d.driven])]);
+
+function sketchHistory(): typeof skHistory {
+  const id = getState().sketch?.sketchId ?? null;
+  if (skHistory.id !== id) {
+    skHistory.id = id;
+    skHistory.past = [];
+    skHistory.future = [];
+  }
+  return skHistory;
+}
+
+export const canUndoSketch = (): boolean => !!getState().sketch && sketchHistory().past.length > 0;
+export const canRedoSketch = (): boolean => !!getState().sketch && sketchHistory().future.length > 0;
+
+function putSketch(sk: SketchFeature): void {
+  const s = getState();
+  if (!s.sketch) return;
+  const part = findDoc(s.project, s.sketch.partId) as PartDoc;
+  setState({ project: replaceDoc(s.project, { ...part, features: part.features.map((f) => (f.id === sk.id ? sk : f)) }), sel: [] });
+}
+
+/** Take back the last thing done in the open sketch. False when there is nothing to take back. */
+export function undoSketch(): boolean {
+  const h = sketchHistory();
+  const cur = currentSketch();
+  const prev = h.past.pop();
+  if (!cur || !prev) return false;
+  h.future.push(cur);
+  putSketch(prev);
+  return true;
+}
+
+export function redoSketch(): boolean {
+  const h = sketchHistory();
+  const cur = currentSketch();
+  const next = h.future.pop();
+  if (!cur || !next) return false;
+  h.past.push(cur);
+  putSketch(next);
+  return true;
+}
+
+/** Change the open sketch (no project undo step: the whole sketch session is one). */
 export function setSketch(sk: SketchFeature, solve = true): void {
   const s = getState();
   if (!s.sketch) return;
@@ -251,6 +313,13 @@ export function setSketch(sk: SketchFeature, solve = true): void {
   if (solve) {
     const r = solveSketch(sk, { quick: true });
     next = { ...sk, points: r.points, entities: r.entities };
+  }
+  const h = sketchHistory();
+  const cur = currentSketch();
+  if (cur && cur.id === sk.id && sketchShape(cur) !== sketchShape(next)) {
+    h.past.push(cur);
+    if (h.past.length > 200) h.past.shift();
+    h.future = [];
   }
   setState({ project: replaceDoc(s.project, { ...part, features: part.features.map((f) => (f.id === sk.id ? next : f)) }) });
 }
@@ -267,12 +336,12 @@ export function exitSketch(keep: boolean): void {
   const tab = s.context ? 'Assembly' : 'Features';
   if (!keep || (empty && isNew)) {
     // Put the part back the way it was, without an undo step.
-    setState({ project: replaceDoc(s.project, ses.before), sketch: null, sel: [], cmd: null, tab });
+    setState({ project: replaceDoc(s.project, ses.before), sketch: null, sel: [], cmd: null, tab, leftTab: 'tree' });
     return;
   }
   // One undo step for the whole sketch session.
   setState({ project: replaceDoc(s.project, ses.before), sketch: null, cmd: null });
-  commit(replaceDoc(getState().project, part), { sel: [{ k: 'feature', id: ses.sketchId }], tab });
+  commit(replaceDoc(getState().project, part), { sel: [{ k: 'feature', id: ses.sketchId }], tab, leftTab: 'tree' });
   if (ses.then) {
     startFeature(ses.then);
     // Like SolidWorks, turn the view so the depth of the new feature can be seen.
@@ -290,6 +359,7 @@ const FEATURE_TAB_SLOT: Record<string, string> = {
   linearPattern: 'dir',
   circularPattern: 'axis',
   plane: 'base',
+  coordSys: 'origin',
   sweep: 'profile',
   loft: 'profiles',
   hole: 'positions',
@@ -319,13 +389,56 @@ export function startFeature(kind: FeatureKind): void {
     return true;
   };
   let draft: Feature | null = null;
+  if ((SHEET_KINDS as string[]).includes(kind)) {
+    const sk = kind as SheetKind;
+    if (isFlattened(part)) {
+      toast('The part is flattened. Click Flatten again to fold it before adding features.');
+      return;
+    }
+    if (!SHEET_STARTERS.includes(sk) && !isSheetPart(part)) {
+      toast('Start a sheet metal part first: Base-Flange/Tab, Convert to Sheet Metal, Insert Bends or Lofted Bend.');
+      return;
+    }
+    if (sk !== 'baseFlange' && SHEET_STARTERS.includes(sk) && isSheetPart(part)) {
+      toast(sk === 'loftedBend' ? 'A Lofted Bend starts a new sheet metal part. Make a new part for it.' : 'This part is already sheet metal.');
+      return;
+    }
+    if (SKETCH_SHEET.includes(sk) && needSketch(kind)) return;
+    draft = sheetDraft(part, sk, selSketch[0]?.id ?? null);
+    if (!draft) return;
+    setState({ cmd: { t: 'feature', draft, isNew: true, slot: SHEET_SLOT[draft.type] ?? '' }, leftTab: 'pm', sel: [] });
+    return;
+  }
+  if ((MORE_KINDS as string[]).includes(kind)) {
+    const mk = kind as MoreKind;
+    if (SKETCH_MORE.includes(mk) && needSketch(kind)) return;
+    const d = moreDraft(part, mk, selSketch[0]?.id ?? null);
+    setState({ cmd: { t: 'feature', draft: d, isNew: true, slot: moreStartSlot(d) }, leftTab: 'pm', sel: [], showPlanes: mk === 'draft' || mk === 'surfaceTrim' ? true : s.showPlanes });
+    return;
+  }
+  if (WELD_KINDS.includes(kind)) {
+    if (isFlattened(part)) {
+      toast('The part is flattened. Click Flatten again to fold it first.');
+      return;
+    }
+    draft = weldDraft(part, kind as WeldKind);
+    if (!draft) return;
+    setState({ cmd: { t: 'feature', draft, isNew: true, slot: WELD_SLOT[draft.type] ?? '' }, leftTab: 'pm', sel: [] });
+    return;
+  }
+  if (kind === 'sheetMetal') {
+    const sm = sheetFeature(part);
+    if (sm) editFeature(sm.id);
+    else toast('Start a sheet metal part with Base-Flange/Tab first.');
+    return;
+  }
   switch (kind) {
     case 'extrude':
     case 'cut':
     case 'thin': {
       if (needSketch(kind)) return;
       const hasBody = !!getBuilt(part)?.shape;
-      draft = { type: 'extrude', id, name: featureName(part, 'extrude', op, kind === 'thin'), op, sketchId: selSketch[0].id, end: op === 'cut' && hasBody ? 'blind' : 'blind', depth: 10, ...(kind === 'thin' ? { thin: 2 } : {}) };
+      draft = { type: 'extrude', id, name: featureName(part, 'extrude', op, kind === 'thin'), op, sketchId: selSketch[0].id, end: op === 'cut' && hasBody ? 'blind' : 'blind', depth: 10, ...(kind === 'thin' ? { thin: 2 } : {}), ...(op === 'cut' && isSheetPart(part) ? { linkThickness: true } : {}) };
       break;
     }
     case 'revolve':
@@ -365,6 +478,9 @@ export function startFeature(kind: FeatureKind): void {
     case 'plane':
       draft = { type: 'plane', id, name: featureName(part, 'plane'), base: planeFromSelection(s.sel) ?? { kind: 'std', which: 'top' }, offset: 10 };
       break;
+    case 'coordSys':
+      draft = { type: 'coordSys', id, name: featureName(part, 'coordSys'), origin: null, x: null, y: null };
+      break;
     case 'hole':
       draft = { type: 'hole', id, name: featureName(part, 'hole'), sketchId: '', kind: 'simple', diameter: 5, depth: 10 };
       break;
@@ -385,7 +501,13 @@ export function editFeature(id: Id): void {
     return;
   }
   if (f.type === 'import') return;
-  setState({ cmd: { t: 'feature', draft: f, isNew: false, slot: FEATURE_TAB_SLOT[f.type] ?? '' }, leftTab: 'pm', sel: [] });
+  if (f.type === 'joint') {
+    toast(`${f.name} is half of a joint made in the assembly. To change it, open the assembly and double-click the joint in its Joints folder.`);
+    return;
+  }
+  // Editing the feature that starts a sheet metal part shows the sheet metal parameters too.
+  const draft: Feature = editDraft(part, f);
+  setState({ cmd: { t: 'feature', draft, isNew: false, slot: FEATURE_TAB_SLOT[draft.type] ?? SHEET_SLOT[draft.type] ?? WELD_SLOT[draft.type] ?? (MORE_SLOT as Record<string, string>)[draft.type] ?? '' }, leftTab: 'pm', sel: [] });
 }
 
 export function setDraft(patch: Partial<Feature>): void {
@@ -404,6 +526,8 @@ export function okFeature(): void {
     next = insertFeature(part, draft);
     // The Hole Wizard's position sketch sits just before the hole.
   } else next = { ...part, features: part.features.map((f) => (f.id === draft.id ? draft : f)) };
+  next = finishSheetFeature(next, draft);
+  next = finishWeldFeature(next, draft);
   const built = getBuilt(next);
   if (built?.errors[draft.id]) {
     toast(built.errors[draft.id]);
@@ -414,7 +538,7 @@ export function okFeature(): void {
 
 export function cancelCommand(): void {
   const s = getState();
-  if (s.cmd?.t === 'feature' && s.cmd.draft.type === 'hole' && s.cmd.isNew && s.cmd.draft.sketchId) {
+  if (s.cmd?.t === 'feature' && (s.cmd.draft.type === 'hole' || s.cmd.draft.type === 'formTool') && s.cmd.isNew && s.cmd.draft.sketchId) {
     // Drop the position sketch that was made for a hole that was never finished.
     const part = partOf();
     const sid = s.cmd.draft.sketchId;

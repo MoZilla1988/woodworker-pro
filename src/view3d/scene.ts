@@ -2,6 +2,7 @@
 // planes and sketches) and finds what is under the pointer.
 
 import { getBuilt, getBuiltWith } from '../app/built';
+import { builtBefore, PICK_FROM_SOLID } from '../app/sheetActions';
 import type { AppState, Sel } from '../app/store';
 import { IDENTITY_POSE, instances, poseApply, type Pose } from '../lib/assembly';
 import type { BuiltPart, PlacedSketch } from '../lib/build';
@@ -59,6 +60,8 @@ export function buildWork(s: AppState, part: PartDoc): BuiltPart | null {
   if (s.cmd?.t === 'feature') {
     const d = s.cmd.draft;
     const i = part.features.findIndex((f) => f.id === d.id);
+    // Convert to Sheet Metal, Insert Bends and Rip pick faces and edges of the solid: show it as it is before them.
+    if (PICK_FROM_SOLID.includes(d.type)) return builtBefore(part, d.id);
     // Editing an existing feature previews it in place; a new one goes where the rollback bar is.
     if (i >= 0) return getBuiltWith(part, { preview: [d] });
     return getBuiltWith(part, { upTo: part.rollback, preview: [d] });
@@ -95,7 +98,7 @@ export function computeShown(s: AppState): Shown {
   if (part && built) {
     const box = built.bbox;
     const size = box ? Math.max(60, Math.hypot(box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]) * 0.6) : 100;
-    const pickingPlane = s.cmd?.t === 'sketchPlane' || (s.cmd?.t === 'feature' && (s.cmd.draft.type === 'plane' || s.cmd.draft.type === 'mirror'));
+    const pickingPlane = s.cmd?.t === 'sketchPlane' || (s.cmd?.t === 'feature' && (s.cmd.draft.type === 'plane' || s.cmd.draft.type === 'mirror' || s.cmd.draft.type === 'draft' || s.cmd.draft.type === 'surfaceTrim'));
     const selectedPlanes = s.sel.flatMap((x) => (x.k === 'geo' && x.ref.t === 'plane' && x.ref.plane.kind === 'std' ? [x.ref.plane.which] : []));
     if (!s.sketch) {
       for (const which of ['front', 'top', 'right'] as const) {
@@ -109,7 +112,7 @@ export function computeShown(s: AppState): Shown {
     const used = new Set(part.features.flatMap(sketchesOf));
     const selected = new Set(s.sel.flatMap((x) => (x.k === 'feature' ? [x.id] : [])));
     // While a feature that takes sketches is open, show them all so they can be clicked.
-    const wantsSketch = s.cmd?.t === 'feature' && ['sweep', 'loft', 'revolve', 'extrude'].includes(s.cmd.draft.type);
+    const wantsSketch = s.cmd?.t === 'feature' && ['sweep', 'loft', 'revolve', 'extrude', 'rib', 'surfaceExtrude', 'surfaceRevolve', 'surfacePlanar', 'surfaceTrim', 'structuralMember'].includes(s.cmd.draft.type);
     const draftUses = new Set(s.cmd?.t === 'feature' ? sketchesOf(s.cmd.draft) : []);
     for (const f of part.features) {
       if (f.type !== 'sketch') continue;
@@ -135,7 +138,7 @@ export interface Hit {
 
 const qInv = (q: Quat): Quat => [-q[0], -q[1], -q[2], q[3]];
 
-function rayTriangle(o: Vec3, d: Vec3, p: Float32Array, a: number, b: number, c: number): number | null {
+export function rayTriangle(o: Vec3, d: Vec3, p: Float32Array, a: number, b: number, c: number): number | null {
   const ax = p[a * 3];
   const ay = p[a * 3 + 1];
   const az = p[a * 3 + 2];

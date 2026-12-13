@@ -1,9 +1,11 @@
 // The graphics area: the 3D view with its heads-up toolbar, the confirmation
 // corner, and all mouse handling (select, rotate, pan, zoom, drag components).
 
+import { usePinch } from '../ui/usePinch';
 import { Html, Line } from '@react-three/drei';
 import { Canvas, useFrame, useThree } from '@react-three/fiber';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { pickAllFaces, SelectionFilter, SelectOtherBox, type OtherMenu } from './SelectTools';
 import * as THREE from 'three';
 import { cancelCommand, editFeature, exitSketch, okFeature, setDraft, viewBus } from '../app/actions';
 import { assemblyBox, cancelMate, componentCollides, dragComponent, okMate } from '../app/assemblyActions';
@@ -14,6 +16,7 @@ import { findAssembly, findDoc, type Frame, type Project } from '../lib/doc';
 import { STD_FRAMES, to3 } from '../lib/frames';
 import { qFromAxisAngle, qMul, qNormalize, qRotate, type Quat, type Vec3 } from '../lib/quat';
 import { formatLength } from '../lib/units';
+import { weldFilter } from '../app/weldActions';
 import { ClosedSketch, OriginMark, PartView, PlaneView } from './Model';
 import { computeShown, pick, type Hit, type Shown } from './scene';
 import { SketchLayer, type SketchHandlers } from './SketchLayer';
@@ -110,6 +113,14 @@ function modelBox(project: Project, shown: Shown): { min: Vec3; max: Vec3 } | nu
           max = max ? [Math.max(max[0], w[0]), Math.max(max[1], w[1]), Math.max(max[2], w[2])] : w;
         }
   }
+  // Sketches count too, so a part that is only sketch lines so far (a weldment layout) can be zoomed to fit.
+  for (const sk of shown.sketches)
+    for (const pt of sk.placed.sketch.points) {
+      const f = sk.placed.frame;
+      const w = poseApply(sk.pose, [f.o[0] + f.x[0] * pt.x + f.y[0] * pt.y, f.o[1] + f.x[1] * pt.x + f.y[1] * pt.y, f.o[2] + f.x[2] * pt.x + f.y[2] * pt.y]);
+      min = min ? [Math.min(min[0], w[0]), Math.min(min[1], w[1]), Math.min(min[2], w[2])] : w;
+      max = max ? [Math.max(max[0], w[0]), Math.max(max[1], w[1]), Math.max(max[2], w[2])] : w;
+    }
   void project;
   return min && max ? { min, max } : null;
 }
@@ -120,6 +131,7 @@ export function Viewport() {
   const [api, setApi] = useState<ViewApi | null>(null);
   const [hover, setHover] = useState<Sel | null>(null);
   const [menu, setMenu] = useState<'orient' | 'display' | 'show' | null>(null);
+  const [other, setOther] = useState<OtherMenu | null>(null);
   const [, setTick] = useState(0);
   const wrap = useRef<HTMLDivElement>(null);
   const sketchHandlers = useRef<SketchHandlers | null>(null);
@@ -255,6 +267,7 @@ export function Viewport() {
     if (!api) return;
     (e.target as HTMLElement).setPointerCapture?.(e.pointerId);
     setMenu(null);
+    setOther(null);
     const base = { x: e.clientX, y: e.clientY, moved: false, hit: null as Hit | null, button: e.button };
     if (e.button === 1 || (e.button === 0 && e.altKey)) {
       drag.current = { ...base, mode: e.shiftKey || e.ctrlKey || e.metaKey ? 'pan' : 'orbit' };
@@ -280,7 +293,7 @@ export function Viewport() {
       drag.current = { ...base, mode: 'handle' };
       return;
     }
-    const hit = pick(api, shown, e.clientX, e.clientY, { filter: state.filter });
+    const hit = pick(api, shown, e.clientX, e.clientY, { filter: weldFilter(state.cmd) ?? state.filter });
     if (isAssembly && hit?.part && (!cmd || cmd.t === 'move')) {
       const comp = findAssembly(project, active)?.components.find((c) => c.id === hit.part!.path[0]);
       if (comp) {
@@ -322,7 +335,7 @@ export function Viewport() {
           const s = getState();
           // While sketching only show hover for the dimension tool (it can pick model edges).
           if (s.sketch && s.sketch.tool !== 'dimension') return setHover(null);
-          const hit = pick(api, shownRef.current, x, y, { filter: s.sketch ? 'edge' : s.filter, solidsOnly: !!s.sketch });
+          const hit = pick(api, shownRef.current, x, y, { filter: s.sketch ? 'edge' : (weldFilter(s.cmd) ?? s.filter), solidsOnly: !!s.sketch });
           setHover((prev) => (hit ? (prev && sameSel(prev, hit.sel) ? prev : hit.sel) : null));
         });
       return;
@@ -398,6 +411,12 @@ export function Viewport() {
       sketchHandlers.current?.up(e.nativeEvent);
       return;
     }
+    if (d.button === 2 && !d.moved && !sketch) {
+      // Right-click without dragging: Select Other lists the faces under the pointer, front to back.
+      const hits = pickAllFaces(api, shown, e.clientX, e.clientY);
+      if (hits.length > 1) setOther({ x: e.clientX + 4, y: e.clientY + 4, hits });
+      return;
+    }
     if (d.mode === 'comp') {
       if (d.moved) {
         commitFrom(d.before);
@@ -418,6 +437,8 @@ export function Viewport() {
     const f = Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.0015));
     api.zoomAt(f, e.clientX, e.clientY);
   };
+
+  usePinch(wrap, (f, x, y) => api?.zoomAt(f, x, y));
 
   const onDoubleClick = (e: React.MouseEvent) => {
     if (!api) return;
@@ -594,11 +615,23 @@ export function Viewport() {
             </div>
           )}
         </div>
+        <SelectionFilter />
         <button title="Section View: cut the model in half to see inside" className={state.section ? 'active' : ''} onClick={() => setState({ section: !state.section })}>
           ◧ Section
         </button>
       </div>
 
+      {other && (
+        <SelectOtherBox
+          menu={other}
+          onHover={setHover}
+          onPick={(h, additive) => handlePick(h.sel, additive)}
+          close={() => {
+            setOther(null);
+            setHover(null);
+          }}
+        />
+      )}
       {confirm && (
         <div className="confirm-corner" onPointerDown={(e) => e.stopPropagation()}>
           <button className="ok" title={confirm.okTitle} aria-label={confirm.sketch ? 'Exit Sketch' : 'OK'} onClick={confirm.ok}>

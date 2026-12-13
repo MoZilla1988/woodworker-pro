@@ -5,7 +5,9 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { deleteFeature, editFeature, editSketch, moveFeature, openDoc, ownerOfSketch, patchFeature, renameDoc, setRollback, toggleSuppress, viewBus } from '../app/actions';
 import { deleteComponent, deleteMate, editMate, patchComponent, patchMate } from '../app/assemblyActions';
-import { getBuilt } from '../app/built';
+import { getBuilt, getBuiltBase } from '../app/built';
+import { addJointPick, deleteJoint, editJoint, patchJoint } from '../app/joineryActions';
+import { evalJoint } from '../lib/joinery';
 import { deleteView } from '../app/drawingActions';
 import { handlePick, treePick } from '../app/picking';
 import { activeDoc, commitDoc, getState, select, setState, useApp, workPart, type Sel } from '../app/store';
@@ -13,6 +15,10 @@ import { instanceLabels, mateLabel } from '../lib/assembly';
 import { activeConfig, findDoc, sketchesOf, type AssemblyDoc, type Component, type DrawingDoc, type Feature, type Id, type PartDoc, type Project } from '../lib/doc';
 import { sketchStatus } from '../view3d/SketchLayer';
 import { Icon } from './icons';
+import { isSurfaceFeature } from '../lib/more';
+import { exportFlatDxf, toggleFlatten } from '../app/sheetActions';
+import { isWeldment } from '../app/weldActions';
+import { weldCutCount } from './WeldmentPM';
 
 export const FEATURE_ICON = (f: Feature): string => {
   switch (f.type) {
@@ -22,6 +28,8 @@ export const FEATURE_ICON = (f: Feature): string => {
       return f.thin ? 'thin' : f.op === 'cut' ? 'cut' : 'extrude';
     case 'linearPattern':
       return 'lpattern';
+    case 'baseFlange':
+      return f.name.startsWith('Tab') ? 'tab' : 'baseFlange';
     case 'circularPattern':
       return 'cpattern';
     default:
@@ -180,12 +188,16 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
     const sketchIds = sketchesOf(f);
     const items: MenuItem[] = [];
     if (f.type === 'sketch') items.push({ label: 'Edit Sketch', icon: 'sketch', run: () => editSketch(f.id) });
-    else if (f.type !== 'import') {
+    else if (f.type !== 'import' && f.type !== 'weldment') {
       items.push({ label: 'Edit Feature', icon: FEATURE_ICON(f), run: () => editFeature(f.id) });
       if (sketchIds.length) items.push({ label: 'Edit Sketch', icon: 'sketch', run: () => editSketch(sketchIds[0]) });
     }
+    if (f.type === 'flatPattern') {
+      items.push({ label: sup ? 'Flatten' : 'Exit Flatten', icon: 'flatPattern', run: toggleFlatten });
+      items.push({ label: 'Export to DXF/DWG', icon: 'import', run: () => exportFlatDxf() });
+    }
     items.push({ label: sup ? 'Unsuppress' : 'Suppress', icon: 'suppress', run: () => toggleSuppress(f.id) });
-    if (f.type === 'sketch' || f.type === 'plane') items.push({ label: f.hidden ? 'Show' : 'Hide', icon: 'eye', run: () => patchFeature(f.id, { hidden: !f.hidden }) });
+    if (f.type === 'sketch' || f.type === 'plane' || isSurfaceFeature(f)) items.push({ label: f.hidden ? 'Show' : 'Hide', icon: 'eye', run: () => patchFeature(f.id, { hidden: !f.hidden }) });
     if (f.type === 'sketch') items.push({ label: 'Normal To', icon: 'plane', run: () => viewBus.emit({ t: 'normalTo', plane: f.plane }) });
     items.push({ label: 'Rollback', icon: 'rollback', run: () => setRollback(idx(f.id)) });
     if (part.rollback !== undefined) items.push({ label: 'Roll to End', icon: 'rollback', run: () => setRollback(undefined) });
@@ -228,7 +240,7 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
                 }
               : undefined
           }
-          label={renaming === f.id ? <Rename value={f.name} done={(v) => (setRenaming(null), v && v.trim() && v !== f.name && !part.features.some((x) => x.name === v.trim()) && patchFeature(f.id, { name: v.trim() }))} /> : `${prefix}${f.name}${sup ? ' (suppressed)' : ''}`}
+          label={renaming === f.id ? <Rename value={f.name} done={(v) => (setRenaming(null), v && v.trim() && v !== f.name && !part.features.some((x) => x.name === v.trim()) && patchFeature(f.id, { name: v.trim() }))} /> : `${prefix}${f.name}${f.type === 'joint' ? ' ->' : ''}${sup ? ' (suppressed)' : ''}`}
         />
         {open[f.id] && kids.map((k) => featureRow(k, depth + 1, false))}
       </div>
@@ -272,6 +284,7 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
           ))}
         </select>
       </div>
+      {isWeldment(part) && <Row icon="cutlist" depth={1} testId="Cut list" label={`Cut list(${weldCutCount(part)})`} onDoubleClick={() => setState({ dialog: 'weldCutList' })} onClick={(e) => (e.stopPropagation(), !getState().cmd && !getState().sketch && setState({ dialog: 'weldCutList' }))} />}
       {STD.map(([which, name]) => (
         <Row
           key={which}
@@ -286,6 +299,7 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
           }}
         />
       ))}
+      {(part.globals?.length || part.equations?.length) ? <Row icon="equations" depth={1} testId="Equations" label="Equations" onDoubleClick={() => setState({ dialog: 'equations' })} onClick={(e) => e.stopPropagation()} /> : null}
       <Row icon="origin" depth={1} label="Origin" onClick={(e) => e.stopPropagation()} />
       <div onClick={(e) => e.stopPropagation()}>{rows}</div>
       {menu && <ContextMenu at={menu} items={menu.items} close={() => setMenu(null)} />}
@@ -337,6 +351,7 @@ function AssemblyTree({ asm, project }: { asm: AssemblyDoc; project: Project }) 
               e.stopPropagation();
               if (topLevel && !getState().cmd) select({ k: 'comp', path: [c.id] }, e.ctrlKey || e.metaKey || e.shiftKey);
               else if (topLevel && getState().cmd?.t === 'explode') select({ k: 'comp', path: [c.id] }, true);
+              else if (topLevel && getState().cmd?.t === 'joint') addJointPick([c.id]);
             }}
             onDoubleClick={() => !getState().cmd && openDoc(c.ref)}
             onContext={topLevel ? (e) => compMenu(c, e) : undefined}
@@ -383,6 +398,38 @@ function AssemblyTree({ asm, project }: { asm: AssemblyDoc; project: Project }) 
                   { label: 'Edit Feature', icon: 'mate', run: () => editMate(m.id) },
                   { label: m.suppressed ? 'Unsuppress' : 'Suppress', icon: 'suppress', run: () => patchMate(m.id, { suppressed: !m.suppressed }) },
                   { label: 'Delete', icon: 'trash', run: () => deleteMate(m.id) },
+                ],
+              });
+            }}
+          />
+        ))}
+      {!!asm.joints?.length && <Row icon="joint" depth={1} label="Joints" expand={open.joints !== false} onExpand={() => setOpen({ ...open, joints: open.joints === false })} onClick={(e) => (e.stopPropagation(), setOpen({ ...open, joints: open.joints === false }))} />}
+      {open.joints !== false &&
+        asm.joints?.map((j) => (
+          <Row
+            key={j.id}
+            icon="joint"
+            depth={2}
+            testId={j.name}
+            selected={sel.some((s) => s.k === 'joint' && s.id === j.id)}
+            dim={!!j.suppressed}
+            bad={j.suppressed ? undefined : evalJoint(project, asm, j, getBuiltBase).error}
+            label={`${j.name} (${labels.get(j.a[0]) ?? '?'}, ${labels.get(j.b[0]) ?? '?'})${j.suppressed ? ' (suppressed)' : ''}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (!getState().cmd) select({ k: 'joint', id: j.id });
+            }}
+            onDoubleClick={() => !getState().cmd && editJoint(j.id)}
+            onContext={(e) => {
+              if (getState().cmd) return;
+              select({ k: 'joint', id: j.id });
+              setMenu({
+                x: e.clientX,
+                y: e.clientY,
+                items: [
+                  { label: 'Edit Feature', icon: 'joint', run: () => editJoint(j.id) },
+                  { label: j.suppressed ? 'Unsuppress' : 'Suppress', icon: 'suppress', run: () => patchJoint(j.id, { suppressed: !j.suppressed }) },
+                  { label: 'Delete', icon: 'trash', run: () => deleteJoint(j.id) },
                 ],
               });
             }}

@@ -1,6 +1,7 @@
 // The drawing sheet: views, dimensions, annotations and tables drawn as SVG,
 // with the mouse handling for placing and moving them.
 
+import { usePinch } from './usePinch';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getBuilt } from '../app/built';
 import { addAnnotation, addDim, addSheet, deleteSelectedDrawing, drawingOf, itemNumber, linesOf, movedViews, patchView, placeDetail, placeModelView, placeProjected, placeSection, projector, sheetOf, updateSheet } from '../app/drawingActions';
@@ -443,12 +444,13 @@ export function DrawingSheet() {
     if (d && d.t !== 'pan' && d.moved) commitFrom(d.before);
   };
 
-  const onWheel = (e: React.WheelEvent) => {
+  const zoomAbout = (e: { clientX: number; clientY: number }, f: number) => {
     const p = at(e);
-    const f = Math.exp(e.deltaY * (e.ctrlKey ? 0.01 : 0.0015));
     const py = H - p[1];
     setVb([p[0] - (p[0] - vb[0]) * f, py - (py - vb[1]) * f, vb[2] * f, vb[3] * f]);
   };
+  const onWheel = (e: React.WheelEvent) => zoomAbout(e, Math.exp(e.deltaY * (e.ctrlKey ? 0.01 : 0.0015)));
+  usePinch(svg, (f, clientX, clientY) => zoomAbout({ clientX, clientY }, 1 / f));
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

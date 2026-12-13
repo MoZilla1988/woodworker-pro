@@ -1,8 +1,12 @@
+import { flatPattern } from './sheetmetal';
 // Bill of materials and the woodworker's cut list, worked out from the model.
 
 import { instances, type GetBuilt } from './assembly';
 import { findDoc, materialFor, type AssemblyDoc, type Id, type PartDoc, type Project, type StockKind } from './doc';
+import { joineryNote } from './joinery';
 import { formatLength, type UnitSystem } from './units';
+import { weldPieces } from './weldbuild';
+import { weldCutList } from './weldment';
 
 export interface BomRow {
   item: number;
@@ -19,11 +23,24 @@ export interface BomRow {
   material?: string;
   stock?: StockKind;
   hardware?: boolean;
+  /** Joinery cut on the part ("Tenon ×2"); its length is already in the size. */
+  joinery?: string;
+  /** Weldment pieces: end cut angles in degrees off square, and how many of the piece one part has. */
+  angle1?: number;
+  angle2?: number;
+  weld?: 'member' | 'plate';
+  perPart?: number;
 }
 
 /** Finished size of a part: thickness is the smallest side, length runs along the grain (the longest side unless set). */
 export function partSize(part: PartDoc, getBuilt: GetBuilt, configId?: Id): { length: number; width: number; thickness: number } | null {
-  const box = getBuilt(part, configId)?.bbox;
+  const built = getBuilt(part, configId);
+  // Sheet metal: the blank's size (flat pattern bounding box) and the sheet thickness, like SolidWorks' sheet metal cut list.
+  if (built?.sheet) {
+    const fp = flatPattern(built.sheet);
+    if (fp.shape) return { length: fp.size.length, width: fp.size.width, thickness: built.sheet.params.thickness };
+  }
+  const box = built?.bbox;
   if (!box) return null;
   const d = [box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]];
   const grain = part.grain && part.grain !== 'auto' ? 'xyz'.indexOf(part.grain) : -1;
@@ -54,6 +71,33 @@ export function bomRows(project: Project, doc: AssemblyDoc | PartDoc, getBuilt: 
       row.qty += 1;
       return;
     }
+    // A weldment is listed piece by piece: each structural member and plate with its own length.
+    if (rows.has(`${key}:w0`)) {
+      for (const [k, r] of rows) if (k.startsWith(`${key}:w`)) r.qty += r.perPart ?? 1;
+      return;
+    }
+    const weld = part.hardware ? undefined : getBuilt(part, configId)?.weld;
+    if (weld?.items.length) {
+      weldCutList(weldPieces(weld)).forEach((w, i) => {
+        rows.set(`${key}:w${i}`, {
+          item: rows.size + 1,
+          docId: part.id,
+          configId: cfg,
+          name: part.name + configName(part, configId),
+          description: w.description,
+          qty: w.qty,
+          perPart: w.qty,
+          length: w.length,
+          width: w.width,
+          thickness: w.thickness,
+          material: part.material,
+          stock: 'solid',
+          weld: w.kind,
+          ...(w.kind === 'member' ? { angle1: w.angle1 ?? 0, angle2: w.angle2 ?? 0 } : {}),
+        });
+      });
+      return;
+    }
     const size = part.hardware ? null : partSize(part, getBuilt, configId);
     const mat = materialFor(project, part.material);
     rows.set(key, {
@@ -67,6 +111,7 @@ export function bomRows(project: Project, doc: AssemblyDoc | PartDoc, getBuilt: 
       material: part.hardware ? '' : part.material,
       stock: mat.kind,
       hardware: !!part.hardware,
+      ...(joineryNote(part) ? { joinery: joineryNote(part) } : {}),
     });
   };
   if (doc.kind === 'part') addPart(doc);
@@ -108,8 +153,10 @@ const csvCell = (s: string | number): string => {
 };
 
 export function cutListCsv(rows: BomRow[], unit: UnitSystem): string {
-  const head = ['Item', 'Part', 'Qty', 'Length', 'Width', 'Thickness', 'Material', 'Description'];
+  // The Joinery column only shows up when some part has joinery.
+  const joinery = rows.some((r) => r.joinery);
+  const head = ['Item', 'Part', 'Qty', 'Length', 'Width', 'Thickness', 'Material', 'Description', ...(joinery ? ['Joinery'] : [])];
   const f = (v?: number) => (v === undefined ? '' : formatLength(v, unit));
-  const lines = rows.map((r) => [r.item, r.name, r.qty, f(r.length), f(r.width), f(r.thickness), r.hardware ? 'Hardware' : (r.material ?? ''), r.description]);
+  const lines = rows.map((r) => [r.item, r.name, r.qty, f(r.length), f(r.width), f(r.thickness), r.hardware ? 'Hardware' : (r.material ?? ''), r.weld === 'member' ? `${r.description} (ends ${r.angle1 ?? 0}° / ${r.angle2 ?? 0}°)` : r.description, ...(joinery ? [r.joinery ?? ''] : [])]);
   return [head, ...lines].map((l) => l.map(csvCell).join(',')).join('\n');
 }

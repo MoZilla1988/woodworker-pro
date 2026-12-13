@@ -4,6 +4,7 @@ import { newId, newPart, type AssemblyDoc } from '../lib/doc';
 import { cancelCommand, deleteDoc, deleteFeature, exitSketch, okFeature } from './actions';
 import { cancelMate, deleteComponent, deleteMate, okMate } from './assemblyActions';
 import { clearBuildCache } from '../lib/build';
+import { cancelJoint, deleteJoint, okJoint } from './joineryActions';
 import { deleteSelectedDrawing } from './drawingActions';
 import { cancelOffset, deleteSelected as deleteSketchSelection, okOffset } from './sketchActions';
 import { activeDoc, commit, getState, setState, toast } from './store';
@@ -53,6 +54,7 @@ export function confirmCommand(): void {
   if (!c) return;
   if (c.t === 'feature') okFeature();
   else if (c.t === 'mate') okMate(c.picks.length < 2);
+  else if (c.t === 'joint') okJoint();
   else if (c.t === 'offsetEntities') okOffset();
 }
 
@@ -64,6 +66,7 @@ export function escapeCommand(): void {
     return;
   }
   if (c.t === 'mate') cancelMate();
+  else if (c.t === 'joint') cancelJoint();
   else if (c.t === 'offsetEntities') cancelOffset();
   else cancelCommand();
 }
@@ -85,6 +88,7 @@ export function deleteSelection(): void {
     if (x.k === 'feature') deleteFeature(x.id);
     else if (x.k === 'comp' && !s.context) deleteComponent(x.path[0]);
     else if (x.k === 'mate') deleteMate(x.id);
+    else if (x.k === 'joint') deleteJoint(x.id);
   }
 }
 
