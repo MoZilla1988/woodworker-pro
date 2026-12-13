@@ -10,6 +10,7 @@ import { getBuilt } from './built';
 import { addMatePick } from './assemblyActions';
 import { sheetPick } from './sheetActions';
 import { addJointPick } from './joineryActions';
+import { moreMarks, morePick } from './moreActions';
 import { isWeldDraft, weldMarks, weldPick, weldTreePick } from './weldActions';
 import { getState, replaceDoc, sameSel, select, setState, toast, workPart, type Sel } from './store';
 
@@ -104,6 +105,11 @@ export function handlePick(sel: Sel | null, additive: boolean): void {
       const face: FaceSig | null = sel.k === 'geo' && sel.ref.t === 'face' && onWorkPart(sel) ? sel.ref.sig : null;
       const edge: EdgeSig | null = sel.k === 'geo' && sel.ref.t === 'edge' && onWorkPart(sel) ? sel.ref.sig : null;
       const sketch = sel.k === 'feature' ? featureOf(workPart(), sel.id) : undefined;
+      const more = onWorkPart(sel) ? morePick(d, cmd.slot, sel) : null;
+      if (more) {
+        setDraft(more.patch, more.slot);
+        return;
+      }
       if (isWeldDraft(d)) {
         const patch = weldPick(d, cmd.slot, sel, face, edge);
         if (patch) setDraft(patch);
@@ -202,6 +208,11 @@ export function treePick(id: Id): boolean {
   }
   if (cmd?.t !== 'feature' || !f) return false;
   const d = cmd.draft;
+  const more = morePick(d, cmd.slot, { k: 'feature', id });
+  if (more) {
+    setDraft(more.patch, more.slot);
+    return true;
+  }
   if (isWeldDraft(d)) {
     const patch = weldTreePick(d, f);
     if (patch) setDraft(patch);
@@ -295,6 +306,6 @@ export function commandMarks(): Sel[] {
     case 'flatPattern':
       return d.fixed ? faces([d.fixed]) : [];
     default:
-      return weldMarks(d, path);
+      return isWeldDraft(d) ? weldMarks(d, path) : faces(moreMarks(d));
   }
 }

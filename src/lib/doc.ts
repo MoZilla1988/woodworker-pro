@@ -6,6 +6,7 @@ import type { Quat, Vec3 } from './quat';
 import { setDimension } from './sketch/solver';
 import { solveEquations, type Equation } from './equations';
 import type { Joint, JointKind, JointSolid } from './joinery';
+import { MORE_NAMES, type MoreFeature } from './more';
 import type { WeldFeature } from './weldment';
 
 export type Id = string;
@@ -617,6 +618,7 @@ export type Feature =
   | HoleFeature
   | ImportFeature
   | JointFeature
+  | MoreFeature
   | WeldFeature;
 
 export type FeatureType = Feature['type'];
@@ -955,6 +957,7 @@ const FEATURE_BASE: Record<string, string> = {
   loftedBend: 'Lofted Bend',
   formTool: 'Form Tool',
   coordSys: 'Coordinate System',
+  ...MORE_NAMES,
   structuralMember: 'Structural Member',
   trimExtend: 'Trim/Extend',
   endCap: 'End cap',
@@ -1033,6 +1036,23 @@ export function partDimensions(part: PartDoc): { key: string; value: number; fea
         push('D1', f.offset);
         push('D2', f.angle, true);
         break;
+      case 'draft':
+        push('D1', f.angle, true);
+        break;
+      case 'rib':
+      case 'thicken':
+        push('D1', f.thickness);
+        break;
+      case 'dome':
+      case 'surfaceOffset':
+        push('D1', f.distance);
+        break;
+      case 'surfaceExtrude':
+        push('D1', f.depth);
+        break;
+      case 'surfaceRevolve':
+        push('D1', f.angle, true);
+        break;
       default:
         break;
     }
@@ -1104,6 +1124,17 @@ export function resolveFeatures(part: PartDoc, configId?: Id): Feature[] {
         return { ...f, angle: v('D1') ?? f.angle };
       case 'jog':
         return { ...f, offset: v('D1') ?? f.offset, angle: v('D2') ?? f.angle };
+      case 'draft':
+      case 'surfaceRevolve':
+        return { ...f, angle: v('D1') ?? f.angle };
+      case 'rib':
+      case 'thicken':
+        return { ...f, thickness: v('D1') ?? f.thickness };
+      case 'dome':
+      case 'surfaceOffset':
+        return { ...f, distance: v('D1') ?? f.distance };
+      case 'surfaceExtrude':
+        return { ...f, depth: v('D1') ?? f.depth };
       default:
         return f;
     }
@@ -1154,6 +1185,17 @@ export function setPartDimension(part: PartDoc, key: string, value: number, this
           return { ...f, angle: value };
         case 'jog':
           return name === 'D1' ? { ...f, offset: value } : { ...f, angle: value };
+        case 'draft':
+        case 'surfaceRevolve':
+          return { ...f, angle: value };
+        case 'rib':
+        case 'thicken':
+          return { ...f, thickness: value };
+        case 'dome':
+        case 'surfaceOffset':
+          return { ...f, distance: value };
+        case 'surfaceExtrude':
+          return { ...f, depth: value };
         default:
           return f;
       }
@@ -1172,7 +1214,13 @@ export function sketchesOf(f: Feature): Id[] {
     case 'sketchedBend':
     case 'jog':
     case 'formTool':
+    case 'rib':
+    case 'surfaceExtrude':
+    case 'surfaceRevolve':
+    case 'surfacePlanar':
       return [f.sketchId];
+    case 'surfaceTrim':
+      return f.toolSketchId ? [f.toolSketchId] : [];
     case 'sweep':
       return [f.profileId, f.pathId];
     case 'loft':

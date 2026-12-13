@@ -52,7 +52,10 @@ export type SketchTool =
   | 'slot'
   | 'point'
   | 'dimension'
-  | 'trim';
+  | 'trim'
+  | 'polygon'
+  | 'sketchFillet'
+  | 'sketchChamfer';
 
 export type FeatureKind =
   | 'extrude'
@@ -75,6 +78,7 @@ export type FeatureKind =
   | 'thin'
   | 'sheetMetal'
   | import('./sheetActions').SheetKind
+  | import('./moreActions').MoreKind
   | import('./weldActions').WeldKind;
 
 export type Command =
@@ -106,6 +110,8 @@ export interface SketchSession {
   then?: FeatureKind;
   /** Dynamic Mirror: new entities are mirrored about this centerline as they are drawn. */
   mirrorLine?: Id;
+  /** Settings of the Polygon, Sketch Fillet and Sketch Chamfer tools (their PropertyManager). */
+  opts?: { sides?: number; circumscribed?: boolean; radius?: number; chamfer?: number };
 }
 
 export type DisplayMode = 'shadedEdges' | 'shaded' | 'hiddenRemoved' | 'hiddenVisible' | 'wireframe';
