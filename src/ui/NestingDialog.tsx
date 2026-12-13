@@ -7,6 +7,7 @@ import { materialFor } from '../lib/doc';
 import { formatArea, groupTitle, nestCutList, rowKey, STOCK_PRESETS, type NestedSheet, type NestGroup } from '../lib/nesting';
 import { formatLength, type UnitSystem } from '../lib/units';
 import { NumInput } from './LengthInput';
+import './nesting.css';
 
 const size = (a: number, b: number, unit: UnitSystem) => `${formatLength(a, unit).replace(/ mm$/, '')} x ${formatLength(b, unit)}`;
 

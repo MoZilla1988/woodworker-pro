@@ -26,6 +26,8 @@ import { buildSheetFeature, isSheetFeature } from './sheetbuild';
 import type { SmState } from './sheetmetal';
 import { composeBody, cutSheet } from './sheetmetal';
 import type { SheetMetalParams } from './doc';
+import { isMoreFeature } from './more';
+import { buildMoreFeature, draftSolid, mergeTopo, type SurfBody } from './morebuild';
 import { buildWeldFeature, weldRefresh, type WeldState } from './weldbuild';
 import { isWeldFeature } from './weldment';
 
@@ -73,6 +75,8 @@ export interface BuiltPart {
   sketches: Record<Id, PlacedSketch>;
   /** Sheet metal parts: the flanges and bends, for picking and the flat pattern. */
   sheet?: SmState;
+  /** Surface bodies (sheets with no thickness), by the feature that made them. Their faces come after the solid's in `faces`. */
+  surfaces?: { id: Id; firstFace: number; faces: number }[];
   /** Weldments: the structural members and plates, for picking and the cut list. */
   weld?: WeldState;
 }
@@ -88,7 +92,7 @@ interface Stage extends Ctx {
 
 const stageCache = new Map<string, Stage[]>();
 
-interface Topo {
+export interface Topo {
   faces: FaceInfo[];
   edges: EdgeInfo[];
   vertices: Vec3[];
@@ -157,7 +161,7 @@ function edgeInfo(e: Edge, pts: number[]): EdgeInfo {
   return { sig: { kind: 'other', a, b, m }, pts };
 }
 
-function topoOf(shape: Shape3D): Topo {
+export function topoOf(shape: Shape3D): Topo {
   const hit = topoCache.get(shape);
   if (hit) return hit;
   const k = kernel();
@@ -283,6 +287,8 @@ export interface Ctx {
   sm?: SmState;
   /** Other features done to a sheet metal body (bosses, fillets), replayed each time the sheet is rebuilt. */
   smPost?: ((b: Shape3D) => Shape3D)[];
+  /** Surface bodies made by the surface features and not yet thickened or knit solid. */
+  surfs?: SurfBody[];
   /** Weldments: the members and plates so far, and the other features done to them (cuts, holes), replayed when a member changes. */
   weld?: WeldState;
   weldPost?: ((b: Shape3D) => Shape3D)[];
@@ -479,6 +485,10 @@ function buildFeature(ctx: Ctx, f: Feature): void {
     buildSheetFeature(ctx, f);
     return;
   }
+  if (isMoreFeature(f)) {
+    buildMoreFeature(ctx, f);
+    return;
+  }
   if (isWeldFeature(f)) {
     buildWeldFeature(ctx, f);
     return;
@@ -539,10 +549,23 @@ function buildFeature(ctx: Ctx, f: Feature): void {
       const from = f.end === 'midplane' ? -depth / 2 : f.op === 'cut' ? -0.0 : 0;
       const start = offsetFrame(frame, sign * from);
       const vec = new k.Vector(scale(frame.n, sign * depth));
-      const solids: Shape3D[] = regions.map((r) => k.basicFaceExtrusion(regionFace(start, r), vec));
+      // Draft On: the walls lean in (or out, for a negative angle) from the sketch plane.
+      const lean = (s: Shape3D, from0: Frame, way: number): Shape3D => {
+        if (!f.draft) return s;
+        try {
+          return draftSolid(s, from0.o, scale(frame.n, way), f.draft);
+        } catch {
+          throw new Error('The draft angle is too steep for this sketch and depth. Try a smaller angle.');
+        }
+      };
+      let solids: Shape3D[];
+      if (f.draft && f.end === 'midplane') {
+        // Mid Plane with draft: each half leans away from the sketch plane.
+        solids = regions.flatMap((r) => [1, -1].map((w) => lean(k.basicFaceExtrusion(regionFace(frame, r), new k.Vector(scale(frame.n, (w * depth) / 2))), frame, w)));
+      } else solids = regions.map((r) => lean(k.basicFaceExtrusion(regionFace(start, r), vec), start, sign));
       if (f.depth2 && f.end === 'blind') {
         const vec2 = new k.Vector(scale(frame.n, -sign * f.depth2));
-        for (const r of regions) solids.push(k.basicFaceExtrusion(regionFace(frame, r), vec2));
+        for (const r of regions) solids.push(lean(k.basicFaceExtrusion(regionFace(frame, r), vec2), frame, -sign));
       }
       apply(ctx, f, fuseAll(solids), f.op);
       return;
@@ -731,6 +754,7 @@ export function buildPart(part: PartDoc, opts: BuildOptions = {}): BuiltPart {
       const before = ctx.body;
       const smBefore = ctx.sm;
       const postBefore = ctx.smPost;
+      const surfsBefore = ctx.surfs;
       const weldBefore = ctx.weld;
       const weldPostBefore = ctx.weldPost;
       try {
@@ -770,6 +794,7 @@ export function buildPart(part: PartDoc, opts: BuildOptions = {}): BuiltPart {
         ctx.body = before;
         ctx.sm = smBefore;
         ctx.smPost = postBefore;
+        ctx.surfs = surfsBefore;
         ctx.errors[f.id] = err instanceof Error && err.message && !/^\d+$/.test(err.message) ? err.message : 'This feature could not be built. Check its sketch and sizes.';
       }
     }
@@ -779,9 +804,22 @@ export function buildPart(part: PartDoc, opts: BuildOptions = {}): BuiltPart {
   if (!opts.preview) stageCache.set(cacheKey, next);
   else stageCache.set(cacheKey, next.slice(0, Math.max(0, next.length - opts.preview.length)));
   const base = { errors: ctx.errors, planes: ctx.planes, sketches: ctx.sketches, sheet: ctx.sm, weld: ctx.weld };
-  if (!ctx.body) return { shape: null, ...EMPTY, faces: [], edges: [], vertices: [], bbox: null, volume: 0, ...base };
-  const t = topoOf(ctx.body);
-  return { shape: ctx.body, ...t, ...base };
+  // Hidden surface features do not show; the rest are drawn and picked along with the solid.
+  const hidden = new Set(feats.filter((f) => f.hidden).map((f) => f.id));
+  const surfs = (ctx.surfs ?? []).filter((s) => !hidden.has(s.id));
+  if (!surfs.length) {
+    if (!ctx.body) return { shape: null, ...EMPTY, faces: [], edges: [], vertices: [], bbox: null, volume: 0, ...base };
+    return { shape: ctx.body, ...topoOf(ctx.body), ...base };
+  }
+  const merged = mergeTopo(ctx.body ? topoOf(ctx.body) : null, surfs)!;
+  let at = merged.surfFaceStart;
+  const surfaces = surfs.map((s) => {
+    const n = topoOf(s.shape).faces.length;
+    const entry = { id: s.id, firstFace: at, faces: n };
+    at += n;
+    return entry;
+  });
+  return { shape: ctx.body, ...merged.topo, ...base, surfaces };
 }
 
 export function clearBuildCache(): void {
