@@ -1,0 +1,184 @@
+// Draws solids, their edges, selection highlights, planes and closed sketches.
+
+import { Html, Line } from '@react-three/drei';
+import { useMemo } from 'react';
+import * as THREE from 'three';
+import type { DisplayMode, Sel } from '../app/store';
+import { samePath } from '../app/store';
+import type { BuiltPart } from '../lib/build';
+import { to3 } from '../lib/frames';
+import type { Vec3 } from '../lib/quat';
+import { edgeIndex, faceIndex, sketchPolylines, type ShownPart, type ShownPlane, type ShownSketch } from './scene';
+
+const geoCache = new WeakMap<BuiltPart, { mesh: THREE.BufferGeometry; edges: THREE.BufferGeometry }>();
+
+function geometries(b: BuiltPart) {
+  let g = geoCache.get(b);
+  if (g) return g;
+  const mesh = new THREE.BufferGeometry();
+  mesh.setAttribute('position', new THREE.BufferAttribute(b.positions, 3));
+  mesh.setAttribute('normal', new THREE.BufferAttribute(b.normals, 3));
+  mesh.setIndex(new THREE.BufferAttribute(b.indices, 1));
+  const seg: number[] = [];
+  for (const e of b.edges)
+    for (let i = 0; i + 5 < e.pts.length; i += 3) seg.push(e.pts[i], e.pts[i + 1], e.pts[i + 2], e.pts[i + 3], e.pts[i + 4], e.pts[i + 5]);
+  const edges = new THREE.BufferGeometry();
+  edges.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
+  g = { mesh, edges };
+  geoCache.set(b, g);
+  return g;
+}
+
+function FaceOverlay({ built, index, color, opacity }: { built: BuiltPart; index: number; color: string; opacity: number }) {
+  const geo = useMemo(() => {
+    const f = built.faces[index];
+    const g = new THREE.BufferGeometry();
+    if (!f) return g;
+    g.setAttribute('position', new THREE.BufferAttribute(built.positions, 3));
+    g.setIndex(new THREE.BufferAttribute(built.indices.subarray(f.start, f.start + f.count), 1));
+    return g;
+  }, [built, index]);
+  return (
+    <mesh geometry={geo} renderOrder={5}>
+      <meshBasicMaterial color={color} transparent opacity={opacity} polygonOffset polygonOffsetFactor={-2} polygonOffsetUnits={-2} side={THREE.DoubleSide} />
+    </mesh>
+  );
+}
+
+function EdgeOverlay({ built, index, color }: { built: BuiltPart; index: number; color: string }) {
+  const e = built.edges[index];
+  if (!e || e.pts.length < 6) return null;
+  const pts: Vec3[] = [];
+  for (let i = 0; i < e.pts.length; i += 3) pts.push([e.pts[i], e.pts[i + 1], e.pts[i + 2]]);
+  return <Line points={pts} color={color} lineWidth={4} depthTest={false} transparent renderOrder={8} />;
+}
+
+interface PartProps {
+  sp: ShownPart;
+  display: DisplayMode;
+  sel: Sel[];
+  hover: Sel | null;
+  /** Extra faces/edges to light up (the open command's selection boxes). */
+  marks: Sel[];
+  mmPerPx: number;
+  viewQuat: THREE.Quaternion;
+  /** Light up the whole part (hovered or selected component). */
+  tint?: string | null;
+  clip?: THREE.Plane[];
+}
+
+export function PartView({ sp, display, sel, hover, marks, mmPerPx, viewQuat, tint, clip }: PartProps) {
+  const g = geometries(sp.built);
+  const shaded = display === 'shadedEdges' || display === 'shaded';
+  const showMesh = display !== 'wireframe';
+  const showEdges = display !== 'shaded';
+  const mine = (s: Sel | null): s is Extract<Sel, { k: 'geo' }> => !!s && s.k === 'geo' && samePath(s.path, sp.path);
+  const overlays: { s: Extract<Sel, { k: 'geo' }>; color: string; opacity: number; key: string }[] = [];
+  sel.filter(mine).forEach((s, i) => overlays.push({ s, color: '#4aa3ff', opacity: 0.55, key: `s${i}` }));
+  marks.filter(mine).forEach((s, i) => overlays.push({ s, color: '#39c26b', opacity: 0.6, key: `m${i}` }));
+  if (mine(hover)) overlays.push({ s: hover, color: '#ff9d2e', opacity: 0.45, key: 'h' });
+  const color = tint ?? sp.color;
+  return (
+    <group position={sp.pose.pos} quaternion={sp.pose.quat}>
+      {showMesh &&
+        (shaded ? (
+          <mesh geometry={g.mesh}>
+            <meshStandardMaterial
+              color={color}
+              roughness={0.75}
+              metalness={0.02}
+              polygonOffset
+              polygonOffsetFactor={1}
+              polygonOffsetUnits={1}
+              transparent={sp.ghost}
+              opacity={sp.ghost ? 0.22 : 1}
+              depthWrite={!sp.ghost}
+              side={THREE.DoubleSide}
+              clippingPlanes={clip}
+            />
+          </mesh>
+        ) : (
+          <mesh geometry={g.mesh}>
+            <meshBasicMaterial color="#ffffff" polygonOffset polygonOffsetFactor={1} polygonOffsetUnits={1} side={THREE.DoubleSide} clippingPlanes={clip} />
+          </mesh>
+        ))}
+      {display === 'hiddenVisible' && (
+        <lineSegments geometry={g.edges} renderOrder={1}>
+          <lineBasicMaterial color="#9aa0a6" depthTest={false} transparent opacity={0.7} clippingPlanes={clip} />
+        </lineSegments>
+      )}
+      {showEdges && (
+        <lineSegments geometry={g.edges} renderOrder={2}>
+          <lineBasicMaterial color={sp.ghost ? '#9aa0a6' : '#1d1d1d'} clippingPlanes={clip} />
+        </lineSegments>
+      )}
+      {overlays.map(({ s, color: c, opacity, key }) => {
+        if (s.ref.t === 'face') {
+          const i = faceIndex(sp.built, s);
+          return i >= 0 ? <FaceOverlay key={key} built={sp.built} index={i} color={c} opacity={opacity} /> : null;
+        }
+        if (s.ref.t === 'edge') {
+          const i = edgeIndex(sp.built, s);
+          return i >= 0 ? <EdgeOverlay key={key} built={sp.built} index={i} color={c} /> : null;
+        }
+        if (s.ref.t === 'vertex')
+          return (
+            <mesh key={key} position={s.ref.p} quaternion={viewQuat} renderOrder={9}>
+              <circleGeometry args={[5 * mmPerPx, 16]} />
+              <meshBasicMaterial color={c} depthTest={false} transparent />
+            </mesh>
+          );
+        return null;
+      })}
+    </group>
+  );
+}
+
+export function PlaneView({ p, selected, hover }: { p: ShownPlane; selected: boolean; hover: boolean }) {
+  const s = p.size;
+  const f = p.frame;
+  const corners: Vec3[] = [to3(f, -s, -s), to3(f, s, -s), to3(f, s, s), to3(f, -s, s)];
+  const geo = useMemo(() => {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(corners.flat(), 3));
+    g.setIndex([0, 1, 2, 0, 2, 3]);
+    return g;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s, f]);
+  const color = selected ? '#2f6fd6' : hover ? '#ff9d2e' : '#6b7fd1';
+  return (
+    <group position={p.pose.pos} quaternion={p.pose.quat}>
+      <mesh geometry={geo} renderOrder={3}>
+        <meshBasicMaterial color={color} transparent opacity={selected || hover ? 0.22 : 0.08} side={THREE.DoubleSide} depthWrite={false} />
+      </mesh>
+      <Line points={[...corners, corners[0]]} color={color} lineWidth={selected || hover ? 2 : 1} />
+      <Html position={to3(f, -s, s)} zIndexRange={[4, 0]} style={{ pointerEvents: 'none' }}>
+        <div className="plane-label" style={{ color }}>
+          {p.name}
+        </div>
+      </Html>
+    </group>
+  );
+}
+
+export function ClosedSketch({ s, selected, hover }: { s: ShownSketch; selected: boolean; hover: boolean }) {
+  const lines = useMemo(() => sketchPolylines(s.placed), [s.placed]);
+  const color = selected ? '#2f6fd6' : hover ? '#ff9d2e' : '#6e6e6e';
+  return (
+    <group position={s.pose.pos} quaternion={s.pose.quat}>
+      {lines.map((l, i) => (l.length > 1 ? <Line key={i} points={l} color={color} lineWidth={selected || hover ? 2.5 : 1.5} depthTest={false} transparent renderOrder={6} /> : null))}
+    </group>
+  );
+}
+
+/** The model origin: red, green and blue arrows along X, Y and Z. */
+export function OriginMark({ mmPerPx }: { mmPerPx: number }) {
+  const l = 26 * mmPerPx;
+  return (
+    <group renderOrder={7}>
+      <Line points={[[0, 0, 0], [l, 0, 0]]} color="#d33" lineWidth={2} depthTest={false} transparent />
+      <Line points={[[0, 0, 0], [0, l, 0]]} color="#2a2" lineWidth={2} depthTest={false} transparent />
+      <Line points={[[0, 0, 0], [0, 0, l]]} color="#36c" lineWidth={2} depthTest={false} transparent />
+    </group>
+  );
+}
