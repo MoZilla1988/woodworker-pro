@@ -19,7 +19,7 @@ import {
 import { emptySketch } from '../lib/sketch/edit';
 import { solveSketch } from '../lib/sketch/solver';
 import { getBuilt } from './built';
-import { finishSheetFeature, isFlattened, isSheetPart, sheetDraft, sheetFeature, SHEET_KINDS, SHEET_SLOT, SKETCH_SHEET, type SheetKind } from './sheetActions';
+import { editDraft, finishSheetFeature, isFlattened, isSheetPart, sheetDraft, sheetFeature, SHEET_KINDS, SHEET_SLOT, SHEET_STARTERS, SKETCH_SHEET, type SheetKind } from './sheetActions';
 import { MORE_KINDS, MORE_SLOT, moreDraft, moreStartSlot, SKETCH_MORE, type MoreKind } from './moreActions';
 import { activeDoc, commit, commitDoc, getState, replaceDoc, setState, toast, workPart, type FeatureKind, type Sel, type SketchTool } from './store';
 
@@ -235,6 +235,7 @@ export function editSketch(id: Id): void {
   const part = partOf();
   const f = featureOf(part, id);
   if (!part || f?.type !== 'sketch') return;
+  skHistory.id = null; // a fresh session: nothing to undo yet
   setState({ sketch: { partId: part.id, sketchId: id, tool: 'select', before: part }, cmd: null, sel: [], tab: 'Sketch' });
 }
 
@@ -246,7 +247,58 @@ export const currentSketch = (): SketchFeature | null => {
   return f?.type === 'sketch' ? f : null;
 };
 
-/** Change the open sketch (no undo step: the whole sketch session is one). */
+// Undo and redo inside an open sketch. To the rest of the app the whole sketch
+// session is still one undo step; these remember each thing drawn, deleted,
+// dimensioned or related while the sketch is open, so Ctrl/Cmd+Z takes back
+// the last one instead of doing nothing.
+const skHistory: { id: Id | null; past: SketchFeature[]; future: SketchFeature[] } = { id: null, past: [], future: [] };
+
+/** What makes two versions of a sketch different steps (dragging a point around is not a step). */
+const sketchShape = (sk: SketchFeature): string =>
+  JSON.stringify([sk.points.length, sk.entities.map((e) => [e.id, e.type, !!(e as { construction?: boolean }).construction]), sk.relations.map((r) => r.id), sk.dims.map((d) => [d.id, d.value, !!d.driven])]);
+
+function sketchHistory(): typeof skHistory {
+  const id = getState().sketch?.sketchId ?? null;
+  if (skHistory.id !== id) {
+    skHistory.id = id;
+    skHistory.past = [];
+    skHistory.future = [];
+  }
+  return skHistory;
+}
+
+export const canUndoSketch = (): boolean => !!getState().sketch && sketchHistory().past.length > 0;
+export const canRedoSketch = (): boolean => !!getState().sketch && sketchHistory().future.length > 0;
+
+function putSketch(sk: SketchFeature): void {
+  const s = getState();
+  if (!s.sketch) return;
+  const part = findDoc(s.project, s.sketch.partId) as PartDoc;
+  setState({ project: replaceDoc(s.project, { ...part, features: part.features.map((f) => (f.id === sk.id ? sk : f)) }), sel: [] });
+}
+
+/** Take back the last thing done in the open sketch. False when there is nothing to take back. */
+export function undoSketch(): boolean {
+  const h = sketchHistory();
+  const cur = currentSketch();
+  const prev = h.past.pop();
+  if (!cur || !prev) return false;
+  h.future.push(cur);
+  putSketch(prev);
+  return true;
+}
+
+export function redoSketch(): boolean {
+  const h = sketchHistory();
+  const cur = currentSketch();
+  const next = h.future.pop();
+  if (!cur || !next) return false;
+  h.past.push(cur);
+  putSketch(next);
+  return true;
+}
+
+/** Change the open sketch (no project undo step: the whole sketch session is one). */
 export function setSketch(sk: SketchFeature, solve = true): void {
   const s = getState();
   if (!s.sketch) return;
@@ -255,6 +307,13 @@ export function setSketch(sk: SketchFeature, solve = true): void {
   if (solve) {
     const r = solveSketch(sk, { quick: true });
     next = { ...sk, points: r.points, entities: r.entities };
+  }
+  const h = sketchHistory();
+  const cur = currentSketch();
+  if (cur && cur.id === sk.id && sketchShape(cur) !== sketchShape(next)) {
+    h.past.push(cur);
+    if (h.past.length > 200) h.past.shift();
+    h.future = [];
   }
   setState({ project: replaceDoc(s.project, { ...part, features: part.features.map((f) => (f.id === sk.id ? next : f)) }) });
 }
@@ -330,8 +389,12 @@ export function startFeature(kind: FeatureKind): void {
       toast('The part is flattened. Click Flatten again to fold it before adding features.');
       return;
     }
-    if (sk !== 'baseFlange' && !isSheetPart(part)) {
-      toast('Start a sheet metal part with Base-Flange/Tab first.');
+    if (!SHEET_STARTERS.includes(sk) && !isSheetPart(part)) {
+      toast('Start a sheet metal part first: Base-Flange/Tab, Convert to Sheet Metal, Insert Bends or Lofted Bend.');
+      return;
+    }
+    if (sk !== 'baseFlange' && SHEET_STARTERS.includes(sk) && isSheetPart(part)) {
+      toast(sk === 'loftedBend' ? 'A Lofted Bend starts a new sheet metal part. Make a new part for it.' : 'This part is already sheet metal.');
       return;
     }
     if (SKETCH_SHEET.includes(sk) && needSketch(kind)) return;
@@ -422,9 +485,9 @@ export function editFeature(id: Id): void {
     return;
   }
   if (f.type === 'import') return;
-  // Editing a Base-Flange shows the sheet metal parameters too.
-  const draft: Feature = f.type === 'baseFlange' && f.id === part.features.find((x) => x.type === 'baseFlange')?.id ? { ...f, params: { ...(sheetFeature(part)?.params ?? f.params!) } } : f;
-  setState({ cmd: { t: 'feature', draft, isNew: false, slot: FEATURE_TAB_SLOT[f.type] ?? SHEET_SLOT[f.type] ?? (MORE_SLOT as Record<string, string>)[f.type] ?? '' }, leftTab: 'pm', sel: [] });
+  // Editing the feature that starts a sheet metal part shows the sheet metal parameters too.
+  const draft: Feature = editDraft(part, f);
+  setState({ cmd: { t: 'feature', draft, isNew: false, slot: FEATURE_TAB_SLOT[draft.type] ?? SHEET_SLOT[draft.type] ?? (MORE_SLOT as Record<string, string>)[draft.type] ?? '' }, leftTab: 'pm', sel: [] });
 }
 
 export function setDraft(patch: Partial<Feature>): void {
@@ -454,7 +517,7 @@ export function okFeature(): void {
 
 export function cancelCommand(): void {
   const s = getState();
-  if (s.cmd?.t === 'feature' && s.cmd.draft.type === 'hole' && s.cmd.isNew && s.cmd.draft.sketchId) {
+  if (s.cmd?.t === 'feature' && (s.cmd.draft.type === 'hole' || s.cmd.draft.type === 'formTool') && s.cmd.isNew && s.cmd.draft.sketchId) {
     // Drop the position sketch that was made for a hole that was never finished.
     const part = partOf();
     const sid = s.cmd.draft.sketchId;

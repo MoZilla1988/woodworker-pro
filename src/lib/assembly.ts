@@ -455,7 +455,9 @@ export function mateError(type: MateType, a: Geo, b: Geo, value: number, aligned
   const want = sub(b.p, a.p);
   const gap = type === 'distance' ? value : 0;
   if (type === 'coincident' || type === 'distance' || type === 'concentric' || type === 'tangent') {
-    if (a.t === 'plane' && b.t === 'plane') slideErr = Math.abs(dot(want, b.n) + gap);
+    // Two faces `gap` apart: which side counts as positive depends on which component the solver moved,
+    // so a mate holds when the faces are that far apart either way.
+    if (a.t === 'plane' && b.t === 'plane') slideErr = Math.abs(Math.abs(dot(want, b.n)) - gap);
     else if (a.t === 'point' && b.t === 'point') slideErr = Math.abs(len(want) - gap);
     else if (a.t === 'line' && b.t === 'line') {
       const radii = type === 'tangent' ? (a.r ?? 0) + (b.r ?? 0) : gap;
