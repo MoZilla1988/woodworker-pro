@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { formatLength, parseLength } from './units';
+import { formatExact, formatLength, parseLength } from './units';
 
 const IN = 25.4;
 
@@ -61,6 +61,23 @@ describe('formatLength', () => {
     for (const mm of [3.175, 19.05, 596.9, 1219.2]) {
       const text = formatLength(mm, 'in');
       expect(parseLength(text, 'in')).toBeCloseTo(mm, 1);
+    }
+  });
+});
+
+describe('formatExact (size boxes)', () => {
+  it('never rounds the real size away', () => {
+    expect(formatExact(19.05, 'mm')).toBe('19.05');
+    expect(formatExact(18, 'mm')).toBe('18');
+    expect(formatExact(19.05, 'in')).toBe('3/4');
+    expect(formatExact(596.9, 'in')).toBe('23 1/2');
+    expect(formatExact(20, 'in')).toBe('0.7874');
+    expect(formatExact(-12.7, 'in')).toBe('-1/2');
+  });
+
+  it('reads back as the same size', () => {
+    for (const mm of [19.05, 20, 18, 3.175, 1219.2, 0.4, 123.456]) {
+      for (const unit of ['mm', 'in'] as const) expect(parseLength(formatExact(mm, unit), unit)).toBeCloseTo(mm, 2);
     }
   });
 });
