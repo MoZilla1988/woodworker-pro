@@ -6,6 +6,7 @@ import { canSaveInPlace, openProject, openRecent, removeRecent, saveProject, sav
 import { commit, getState, useApp } from '../app/store';
 import { fileNameFor } from '../lib/projectFile';
 import { Icon } from './icons';
+import './project.css';
 
 const mac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = mac ? '⌘' : 'Ctrl';
