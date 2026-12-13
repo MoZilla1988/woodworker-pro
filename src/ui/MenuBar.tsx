@@ -2,15 +2,17 @@
 // status bar along the bottom.
 
 import { useEffect, useState } from 'react';
-import { closeDoc, currentSketch, duplicateDoc, openDoc, sketchTool, startFeature, viewBus } from '../app/actions';
+import { canRedoSketch, canUndoSketch, closeDoc, currentSketch, duplicateDoc, openDoc, redoSketch, sketchTool, startFeature, undoSketch, viewBus } from '../app/actions';
 import { startMate } from '../app/assemblyActions';
 import { deleteDoc, deleteSelection, rebuild, startExplode, startInterference, startMeasure } from '../app/commands';
 import { exportDxf, exportPartDxf, exportPdf } from '../app/drawingActions';
-import { exportCutList, exportModel, importStep, openProject, saveProject } from '../app/io';
+import { exportCutList, exportModel, importStep, openProject, saveProject, saveProjectAs, startNewProject } from '../app/io';
+import { fileStatus, openRecent, setFilePrompt, useFiles } from '../app/projectFiles';
 import { activeDoc, getState, redo, setState, undo, useApp, workPart, type DisplayMode } from '../app/store';
 import { sketchStatus } from '../view3d/SketchLayer';
 import { MOD } from './Dialogs';
 import { Icon } from './icons';
+import { ProjectName } from './ProjectUI';
 
 interface Item {
   label: string;
@@ -21,7 +23,17 @@ interface Item {
   disabled?: boolean;
 }
 
+// Undo and redo step through the open sketch while one is open, and through the project otherwise.
+const inSketch = (): boolean => !!getState().sketch && !getState().cmd;
+const undoNow = (): void => void (inSketch() ? undoSketch() : undo());
+const redoNow = (): void => void (inSketch() ? redoSketch() : redo());
+const undoState = (): { canUndo: boolean; canRedo: boolean } => {
+  const s = getState();
+  return inSketch() ? { canUndo: canUndoSketch(), canRedo: canRedoSketch() } : { canUndo: s.past.length > 0 && !s.sketch && !s.cmd, canRedo: s.future.length > 0 && !s.sketch && !s.cmd };
+};
+
 function menus(): Record<string, Item[]> {
+  const { canUndo, canRedo } = undoState();
   const s = getState();
   const doc = activeDoc();
   const part = workPart();
@@ -32,9 +44,12 @@ function menus(): Record<string, Item[]> {
   const view = (which: Parameters<typeof viewBus.emit>[0] & { t: 'orient' }, label: string, key: string): Item => ({ label, key, run: () => viewBus.emit(which), disabled: drw });
   return {
     File: [
-      { label: 'New…', key: `${MOD}+Alt+N`, run: () => setState({ dialog: 'new' }) },
-      { label: 'Open Project…', key: `${MOD}+O`, run: () => void openProject() },
-      { label: 'Save Project', key: `${MOD}+S`, run: saveProject },
+      { label: 'New Document…', key: `${MOD}+Alt+N`, run: () => setState({ dialog: 'new' }) },
+      { label: 'New Project', run: startNewProject },
+      { label: 'Open Project…', key: `${MOD}+O`, run: openProject, sep: true },
+      { label: 'Open Recent…', run: () => setFilePrompt({ kind: 'recent' }) },
+      { label: 'Save Project', key: `${MOD}+S`, run: () => void saveProject(), sep: true },
+      { label: 'Save Project As…', key: `${MOD}+Shift+S`, run: () => void saveProjectAs() },
       { label: 'Close Document', run: () => doc && closeDoc(doc.id), disabled: !doc, sep: true },
       { label: 'Make a Copy of This Document', run: () => doc && duplicateDoc(doc.id), disabled: !doc },
       { label: 'Delete This Document', run: () => doc && deleteDoc(doc.id), disabled: !doc },
@@ -45,10 +60,15 @@ function menus(): Record<string, Item[]> {
       { label: 'Export Cut List (CSV)', run: exportCutList, disabled: !doc || drw },
       { label: 'Export Drawing as PDF', run: exportPdf, disabled: !drw, sep: true },
       { label: 'Export Sheet as DXF', run: exportDxf, disabled: !drw },
+      // The last few projects, numbered as in SolidWorks' File menu.
+      ...fileStatus()
+        .recents.filter((r) => r.id !== fileStatus().id)
+        .slice(0, 4)
+        .map((r, i): Item => ({ label: `${i + 1}  ${r.name}${r.fileName ? `  (${r.fileName})` : ''}`, run: () => openRecent(r.id), sep: i === 0 })),
     ],
     Edit: [
-      { label: 'Undo', key: `${MOD}+Z`, run: undo, disabled: !s.past.length },
-      { label: 'Redo', key: `${MOD}+Shift+Z`, run: redo, disabled: !s.future.length },
+      { label: 'Undo', key: `${MOD}+Z`, run: undoNow, disabled: !canUndo },
+      { label: 'Redo', key: `${MOD}+Shift+Z`, run: redoNow, disabled: !canRedo },
       { label: 'Rebuild', key: `${MOD}+B`, run: rebuild, sep: true },
       { label: 'Delete', key: 'Del', run: deleteSelection, disabled: !s.sel.length },
     ],
@@ -88,6 +108,10 @@ function menus(): Record<string, Item[]> {
       { label: 'Pattern/Mirror: Linear Pattern…', run: () => startFeature('linearPattern'), disabled: !isPart, sep: true },
       { label: 'Pattern/Mirror: Circular Pattern…', run: () => startFeature('circularPattern'), disabled: !isPart },
       { label: 'Pattern/Mirror: Mirror…', run: () => startFeature('mirror'), disabled: !isPart },
+      { label: 'Weldments: Structural Member…', run: () => startFeature('structuralMember'), disabled: !isPart, sep: true },
+      { label: 'Weldments: Trim/Extend…', run: () => startFeature('trimExtend'), disabled: !isPart },
+      { label: 'Weldments: End Cap…', run: () => startFeature('endCap'), disabled: !isPart },
+      { label: 'Weldments: Gusset…', run: () => startFeature('gusset'), disabled: !isPart },
       { label: 'Reference Geometry: Plane…', run: () => startFeature('plane'), disabled: !isPart, sep: true },
       { label: 'Component: Existing Part/Assembly…', run: () => setState({ cmd: { t: 'insert' }, leftTab: 'pm' }), disabled: !asm, sep: true },
       { label: 'Mate…', run: startMate, disabled: !asm },
@@ -98,6 +122,9 @@ function menus(): Record<string, Item[]> {
       { label: 'Mass Properties…', run: () => setState({ dialog: 'mass' }), disabled: !doc || drw },
       { label: 'Interference Detection…', run: startInterference, disabled: !asm },
       { label: 'Cut List…', run: () => setState({ dialog: 'cutList' }), disabled: !doc || drw, sep: true },
+      { label: 'Sheet Layout (Nesting)…', run: () => setState({ dialog: 'nesting' }), disabled: !doc || drw },
+      { label: 'Weldment Cut List…', run: () => setState({ dialog: 'weldCutList' }), disabled: !isPart },
+      { label: 'Equations…', run: () => setState({ dialog: 'equations' }), disabled: !isPart },
       { label: 'Design Table…', run: () => setState({ dialog: 'designTable' }), disabled: !isPart },
       { label: 'Hardware Library…', run: () => setState({ dialog: 'library' }) },
       { label: 'Materials…', run: () => setState({ dialog: 'materials' }), sep: true },
@@ -106,14 +133,15 @@ function menus(): Record<string, Item[]> {
     Window: s.project.docs.map((d) => ({ label: `${d.kind === 'part' ? 'Part' : d.kind === 'assembly' ? 'Assembly' : 'Drawing'}: ${d.name}`, run: () => openDoc(d.id), checked: d.id === s.active })),
     Help: [
       { label: 'Mouse and Keyboard', run: () => setState({ dialog: 'shortcuts' }) },
-      { label: 'About Woodworker Pro', run: () => setState({ dialog: 'about' }) },
+      { label: 'About Liquidworks', run: () => setState({ dialog: 'about' }) },
     ],
   };
 }
 
 export function MenuBar() {
   useApp((s) => s.tick);
-  const name = useApp((s) => s.project.name);
+  useFiles((f) => f.recents);
+  const dirty = useFiles((f) => f.dirty);
   const [open, setOpen] = useState<string | null>(null);
   const all = menus();
   useEffect(() => {
@@ -122,10 +150,10 @@ export function MenuBar() {
     window.addEventListener('pointerdown', close);
     return () => window.removeEventListener('pointerdown', close);
   }, [open]);
-  const s = getState();
+  const { canUndo, canRedo } = undoState();
   return (
     <div className="menubar">
-      <span className="brand">Woodworker Pro</span>
+      <span className="brand">Liquidworks</span>
       {Object.keys(all).map((m) => (
         <div key={m} className="menu-wrap" onPointerDown={(e) => e.stopPropagation()}>
           <button className={`menu-title${open === m ? ' on' : ''}`} onClick={() => setOpen(open === m ? null : m)} onMouseEnter={() => open && setOpen(m)}>
@@ -157,16 +185,16 @@ export function MenuBar() {
         <button title="New" aria-label="New" onClick={() => setState({ dialog: 'new' })}>
           <Icon name="newDoc" size={18} />
         </button>
-        <button title="Open Project" aria-label="Open Project" onClick={() => void openProject()}>
+        <button title={`Open Project (${MOD}+O)`} aria-label="Open Project" onClick={openProject}>
           <Icon name="open" size={18} />
         </button>
-        <button title={`Save Project (${MOD}+S)`} aria-label="Save Project" onClick={saveProject}>
+        <button title={`Save Project (${MOD}+S)${dirty ? ': there are unsaved changes' : ''}`} aria-label="Save Project" className={dirty ? 'save-dirty' : ''} onClick={() => void saveProject()}>
           <Icon name="save" size={18} />
         </button>
-        <button title={`Undo (${MOD}+Z)`} aria-label="Undo" disabled={!s.past.length} onClick={undo}>
+        <button title={`Undo (${MOD}+Z)`} aria-label="Undo" disabled={!canUndo} onClick={undoNow}>
           <Icon name="undo" size={18} />
         </button>
-        <button title={`Redo (${MOD}+Shift+Z)`} aria-label="Redo" disabled={!s.future.length} onClick={redo}>
+        <button title={`Redo (${MOD}+Shift+Z)`} aria-label="Redo" disabled={!canRedo} onClick={redoNow}>
           <Icon name="redo" size={18} />
         </button>
         <button title={`Rebuild (${MOD}+B)`} aria-label="Rebuild" onClick={rebuild}>
@@ -176,9 +204,7 @@ export function MenuBar() {
           <Icon name="options" size={18} />
         </button>
       </div>
-      <span className="project-name" title="Project name (change it in Options)">
-        {name}
-      </span>
+      <ProjectName />
     </div>
   );
 }

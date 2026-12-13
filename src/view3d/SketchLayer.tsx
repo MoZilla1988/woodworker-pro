@@ -32,7 +32,9 @@ import {
   type PtIn,
 } from '../lib/sketch/edit';
 import { segPoints, sketchProfiles, type P2 } from '../lib/sketch/profiles';
+import { addPolygon, chamferCorner, filletCorner } from '../lib/sketch/corner';
 import { setDimension, solveSketch, type SolveResult } from '../lib/sketch/solver';
+import { trimEntity } from '../lib/sketch/trim';
 import { formatForInput, formatLength, parseLength, type UnitSystem } from '../lib/units';
 import { pick, type Shown, type ShownSketch } from './scene';
 import type { ViewApi } from './viewApi';
@@ -131,6 +133,8 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
   const [cursor, setCursor] = useState<Snap | null>(null);
   const [dimPick, setDimPick] = useState<Id[]>([]);
   const [modify, setModify] = useState<{ id: Id; text: string } | null>(null);
+  const focusedModify = useRef<Id | null>(null);
+  if (!modify) focusedModify.current = null;
   const [, force] = useState(0);
   const drag = useRef<{ ids: Id[]; start: P2; orig: Map<Id, P2>; moved: boolean; base: SketchFeature } | null>(null);
   const downAt = useRef<{ x: number; y: number } | null>(null);
@@ -372,6 +376,14 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
         setDraft([]);
         return;
       }
+      case 'polygon': {
+        if (all.length < 2) return setDraft(all);
+        const o = getState().sketch?.opts;
+        const made = addPolygon(sk, ptIn(a), ptIn(b), o?.sides ?? 6, o?.circumscribed ? 'circumscribed' : 'inscribed');
+        if (made) commitSketch(made[0], made[1]);
+        setDraft([]);
+        return;
+      }
       case 'spline':
         return setDraft(all);
       case 'point': {
@@ -386,8 +398,10 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
   };
 
   const finishChain = () => {
-    if (tool === 'spline' && draft.length >= 2) {
-      const [s, id] = addSpline(sk, draft.map(ptIn));
+    // A double-click to finish lands two points on the same spot: keep one.
+    const pts = draft.filter((p, i) => i === 0 || Math.hypot(p.x - draft[i - 1].x, p.y - draft[i - 1].y) > 1e-6);
+    if (tool === 'spline' && pts.length >= 2) {
+      const [s, id] = addSpline(sk, pts.map(ptIn));
       commitSketch(s, [id]);
     }
     setDraft([]);
@@ -504,6 +518,8 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
         }
         const additive = e.shiftKey || e.ctrlKey || e.metaKey;
         if (!selIds.has(id) || additive) select({ k: 'sk', id }, additive);
+        // Like SolidWorks, picking sketch items shows their PropertyManager (existing and possible relations).
+        if (getState().leftTab !== 'pm') setState({ leftTab: 'pm' });
         const ent = eid ? sk.entities.find((x) => x.id === eid) : null;
         const ids = pid ? [pid] : ent ? entityPoints(ent) : [];
         drag.current = { ids, start: p, orig: new Map(ids.map((i) => [i, pointAt(i)])), moved: false, base: sk };
@@ -511,7 +527,8 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
       }
       if (tool === 'trim') {
         const eid = hitEntity(p);
-        if (eid) setSketch(deleteItems(sk, [eid]));
+        // Only the clicked piece goes, back to the nearest crossings (the whole thing if it crosses nothing).
+        if (eid) setSketch(trimEntity(sk, eid, p));
         return true;
       }
       if (tool === 'dimension') {
@@ -527,6 +544,16 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
           placeDim(dimPick, p);
           setDimPick([]);
         }
+        return true;
+      }
+      if (tool === 'sketchFillet' || tool === 'sketchChamfer') {
+        // Click a corner: the two lines are trimmed back and joined by an arc (or a straight cut).
+        const pid = hitPoint(p);
+        const o = getState().sketch?.opts;
+        const size = tool === 'sketchFillet' ? (o?.radius ?? 10) : (o?.chamfer ?? 10);
+        const next = pid ? (tool === 'sketchFillet' ? filletCorner(sk, pid, size) : chamferCorner(sk, pid, size)) : null;
+        if (next) setSketch(next);
+        else toast(pid ? 'That size does not fit this corner. Only corners where two lines meet can be rounded; try a smaller size.' : 'Click a corner where two lines meet.');
         return true;
       }
       place(snapAt(p));
@@ -547,7 +574,7 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
         if (res.ok) setSketch({ ...cur, points: res.points, entities: res.entities }, false);
         return;
       }
-      if (tool !== 'select' && tool !== 'dimension' && tool !== 'trim') setCursor(snapAt(p));
+      if (!['select', 'dimension', 'trim', 'sketchFillet', 'sketchChamfer'].includes(tool)) setCursor(snapAt(p));
       else if (cursor) setCursor(null);
     },
     up(e) {
@@ -622,6 +649,13 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
         [2 * a.x - c[0], 2 * a.y - c[1]],
       ]);
     else if (tool === 'circle') ghost.push(circlePts([a.x, a.y], Math.hypot(c[0] - a.x, c[1] - a.y)));
+    else if (tool === 'polygon') {
+      const n = Math.max(3, Math.min(40, Math.round(session.opts?.sides ?? 6)));
+      const R = Math.hypot(c[0] - a.x, c[1] - a.y);
+      const a0 = Math.atan2(c[1] - a.y, c[0] - a.x);
+      ghost.push(Array.from({ length: n + 1 }, (_, i): P2 => [a.x + R * Math.cos(a0 + (i / n) * Math.PI * 2), a.y + R * Math.sin(a0 + (i / n) * Math.PI * 2)]));
+      ghost.push(circlePts([a.x, a.y], session.opts?.circumscribed ? R : R * Math.cos(Math.PI / n)));
+    }
     else if (tool === 'arc3' && b) {
       const ctr = circumcentre([a.x, a.y], [b.x, b.y], c);
       if (ctr) ghost.push(circlePts(ctr, Math.hypot(a.x - ctr[0], a.y - ctr[1])));
@@ -755,6 +789,15 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
                   <div className="modify-title">Modify</div>
                   <input
                     autoFocus
+                    // The click that placed the dimension is still finishing and would take the focus
+                    // straight back to the page, so focus again once it is over: then typing goes in the box.
+                    ref={(el) => {
+                      if (el && focusedModify.current !== d.id) {
+                        focusedModify.current = d.id;
+                        setTimeout(() => (el.focus(), el.select()), 0);
+                        setTimeout(() => document.activeElement !== el && (el.focus(), el.select()), 120);
+                      }
+                    }}
                     aria-label="Dimension value"
                     value={modify.text}
                     onFocus={(ev) => ev.target.select()}

@@ -1,11 +1,11 @@
-// The Woodworker Pro window, laid out like SolidWorks: menu bar,
+// The Liquidworks window, laid out like SolidWorks: menu bar,
 // CommandManager, the manager pane on the left (FeatureManager design tree,
 // PropertyManager, ConfigurationManager), the graphics area and the status bar.
 
 import { useEffect } from 'react';
-import { sketchTool, viewBus } from './app/actions';
+import { redoSketch, sketchTool, undoSketch, viewBus } from './app/actions';
 import { confirmCommand, deleteSelection, escapeCommand, rebuild } from './app/commands';
-import { openProject, saveProject } from './app/io';
+import { openProject, saveProject, saveProjectAs } from './app/io';
 import { activeDoc, getState, redo, setState, solveAll, undo, useApp } from './app/store';
 import { loadKernel } from './lib/kernel';
 import { CommandManager } from './ui/CommandManager';
@@ -16,6 +16,7 @@ import { DrawingSheet } from './ui/DrawingSheet';
 import { FeatureTree } from './ui/FeatureTree';
 import { Icon } from './ui/icons';
 import { DocTabs, MenuBar, StatusBar } from './ui/MenuBar';
+import { ProjectDialogs } from './ui/ProjectUI';
 import { PropertyManager } from './ui/PropertyManager';
 import { Viewport } from './view3d/Viewport';
 
@@ -30,18 +31,21 @@ function useShortcuts(): void {
       if (mod && key === 'z') {
         if (typing) return;
         e.preventDefault();
-        if (e.shiftKey) redo();
+        // Inside an open sketch, undo and redo step through what was drawn.
+        if (getState().sketch && !getState().cmd) e.shiftKey ? redoSketch() : undoSketch();
+        else if (e.shiftKey) redo();
         else undo();
         return;
       }
       if (mod && key === 'y' && !typing) {
         e.preventDefault();
-        redo();
+        if (getState().sketch && !getState().cmd) redoSketch();
+        else redo();
         return;
       }
       if (mod && key === 's') {
         e.preventDefault();
-        saveProject();
+        void (e.shiftKey ? saveProjectAs() : saveProject());
         return;
       }
       if (mod && key === 'o') {
@@ -154,6 +158,7 @@ export default function App() {
       </div>
       <StatusBar />
       <Dialogs />
+      <ProjectDialogs />
     </div>
   );
 }
