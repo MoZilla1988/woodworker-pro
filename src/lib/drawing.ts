@@ -352,9 +352,23 @@ export function tableLayout(project: Project, t: BomTable, getBuilt: GetBuilt, u
   const doc = findDoc(project, t.model);
   const rows = doc && doc.kind !== 'drawing' ? bomRows(project, doc, getBuilt, t.mode) : [];
   const f = (v?: number) => (v === undefined ? '' : dimText(v, unit));
+  // A weldment part gets SolidWorks' Weldment Cut List: description, length and the two end cut angles.
+  if (t.cutList && rows.length && rows.every((r) => r.weld)) {
+    const ang = (r: BomRow, v?: number) => (r.weld === 'member' ? `${v ?? 0}°` : '');
+    const wc: TableLayout['cols'] = [
+      { title: 'ITEM NO.', w: 16, get: (r) => String(r.item) },
+      { title: 'QTY.', w: 12, get: (r) => String(r.qty) },
+      { title: 'DESCRIPTION', w: 58, get: (r) => (r.weld === 'plate' ? `${r.description} ${f(r.thickness)} x ${f(r.width)}` : r.description) },
+      { title: 'LENGTH', w: 22, get: (r) => f(r.length) },
+      { title: 'ANGLE1', w: 16, get: (r) => ang(r, r.angle1) },
+      { title: 'ANGLE2', w: 16, get: (r) => ang(r, r.angle2) },
+      { title: 'MATERIAL', w: 30, get: (r) => r.material ?? '' },
+    ];
+    return { cols: wc, rows, rowH: 6, w: wc.reduce((s, c) => s + c.w, 0), h: 6 * (rows.length + 1) };
+  }
   const cols: TableLayout['cols'] = [
     { title: 'ITEM NO.', w: 16, get: (r) => String(r.item) },
-    { title: 'PART NAME', w: 46, get: (r) => r.name },
+    { title: 'PART NAME', w: 46, get: (r) => (r.weld ? `${r.name}: ${r.description}` : r.name) },
   ];
   if (t.cutList)
     cols.push(

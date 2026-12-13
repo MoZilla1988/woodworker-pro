@@ -15,6 +15,8 @@ import { sketchStatus } from '../view3d/SketchLayer';
 import { Icon } from './icons';
 import { isSurfaceFeature } from '../lib/more';
 import { exportFlatDxf, toggleFlatten } from '../app/sheetActions';
+import { isWeldment } from '../app/weldActions';
+import { weldCutCount } from './WeldmentPM';
 
 export const FEATURE_ICON = (f: Feature): string => {
   switch (f.type) {
@@ -184,7 +186,7 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
     const sketchIds = sketchesOf(f);
     const items: MenuItem[] = [];
     if (f.type === 'sketch') items.push({ label: 'Edit Sketch', icon: 'sketch', run: () => editSketch(f.id) });
-    else if (f.type !== 'import') {
+    else if (f.type !== 'import' && f.type !== 'weldment') {
       items.push({ label: 'Edit Feature', icon: FEATURE_ICON(f), run: () => editFeature(f.id) });
       if (sketchIds.length) items.push({ label: 'Edit Sketch', icon: 'sketch', run: () => editSketch(sketchIds[0]) });
     }
@@ -280,6 +282,7 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
           ))}
         </select>
       </div>
+      {isWeldment(part) && <Row icon="cutlist" depth={1} testId="Cut list" label={`Cut list(${weldCutCount(part)})`} onDoubleClick={() => setState({ dialog: 'weldCutList' })} onClick={(e) => (e.stopPropagation(), !getState().cmd && !getState().sketch && setState({ dialog: 'weldCutList' }))} />}
       {STD.map(([which, name]) => (
         <Row
           key={which}

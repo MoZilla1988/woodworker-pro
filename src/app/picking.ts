@@ -10,6 +10,7 @@ import { getBuilt } from './built';
 import { addMatePick } from './assemblyActions';
 import { sheetPick } from './sheetActions';
 import { moreMarks, morePick } from './moreActions';
+import { isWeldDraft, weldMarks, weldPick, weldTreePick } from './weldActions';
 import { getState, replaceDoc, sameSel, select, setState, toast, workPart, type Sel } from './store';
 
 const sameSig = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -103,6 +104,11 @@ export function handlePick(sel: Sel | null, additive: boolean): void {
       const more = onWorkPart(sel) ? morePick(d, cmd.slot, sel) : null;
       if (more) {
         setDraft(more.patch, more.slot);
+        return;
+      }
+      if (isWeldDraft(d)) {
+        const patch = weldPick(d, cmd.slot, sel, face, edge);
+        if (patch) setDraft(patch);
         return;
       }
       const sheet = sheetPick(d, cmd.slot, face, edge);
@@ -203,6 +209,11 @@ export function treePick(id: Id): boolean {
     setDraft(more.patch, more.slot);
     return true;
   }
+  if (isWeldDraft(d)) {
+    const patch = weldTreePick(d, f);
+    if (patch) setDraft(patch);
+    return !!patch;
+  }
   const isSketch = f.type === 'sketch';
   const patternable = ['extrude', 'revolve', 'sweep', 'loft', 'hole', 'mirror', 'linearPattern', 'circularPattern', 'import'].includes(f.type);
   switch (d.type) {
@@ -291,6 +302,6 @@ export function commandMarks(): Sel[] {
     case 'flatPattern':
       return d.fixed ? faces([d.fixed]) : [];
     default:
-      return faces(moreMarks(d));
+      return isWeldDraft(d) ? weldMarks(d, path) : faces(moreMarks(d));
   }
 }

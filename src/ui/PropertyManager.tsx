@@ -20,6 +20,8 @@ import { SheetForm, SHEET_TITLES } from './SheetMetalPM';
 import { MoreForm, MORE_TITLES } from './MorePM';
 import { SketchToolOptions } from './SketchToolPM';
 import { isMoreFeature } from '../lib/more';
+import { WeldForm, WELD_TITLES } from './WeldmentPM';
+import { isWeldDraft } from '../app/weldActions';
 import { Icon } from './icons';
 import { NumInput } from './LengthInput';
 
@@ -90,6 +92,7 @@ const TITLES: Record<string, [string, string]> = {
   hole: ['hole', 'Hole Wizard'],
   ...SHEET_TITLES,
   ...MORE_TITLES,
+  ...WELD_TITLES,
 };
 
 function Header({ icon, title, onOk, onCancel, okTitle }: { icon: string; title: string; onOk?: () => void; onCancel?: () => void; okTitle?: string }) {
@@ -353,7 +356,7 @@ function FeatureForm({ cmd, unit }: { cmd: Extract<Command, { t: 'feature' }>; u
     }
     default:
       if (isMoreFeature(d)) return <MoreForm cmd={cmd} unit={unit} />;
-      return <SheetForm cmd={cmd} unit={unit} />;
+      return isWeldDraft(d) ? <WeldForm cmd={cmd} unit={unit} /> : <SheetForm cmd={cmd} unit={unit} />;
   }
 }
 
