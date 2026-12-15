@@ -214,6 +214,11 @@ export interface ExtrudeFeature extends FeatBase {
   draft?: number;
   /** Sheet metal: the cut goes exactly through the sheet (depth = sheet thickness). */
   linkThickness?: boolean;
+  /**
+   * Merge result (bosses only). On, the usual way: the new material joins any body it touches.
+   * Off: it stays a separate solid body, which is how one part holds several boards (a multibody part).
+   */
+  merge?: boolean;
 }
 
 export interface RevolveFeature extends FeatBase {

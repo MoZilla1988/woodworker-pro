@@ -75,7 +75,8 @@ function holds(solid: Shape3D, p: Vec3): boolean {
   }
 }
 
-function solidsOf(shape: Shape3D): Shape3D[] {
+/** The separate solid bodies inside a shape (one for an ordinary part). */
+export function solidsOf(shape: Shape3D): Shape3D[] {
   const k = kernel();
   const out: Shape3D[] = [];
   for (const s of k.iterTopo(shape.wrapped, 'solid')) out.push(k.cast(s) as Shape3D);

@@ -1,6 +1,7 @@
 // The menu bar with the quick-access buttons, the document tabs, and the
 // status bar along the bottom.
 
+import { saveBodies } from '../app/bodyActions';
 import { useEffect, useState } from 'react';
 import { canRedoSketch, canUndoSketch, closeDoc, currentSketch, duplicateDoc, openDoc, redoSketch, sketchTool, startFeature, undoSketch, viewBus } from '../app/actions';
 import { startAppearance } from '../app/appearanceActions';
@@ -106,6 +107,7 @@ function menus(): Record<string, Item[]> {
       { label: 'Features: Chamfer…', run: () => startFeature('chamfer'), disabled: !isPart },
       { label: 'Features: Shell…', run: () => startFeature('shell'), disabled: !isPart },
       { label: 'Features: Hole Wizard…', run: () => startFeature('hole'), disabled: !isPart },
+      { label: 'Features: Save Bodies…', run: saveBodies, disabled: !isPart },
       { label: 'Pattern/Mirror: Linear Pattern…', run: () => startFeature('linearPattern'), disabled: !isPart, sep: true },
       { label: 'Pattern/Mirror: Circular Pattern…', run: () => startFeature('circularPattern'), disabled: !isPart },
       { label: 'Pattern/Mirror: Mirror…', run: () => startFeature('mirror'), disabled: !isPart },

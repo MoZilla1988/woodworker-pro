@@ -30,6 +30,50 @@ export interface BomRow {
   angle2?: number;
   weld?: 'member' | 'plate';
   perPart?: number;
+  /** Multibody parts: this row is one body (board) of the part, not the whole part. */
+  body?: boolean;
+}
+
+type Size = { length: number; width: number; thickness: number };
+
+/** Finished size from a bounding box: thickness is the smallest side, length runs along the grain (the longest side unless set). */
+function boxSize(box: { min: number[]; max: number[] }, part: PartDoc): Size {
+  const d = [box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]];
+  const grain = part.grain && part.grain !== 'auto' ? 'xyz'.indexOf(part.grain) : -1;
+  if (grain >= 0) {
+    const rest = d.filter((_, i) => i !== grain).sort((a, b) => b - a);
+    return { length: d[grain], width: rest[0], thickness: rest[1] };
+  }
+  const s = [...d].sort((a, b) => b - a);
+  return { length: s[0], width: s[1], thickness: s[2] };
+}
+
+export interface BodyRow extends Size {
+  /** The bodies' names ("Boss-Extrude1, Boss-Extrude2"). */
+  description: string;
+  qty: number;
+}
+
+/**
+ * The boards of a multibody part: one line per body, bodies of the same size counted together,
+ * like the cut list SolidWorks keeps for a multibody part. Empty for a part with a single body.
+ */
+export function bodyRows(part: PartDoc, getBuilt: GetBuilt, configId?: Id): BodyRow[] {
+  if (part.hardware) return [];
+  const built = getBuilt(part, configId);
+  if (!built?.bodies || built.bodies.length < 2 || built.sheet || built.weld?.items.length) return [];
+  const rows: (BodyRow & { names: string[] })[] = [];
+  const near = (a: number, b: number) => Math.abs(a - b) < 0.01;
+  built.bodies.forEach((b, i) => {
+    const size = boxSize(b.bbox, part);
+    const name = b.name ?? `Body${i + 1}`;
+    const row = rows.find((r) => near(r.length, size.length) && near(r.width, size.width) && near(r.thickness, size.thickness));
+    if (row) {
+      row.qty += 1;
+      row.names.push(name);
+    } else rows.push({ ...size, qty: 1, names: [name], description: '' });
+  });
+  return rows.map(({ names, ...r }) => ({ ...r, description: names.length > 4 ? `${names.slice(0, 3).join(', ')} and ${names.length - 3} more` : names.join(', ') }));
 }
 
 /** Finished size of a part: thickness is the smallest side, length runs along the grain (the longest side unless set). */
@@ -42,14 +86,7 @@ export function partSize(part: PartDoc, getBuilt: GetBuilt, configId?: Id): { le
   }
   const box = built?.bbox;
   if (!box) return null;
-  const d = [box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]];
-  const grain = part.grain && part.grain !== 'auto' ? 'xyz'.indexOf(part.grain) : -1;
-  if (grain >= 0) {
-    const rest = d.filter((_, i) => i !== grain).sort((a, b) => b - a);
-    return { length: d[grain], width: rest[0], thickness: rest[1] };
-  }
-  const s = [...d].sort((a, b) => b - a);
-  return { length: s[0], width: s[1], thickness: s[2] };
+  return boxSize(box, part);
 }
 
 const configName = (part: PartDoc, configId?: Id): string => {
@@ -72,8 +109,31 @@ export function bomRows(project: Project, doc: AssemblyDoc | PartDoc, getBuilt: 
       return;
     }
     // A weldment is listed piece by piece: each structural member and plate with its own length.
-    if (rows.has(`${key}:w0`)) {
-      for (const [k, r] of rows) if (k.startsWith(`${key}:w`)) r.qty += r.perPart ?? 1;
+    if (rows.has(`${key}:w0`) || rows.has(`${key}:b0`)) {
+      for (const [k, r] of rows) if (k.startsWith(`${key}:w`) || k.startsWith(`${key}:b`)) r.qty += r.perPart ?? 1;
+      return;
+    }
+    // A multibody part is listed board by board: each solid body with its own size.
+    const boards = bodyRows(part, getBuilt, configId);
+    if (boards.length) {
+      const mat = materialFor(project, part.material);
+      boards.forEach((b, i) => {
+        rows.set(`${key}:b${i}`, {
+          item: rows.size + 1,
+          docId: part.id,
+          configId: cfg,
+          name: part.name + configName(part, configId),
+          description: b.description,
+          qty: b.qty,
+          perPart: b.qty,
+          length: b.length,
+          width: b.width,
+          thickness: b.thickness,
+          material: part.material,
+          stock: mat.kind,
+          body: true,
+        });
+      });
       return;
     }
     const weld = part.hardware ? undefined : getBuilt(part, configId)?.weld;

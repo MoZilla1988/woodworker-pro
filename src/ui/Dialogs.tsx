@@ -146,7 +146,7 @@ function CutListDialog() {
           {rows.map((r) => (
             <tr key={r.item}>
               <td>{r.item}</td>
-              <td>{r.name}</td>
+              <td>{r.body && r.description ? `${r.name}: ${r.description}` : r.name}</td>
               <td>{r.qty}</td>
               <td>{f(r.length)}</td>
               <td>{f(r.width)}</td>
@@ -154,7 +154,7 @@ function CutListDialog() {
               <td>{r.hardware ? 'Hardware' : r.material}</td>
               {joinery && <td>{r.joinery}</td>}
               <td>
-                {!r.hardware && (
+                {!r.hardware && !r.body && (
                   <button title="A 1:1 outline of this part for a CNC router or laser" onClick={() => exportPartDxf(r.docId)}>
                     DXF
                   </button>

@@ -32,7 +32,8 @@ export function partOutlines(rows: BomRow[], groups: NestGroup[]): Outlines {
   const out: Outlines = {};
   for (const r of rows) {
     const key = rowKey(r);
-    if (!wanted.has(key) || r.length === undefined || r.width === undefined) continue;
+    // The boards of a multibody part are laid out as their bounding rectangles.
+    if (!wanted.has(key) || r.body || r.length === undefined || r.width === undefined) continue;
     const part = project.docs.find((d) => d.id === r.docId);
     if (!part || part.kind !== 'part') continue;
     try {
