@@ -325,6 +325,18 @@ export function setSketch(sk: SketchFeature, solve = true): void {
   setState({ project: replaceDoc(s.project, { ...part, features: part.features.map((f) => (f.id === sk.id ? next : f)) }) });
 }
 
+/** Make what changed in the open sketch since `before` one sketch undo step (after dragging a dimension to a new spot). */
+export function commitSketchStep(before: SketchFeature): void {
+  const cur = currentSketch();
+  if (!cur || cur.id !== before.id || cur === before) return;
+  const h = sketchHistory();
+  h.past.push(before);
+  if (h.past.length > 200) h.past.shift();
+  h.future = [];
+  // Nudge the screen so the Undo button lights up.
+  setState({ project: getState().project });
+}
+
 /** Close the sketch: keep it (the confirmation corner's sketch icon) or throw the changes away (the red X). */
 export function exitSketch(keep: boolean): void {
   const s = getState();

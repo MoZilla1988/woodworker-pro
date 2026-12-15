@@ -3,7 +3,7 @@
 
 import { Html, Line } from '@react-three/drei';
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
-import { currentSketch, setSketch } from '../app/actions';
+import { commitSketchStep, currentSketch, setSketch } from '../app/actions';
 import { getState, select, setState, toast, useApp, type SketchTool } from '../app/store';
 import { poseApply, poseInverse } from '../lib/assembly';
 import type { DimType, Id, SkDim, SkEntity, SketchFeature } from '../lib/doc';
@@ -822,20 +822,31 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
                   onPointerDown={(ev) => {
                     ev.stopPropagation();
                     select({ k: 'sk', id: d.id });
+                    if (ev.button !== 0) return;
                     const startX = ev.clientX;
                     const startY = ev.clientY;
+                    const before = currentSketch();
+                    // Keep the spot of the number that was grabbed under the pointer, so it does not jump.
+                    const grab = at2(ev);
+                    const off: P2 = grab ? [g.text[0] - grab[0], g.text[1] - grab[1]] : [0, 0];
+                    let moved = false;
                     const move = (m: PointerEvent) => {
-                      if (Math.hypot(m.clientX - startX, m.clientY - startY) < 4) return;
+                      if (!moved && Math.hypot(m.clientX - startX, m.clientY - startY) < 4) return;
+                      moved = true;
                       const p = at2(m);
                       const cur = currentSketch();
-                      if (p && cur) setSketch({ ...cur, dims: cur.dims.map((x) => (x.id === d.id ? { ...x, pos: p } : x)) }, false);
+                      if (p && cur) setSketch({ ...cur, dims: cur.dims.map((x) => (x.id === d.id ? { ...x, pos: [p[0] + off[0], p[1] + off[1]] } : x)) }, false);
                     };
                     const up = () => {
                       window.removeEventListener('pointermove', move);
                       window.removeEventListener('pointerup', up);
+                      window.removeEventListener('pointercancel', up);
+                      // The whole drag is one undo step.
+                      if (moved && before) commitSketchStep(before);
                     };
                     window.addEventListener('pointermove', move);
                     window.addEventListener('pointerup', up);
+                    window.addEventListener('pointercancel', up);
                   }}
                   onDoubleClick={(ev) => {
                     ev.stopPropagation();
