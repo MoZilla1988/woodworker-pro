@@ -26,6 +26,8 @@ import { getBuiltBase } from './built';
 
 export type Sel =
   | { k: 'feature'; id: Id }
+  /** A solid body of the part being worked on (a row in the Solid Bodies folder). */
+  | { k: 'body'; index: number }
   /** A face, edge, corner, plane or the origin. `path` is the component path in an assembly ([] in a part). */
   | { k: 'geo'; path: Id[]; ref: GeoRef; at?: Vec3 }
   | { k: 'comp'; path: Id[] }
@@ -121,6 +123,8 @@ export type DisplayMode = 'shadedEdges' | 'shaded' | 'hiddenRemoved' | 'hiddenVi
 export type Dialog = null | 'new' | 'options' | 'designTable' | 'cutList' | 'library' | 'about' | 'shortcuts' | 'sheet' | 'materials' | 'mass' | 'equations' | 'weldCutList' | 'nesting';
 
 export interface AppState {
+  /** The body under the pointer in the Solid Bodies folder, lit up in the 3D view. */
+  bodyHover?: number | null;
   project: Project;
   past: Project[];
   future: Project[];
@@ -391,6 +395,7 @@ export function sameSel(a: Sel, b: Sel): boolean {
   if (a.k !== b.k) return false;
   if (a.k === 'geo' && b.k === 'geo') return samePath(a.path, b.path) && JSON.stringify(a.ref) === JSON.stringify(b.ref);
   if (a.k === 'comp' && b.k === 'comp') return samePath(a.path, b.path);
+  if (a.k === 'body' && b.k === 'body') return a.index === b.index;
   return (a as { id: Id }).id === (b as { id: Id }).id;
 }
 

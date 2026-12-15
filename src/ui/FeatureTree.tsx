@@ -296,7 +296,20 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
             onExpand={() => setOpen({ ...open, bodies: !open.bodies })}
             onClick={(e) => (e.stopPropagation(), setOpen({ ...open, bodies: !open.bodies }))}
           />
-          {open.bodies && built.bodies.map((b, i) => <Row key={i} icon="part" depth={2} testId={`body:${i}`} label={b.name ?? `Body${i + 1}`} onClick={(e) => e.stopPropagation()} />)}
+          {open.bodies &&
+            built.bodies.map((b, i) => (
+              // Pointing at a body lights the board up in the 3D view; clicking keeps it lit.
+              <div key={i} onMouseEnter={() => setState({ bodyHover: i })} onMouseLeave={() => getState().bodyHover === i && setState({ bodyHover: null })}>
+                <Row
+                  icon="part"
+                  depth={2}
+                  testId={`body:${i}`}
+                  label={b.name ?? `Body${i + 1}`}
+                  selected={sel.some((x) => x.k === 'body' && x.index === i)}
+                  onClick={(e) => (e.stopPropagation(), !getState().cmd && !getState().sketch && select({ k: 'body', index: i }, e.shiftKey || e.metaKey || e.ctrlKey))}
+                />
+              </div>
+            ))}
         </>
       )}
       {isWeldment(part) && <Row icon="cutlist" depth={1} testId="Cut list" label={`Cut list(${weldCutCount(part)})`} onDoubleClick={() => setState({ dialog: 'weldCutList' })} onClick={(e) => (e.stopPropagation(), !getState().cmd && !getState().sketch && setState({ dialog: 'weldCutList' }))} />}
