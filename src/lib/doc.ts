@@ -849,6 +849,8 @@ export interface Project {
   docs: Doc[];
   /** Sheet nesting choices (Tools > Sheet Layout): kerf, sheet sizes, grain. */
   nesting?: import('./nesting').NestSettings;
+  /** How faces, parts, components and assemblies look on screen (Edit Appearance). */
+  appearances?: import('./appearance').AppearanceTable;
 }
 
 let counter = 0;

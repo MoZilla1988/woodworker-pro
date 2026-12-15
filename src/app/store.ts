@@ -92,6 +92,8 @@ export type Command =
   | { t: 'joint'; picks: Id[][]; kind: JointKind; params: JointParams; flip: boolean; editing?: Id }
   | { t: 'move'; collision: boolean; stop: boolean; rotate: boolean }
   | { t: 'explode'; stepId: Id | null }
+  /** Edit Appearance: what was picked, the look chosen so far, and the project as it was (put back on Cancel). */
+  | { t: 'appearance'; scope: import('../lib/appearance').AppearanceScope; picks: import('../lib/appearance').AppearancePick[]; app: import('../lib/appearance').Appearance | null; before: Project }
   | { t: 'measure'; picks: Extract<Sel, { k: 'geo' }>[] }
   | { t: 'offsetEntities'; distance: number; reverse: boolean }
   | { t: 'interference'; hits: { a: Id; b: Id; volume: number }[] | null }

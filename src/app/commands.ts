@@ -4,6 +4,7 @@ import { newId, newPart, type AssemblyDoc } from '../lib/doc';
 import { cancelCommand, deleteDoc, deleteFeature, exitSketch, okFeature } from './actions';
 import { cancelMate, deleteComponent, deleteMate, okMate } from './assemblyActions';
 import { clearBuildCache } from '../lib/build';
+import { cancelAppearance, okAppearance } from './appearanceActions';
 import { cancelJoint, deleteJoint, okJoint } from './joineryActions';
 import { deleteSelectedDrawing } from './drawingActions';
 import { cancelOffset, deleteSelected as deleteSketchSelection, okOffset } from './sketchActions';
@@ -56,6 +57,7 @@ export function confirmCommand(): void {
   else if (c.t === 'mate') okMate(c.picks.length < 2);
   else if (c.t === 'joint') okJoint();
   else if (c.t === 'offsetEntities') okOffset();
+  else if (c.t === 'appearance') okAppearance();
 }
 
 /** Esc: leave the running command. */
@@ -68,6 +70,7 @@ export function escapeCommand(): void {
   if (c.t === 'mate') cancelMate();
   else if (c.t === 'joint') cancelJoint();
   else if (c.t === 'offsetEntities') cancelOffset();
+  else if (c.t === 'appearance') cancelAppearance();
   else cancelCommand();
 }
 

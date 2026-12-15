@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from 'react';
 import { canRedoSketch, canUndoSketch, closeDoc, currentSketch, duplicateDoc, openDoc, redoSketch, sketchTool, startFeature, undoSketch, viewBus } from '../app/actions';
+import { startAppearance } from '../app/appearanceActions';
 import { startMate } from '../app/assemblyActions';
 import { deleteDoc, deleteSelection, rebuild, startExplode, startInterference, startMeasure } from '../app/commands';
 import { exportDxf, exportPartDxf, exportPdf } from '../app/drawingActions';
@@ -118,6 +119,7 @@ function menus(): Record<string, Item[]> {
       { label: 'Exploded View…', run: startExplode, disabled: !asm },
     ],
     Tools: [
+      { label: 'Appearance…', run: startAppearance, disabled: !doc || drw },
       { label: 'Measure…', run: startMeasure, disabled: !doc || drw },
       { label: 'Mass Properties…', run: () => setState({ dialog: 'mass' }), disabled: !doc || drw },
       { label: 'Interference Detection…', run: startInterference, disabled: !asm },

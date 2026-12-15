@@ -10,6 +10,7 @@ import * as THREE from 'three';
 import { cancelCommand, editFeature, exitSketch, okFeature, setDraft, viewBus } from '../app/actions';
 import { assemblyBox, cancelMate, componentCollides, dragComponent, okMate } from '../app/assemblyActions';
 import { commandMarks, handlePick } from '../app/picking';
+import { cancelAppearance, okAppearance, startAppearance } from '../app/appearanceActions';
 import { commitFrom, getState, samePath, sameSel, setState, toast, useApp, type DisplayMode, type Sel } from '../app/store';
 import { poseApply } from '../lib/assembly';
 import { findAssembly, findDoc, type Frame, type Project } from '../lib/doc';
@@ -293,7 +294,7 @@ export function Viewport() {
       drag.current = { ...base, mode: 'handle' };
       return;
     }
-    const hit = pick(api, shown, e.clientX, e.clientY, { filter: weldFilter(state.cmd) ?? state.filter });
+    const hit = pick(api, shown, e.clientX, e.clientY, { filter: state.cmd?.t === 'appearance' ? 'face' : (weldFilter(state.cmd) ?? state.filter) });
     if (isAssembly && hit?.part && (!cmd || cmd.t === 'move')) {
       const comp = findAssembly(project, active)?.components.find((c) => c.id === hit.part!.path[0]);
       if (comp) {
@@ -335,7 +336,7 @@ export function Viewport() {
           const s = getState();
           // While sketching only show hover for the dimension tool (it can pick model edges).
           if (s.sketch && s.sketch.tool !== 'dimension') return setHover(null);
-          const hit = pick(api, shownRef.current, x, y, { filter: s.sketch ? 'edge' : (weldFilter(s.cmd) ?? s.filter), solidsOnly: !!s.sketch });
+          const hit = pick(api, shownRef.current, x, y, { filter: s.sketch ? 'edge' : s.cmd?.t === 'appearance' ? 'face' : (weldFilter(s.cmd) ?? s.filter), solidsOnly: !!s.sketch });
           setHover((prev) => (hit ? (prev && sameSel(prev, hit.sel) ? prev : hit.sel) : null));
         });
       return;
@@ -485,7 +486,9 @@ export function Viewport() {
       ? { ok: okFeature, cancel: cancelCommand, okTitle: 'OK: build the feature', cancelTitle: 'Cancel', sketch: false }
       : cmd?.t === 'mate'
         ? { ok: () => okMate(cmd.picks.length < 2), cancel: cancelMate, okTitle: 'OK: add the mate', cancelTitle: 'Cancel', sketch: false }
-        : null;
+        : cmd?.t === 'appearance'
+          ? { ok: okAppearance, cancel: cancelAppearance, okTitle: 'OK: keep the appearance', cancelTitle: 'Cancel', sketch: false }
+          : null;
 
   // Axis triad in the corner: where X, Y and Z point right now.
   const triad = (['x', 'y', 'z'] as const).map((a, i) => {
@@ -616,6 +619,9 @@ export function Viewport() {
           )}
         </div>
         <SelectionFilter />
+        <button title="Edit Appearance: put wood, paint, metal or drywall on faces, parts or the whole assembly" className={state.cmd?.t === 'appearance' ? 'active' : ''} onClick={startAppearance}>
+          ◕ Appearance
+        </button>
         <button title="Section View: cut the model in half to see inside" className={state.section ? 'active' : ''} onClick={() => setState({ section: !state.section })}>
           ◧ Section
         </button>

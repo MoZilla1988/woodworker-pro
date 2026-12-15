@@ -2,6 +2,7 @@
 // in the order it was made (with the rollback bar), the components and mates
 // of an assembly, or the sheets and views of a drawing.
 
+import { addAppearancePick } from '../app/appearanceActions';
 import { useEffect, useState, type ReactNode } from 'react';
 import { deleteFeature, editFeature, editSketch, moveFeature, openDoc, ownerOfSketch, patchFeature, renameDoc, setRollback, toggleSuppress, viewBus } from '../app/actions';
 import { deleteComponent, deleteMate, editMate, patchComponent, patchMate } from '../app/assemblyActions';
@@ -352,6 +353,7 @@ function AssemblyTree({ asm, project }: { asm: AssemblyDoc; project: Project }) 
               if (topLevel && !getState().cmd) select({ k: 'comp', path: [c.id] }, e.ctrlKey || e.metaKey || e.shiftKey);
               else if (topLevel && getState().cmd?.t === 'explode') select({ k: 'comp', path: [c.id] }, true);
               else if (topLevel && getState().cmd?.t === 'joint') addJointPick([c.id]);
+              else if (topLevel && getState().cmd?.t === 'appearance') addAppearancePick({ k: 'comp', path: [c.id] });
             }}
             onDoubleClick={() => !getState().cmd && openDoc(c.ref)}
             onContext={topLevel ? (e) => compMenu(c, e) : undefined}

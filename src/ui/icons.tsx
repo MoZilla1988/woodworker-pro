@@ -96,6 +96,7 @@ const P: Record<string, string> = {
   joint: 'M3 9h9v3h4v3h-4v3H3zM14 6h7v15h-7v-3h2v-9h-2z',
   cutWith: 'M3 14h18v6H3zM9 4h6v10H9zM9 14v3h6v-3',
   // evaluate
+  appearance: 'M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0-18 0M3 12c3-3 6 3 9 0s6-3 9 0M5.5 6.5c2-1.5 4 1.5 6.5 0s4.5-1.5 6.5 0M5.5 17.5c2-1.5 4 1.5 6.5 0s4.5-1.5 6.5 0',
   measure: 'M3 15L15 3l6 6L9 21zM7 13l2 2M10 10l2 2M13 7l2 2',
   mass: 'M12 4m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M7 8h10l3 12H4z',
   cutlist: 'M4 4h16v16H4zM4 9h16M4 14h16M10 4v16',
