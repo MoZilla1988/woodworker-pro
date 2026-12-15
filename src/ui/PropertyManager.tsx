@@ -17,6 +17,8 @@ import { formatLength, type UnitSystem } from '../lib/units';
 import { sketchStatus } from '../view3d/SketchLayer';
 import { DrawingPM } from './DrawingPanels';
 import { JointPM } from './JoineryPM';
+import { AppearancePM } from './AppearancePM';
+import { cancelAppearance, okAppearance } from '../app/appearanceActions';
 import { SheetForm, SHEET_TITLES } from './SheetMetalPM';
 import { MoreForm, MORE_TITLES } from './MorePM';
 import { SketchToolOptions } from './SketchToolPM';
@@ -776,6 +778,13 @@ export function PropertyManager() {
         <div className="pm">
           <Header icon="explode" title="Exploded View" onOk={cancelCommand} okTitle="Done" />
           <ExplodeForm cmd={cmd} />
+        </div>
+      );
+    case 'appearance':
+      return (
+        <div className="pm">
+          <Header icon="appearance" title="Appearances" onOk={okAppearance} onCancel={cancelAppearance} />
+          <AppearancePM cmd={cmd} />
         </div>
       );
     case 'measure':

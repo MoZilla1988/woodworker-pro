@@ -10,7 +10,28 @@ import { findAssembly, findDoc, materialFor, sketchesOf, type Frame, type Id, ty
 import { bestMatch, edgeScore, faceScore, STD_FRAMES, STD_NAMES, to3 } from '../lib/frames';
 import { qRotate, sub, type Quat, type Vec3 } from '../lib/quat';
 import { segPoints, sketchProfiles } from '../lib/sketch/profiles';
+import { assemblyOverride, faceAppearances, materialAppearance, partAppearance, type Appearance, type FaceAppearance } from '../lib/appearance';
 import type { ViewApi } from './viewApi';
+
+/** Along the grain: the side set on the part, else its longest side. */
+function grainAxisOf(part: PartDoc, built: BuiltPart): number {
+  if (part.grain && part.grain !== 'auto') return 'xyz'.indexOf(part.grain);
+  const b = built.bbox;
+  if (!b) return 0;
+  const d = [b.max[0] - b.min[0], b.max[1] - b.min[1], b.max[2] - b.min[2]];
+  return d.indexOf(Math.max(...d));
+}
+
+/** How a part looks: what an assembly forces on it, else its own appearance and faces, else its material. */
+function looksOf(s: AppState, part: PartDoc, built: BuiltPart, forced?: Appearance): Pick<ShownPart, 'color' | 'look' | 'faceLooks' | 'grainAxis'> {
+  const color = materialFor(s.project, part.material).color;
+  return {
+    color,
+    look: forced ?? partAppearance(s.project, part.id) ?? materialAppearance(part.material, color),
+    faceLooks: forced ? [] : faceAppearances(s.project, part.id),
+    grainAxis: grainAxisOf(part, built),
+  };
+}
 
 export interface ShownPart {
   key: string;
@@ -19,6 +40,12 @@ export interface ShownPart {
   built: BuiltPart;
   pose: Pose;
   color: string;
+  /** The appearance of the whole part here (from the assembly, the part, or its material). */
+  look?: Appearance;
+  /** Appearances on single faces (none when the assembly overrides the part). */
+  faceLooks: FaceAppearance[];
+  /** Which way the grain runs: 0, 1, 2 = along X, Y, Z of the part. */
+  grainAxis: number;
   /** Drawn see-through (other components while a part is edited in context). */
   ghost: boolean;
   /** This is the part being modelled (its planes and sketches show). */
@@ -77,7 +104,7 @@ export function computeShown(s: AppState): Shown {
     const built = buildWork(s, doc);
     out.workPart = doc;
     out.workBuilt = built;
-    if (built) out.parts.push({ key: doc.id, path: [], part: doc, built, pose: IDENTITY_POSE, color: materialFor(s.project, doc.material).color, ghost: false, work: true });
+    if (built) out.parts.push({ key: doc.id, path: [], part: doc, built, pose: IDENTITY_POSE, ...looksOf(s, doc, built), ghost: false, work: true });
   } else {
     const asm = findAssembly(s.project, doc.id)!;
     for (const inst of instances(s.project, asm, s.explodeT)) {
@@ -90,7 +117,7 @@ export function computeShown(s: AppState): Shown {
         out.workBuilt = built;
         out.workPose = inst.pose;
       }
-      out.parts.push({ key: inst.path.join('/'), path: inst.path, part: inst.part, built, pose: inst.pose, color: materialFor(s.project, inst.part.material).color, ghost: !!s.context && !work, work });
+      out.parts.push({ key: inst.path.join('/'), path: inst.path, part: inst.part, built, pose: inst.pose, ...looksOf(s, inst.part, built, assemblyOverride(s.project, asm, inst.path)), ghost: !!s.context && !work, work });
     }
   }
   const part = out.workPart;

@@ -1,16 +1,109 @@
 // Draws solids, their edges, selection highlights, planes and closed sketches.
 
 import { Html, Line } from '@react-three/drei';
-import { useMemo } from 'react';
+import { useThree } from '@react-three/fiber';
+import { useEffect, useMemo } from 'react';
 import * as THREE from 'three';
 import type { DisplayMode, Sel } from '../app/store';
 import { samePath } from '../app/store';
 import type { BuiltPart } from '../lib/build';
 import { to3 } from '../lib/frames';
 import type { Vec3 } from '../lib/quat';
+import { appearanceKey, matchFaces, type Appearance } from '../lib/appearance';
+import { disposeMaterial, makeMaterial } from './appearanceMaterials';
 import { edgeIndex, faceIndex, sketchPolylines, type ShownPart, type ShownPlane, type ShownSketch } from './scene';
 
 const geoCache = new WeakMap<BuiltPart, { mesh: THREE.BufferGeometry; edges: THREE.BufferGeometry }>();
+const uvCache = new WeakMap<BuiltPart, Map<number, THREE.BufferAttribute>>();
+
+/**
+ * Texture coordinates in mm, laid flat onto each face (box mapping), with U
+ * running along the grain axis wherever the face allows it.
+ */
+function grainUv(b: BuiltPart, axis: number): THREE.BufferAttribute {
+  let per = uvCache.get(b);
+  if (!per) uvCache.set(b, (per = new Map()));
+  let uv = per.get(axis);
+  if (uv) return uv;
+  const n = b.positions.length / 3;
+  const out = new Float32Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    const nx = Math.abs(b.normals[i * 3]);
+    const ny = Math.abs(b.normals[i * 3 + 1]);
+    const nz = Math.abs(b.normals[i * 3 + 2]);
+    const k = nx >= ny && nx >= nz ? 0 : ny >= nz ? 1 : 2;
+    const u = k === axis ? (k + 1) % 3 : axis;
+    const v = 3 - k - u;
+    out[i * 2] = b.positions[i * 3 + u];
+    out[i * 2 + 1] = b.positions[i * 3 + v];
+  }
+  uv = new THREE.BufferAttribute(out, 2);
+  per.set(axis, uv);
+  return uv;
+}
+
+/** The part's mesh split into runs of faces that share an appearance. `looks[0]` is the part's own (null = plain colour). */
+function texturedGeometry(b: BuiltPart, axis: number, faceLook: Map<number, number>): THREE.BufferGeometry {
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(b.positions, 3));
+  g.setAttribute('normal', new THREE.BufferAttribute(b.normals, 3));
+  g.setAttribute('uv', grainUv(b, axis));
+  g.setIndex(new THREE.BufferAttribute(b.indices, 1));
+  const runs = b.faces.map((f, i) => ({ start: f.start, count: f.count, m: faceLook.get(i) ?? 0 })).sort((p, q) => p.start - q.start);
+  let at = 0;
+  let open: { start: number; count: number; m: number } | null = null;
+  const push = (start: number, count: number, m: number) => {
+    if (count <= 0) return;
+    if (open && open.m === m && open.start + open.count === start) open.count += count;
+    else {
+      if (open) g.addGroup(open.start, open.count, open.m);
+      open = { start, count, m };
+    }
+  };
+  for (const r of runs) {
+    if (r.start > at) push(at, r.start - at, 0);
+    push(r.start, r.count, r.m);
+    at = Math.max(at, r.start + r.count);
+  }
+  if (at < b.indices.length) push(at, b.indices.length - at, 0);
+  if (open) g.addGroup((open as { start: number }).start, (open as { count: number }).count, (open as { m: number }).m);
+  return g;
+}
+
+/** The shaded mesh of a part that has an appearance on it or on some of its faces. */
+function TexturedMesh({ sp, clip }: { sp: ShownPart; clip?: THREE.Plane[] }) {
+  const gl = useThree((s) => s.gl);
+  const key = `${appearanceKey(sp.look)}/${sp.color}/${sp.faceLooks.map((f) => appearanceKey(f.app)).join(',')}`;
+  const { geo, mats } = useMemo(() => {
+    const byFace = matchFaces(sp.built.faces, sp.faceLooks);
+    const looks: (Appearance | undefined)[] = [sp.look];
+    const keys = [appearanceKey(sp.look)];
+    const faceLook = new Map<number, number>();
+    for (const [face, app] of byFace) {
+      const k = appearanceKey(app);
+      let i = keys.indexOf(k);
+      if (i < 0) {
+        i = keys.length;
+        keys.push(k);
+        looks.push(app);
+      }
+      faceLook.set(face, i);
+    }
+    const mats = looks.map((a) =>
+      a ? makeMaterial(a, { clip, gl }) : new THREE.MeshStandardMaterial({ color: sp.color, roughness: 0.75, metalness: 0.02, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, side: THREE.DoubleSide, clippingPlanes: clip ?? null }),
+    );
+    return { geo: texturedGeometry(sp.built, sp.grainAxis, faceLook), mats };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [sp.built, sp.grainAxis, key, clip, gl]);
+  useEffect(
+    () => () => {
+      geo.dispose();
+      mats.forEach(disposeMaterial);
+    },
+    [geo, mats],
+  );
+  return <mesh geometry={geo} material={mats} />;
+}
 
 function geometries(b: BuiltPart) {
   let g = geoCache.get(b);
@@ -81,7 +174,9 @@ export function PartView({ sp, display, sel, hover, marks, mmPerPx, viewQuat, ti
   return (
     <group position={sp.pose.pos} quaternion={sp.pose.quat}>
       {showMesh &&
-        (shaded ? (
+        (shaded && !tint && !sp.ghost && (sp.look || sp.faceLooks.length) ? (
+          <TexturedMesh sp={sp} clip={clip} />
+        ) : shaded ? (
           <mesh geometry={g.mesh}>
             <meshStandardMaterial
               color={color}

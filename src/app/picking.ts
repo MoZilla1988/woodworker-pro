@@ -10,6 +10,7 @@ import { getBuilt } from './built';
 import { addMatePick } from './assemblyActions';
 import { sheetPick } from './sheetActions';
 import { addJointPick } from './joineryActions';
+import { addAppearancePick, appearanceMarks } from './appearanceActions';
 import { moreMarks, morePick } from './moreActions';
 import { isWeldDraft, weldMarks, weldPick, weldTreePick } from './weldActions';
 import { getState, replaceDoc, sameSel, select, setState, toast, workPart, type Sel } from './store';
@@ -93,6 +94,9 @@ export function handlePick(sel: Sel | null, additive: boolean): void {
       return;
     case 'joint':
       if (sel.k === 'geo' || sel.k === 'comp') addJointPick(sel.path);
+      return;
+    case 'appearance':
+      addAppearancePick(sel);
       return;
     case 'measure':
       if (sel.k === 'geo') {
@@ -269,6 +273,7 @@ export function commandMarks(): Sel[] {
   const path = s.context?.path ?? [];
   if (cmd?.t === 'mate') return cmd.picks.map((p) => ({ k: 'geo', path: p.path, ref: p.ref }));
   if (cmd?.t === 'measure') return cmd.picks;
+  if (cmd?.t === 'appearance') return appearanceMarks();
   if (cmd?.t !== 'feature') return [];
   const d = cmd.draft;
   const faces = (list: FaceSig[]): Sel[] => list.map((sig) => ({ k: 'geo', path, ref: { t: 'face', sig } }));

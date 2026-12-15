@@ -1,4 +1,5 @@
 // What the buttons and menus do: documents, sketches, features.
+import { copyPartAppearance } from '../lib/appearance';
 
 import {
   featureName,
@@ -93,7 +94,7 @@ export function duplicateDoc(id: Id): void {
   let name = `Copy of ${doc.name}`;
   for (let n = 2; s.project.docs.some((d) => d.name === name); n++) name = `Copy of ${doc.name} (${n})`;
   const copy = { ...structuredClone(doc), id: newId(doc.kind[0]), name } as Doc;
-  commit({ ...s.project, docs: [...s.project.docs, copy] }, { open: [...s.open, copy.id], active: copy.id, tab: tabFor(copy) });
+  commit(copyPartAppearance({ ...s.project, docs: [...s.project.docs, copy] }, doc.id, copy.id), { open: [...s.open, copy.id], active: copy.id, tab: tabFor(copy) });
 }
 
 // ---------------------------------------------------------------- parts: features

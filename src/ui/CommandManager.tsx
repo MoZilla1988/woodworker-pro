@@ -2,6 +2,7 @@
 // Assembly, Drawing, Evaluate), laid out like SolidWorks.
 
 import { exitSketch, sketchTool, startFeature } from '../app/actions';
+import { startAppearance } from '../app/appearanceActions';
 import { startMate } from '../app/assemblyActions';
 import { startJoint } from '../app/joineryActions';
 import { editSelectedComponent, newPartInAssembly, startExplode, startInterference, startMeasure, startMove } from '../app/commands';
@@ -209,6 +210,7 @@ function evaluateGroups(): Group[] {
       { icon: 'measure', label: 'Measure', title: 'Measure: sizes, distances and angles', run: startMeasure, big: true, active: s.cmd?.t === 'measure' },
       { icon: 'mass', label: 'Mass Properties', title: 'Mass Properties: mass, volume, surface area and centre of mass', run: () => setState({ dialog: 'mass' }), big: true },
     ],
+    [{ icon: 'appearance', label: 'Edit Appearance', title: 'Edit Appearance: put oak, walnut, plywood, paint, brushed steel, chrome or drywall on faces, parts or the whole assembly', run: startAppearance, big: true, active: s.cmd?.t === 'appearance' }],
     [
       { icon: 'cutlist', label: 'Cut List', title: 'Cut List: every part with its finished size and material', run: () => setState({ dialog: 'cutList' }), big: true },
       { icon: 'nesting', label: 'Sheet Layout', title: 'Sheet Layout: nest the cut list on plywood sheets, with grain direction and saw kerf', run: () => setState({ dialog: 'nesting' }), big: true },
