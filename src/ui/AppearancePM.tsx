@@ -4,7 +4,7 @@
 
 import { addAppearancePick, appearanceScopes, cancelAppearance, okAppearance, removeAppearance, removeAppearancePick, setAppearance, setAppearanceScope } from '../app/appearanceActions';
 import { activeDoc, useApp, type Command } from '../app/store';
-import { APPEARANCES, appearanceDef, PAINT_COLORS, partAtPath, type AppearanceDef, type AppearanceScope } from '../lib/appearance';
+import { APPEARANCE_GROUPS, APPEARANCES, appearanceDef, PAINT_COLORS, partAtPath, type AppearanceDef, type AppearanceScope } from '../lib/appearance';
 import { instanceLabels } from '../lib/assembly';
 import { findDoc } from '../lib/doc';
 import { textureUrl } from '../view3d/appearanceMaterials';
@@ -25,7 +25,7 @@ const SCOPE_HELP: Record<AppearanceScope, string> = {
 function swatchStyle(def: AppearanceDef, color?: string): React.CSSProperties {
   const c = color ?? def.color;
   if (def.id === 'chrome') return { background: 'linear-gradient(160deg, #fdfdfd 0%, #8d949c 38%, #f4f6f8 52%, #5d646c 70%, #e4e7ea 100%)' };
-  if (def.texture) return { backgroundColor: c, backgroundImage: `url(${textureUrl(def.texture)})`, backgroundSize: def.texture === 'drywall' ? '160px' : '120px', backgroundBlendMode: 'multiply' };
+  if (def.texture) return { backgroundColor: c, backgroundImage: `url(${textureUrl(def.texture)})`, backgroundSize: def.texture === 'drywall' || def.texture.endsWith('ranite') ? '160px' : '120px', backgroundBlendMode: 'multiply' };
   return { background: def.roughness < 0.2 ? `linear-gradient(150deg, #ffffffcc 0%, ${c} 30%, ${c} 100%)` : c };
 }
 
@@ -48,7 +48,7 @@ export function AppearancePM({ cmd }: { cmd: AppCmd }) {
         ? [partName([])]
         : cmd.picks.map((p) => (cmd.scope === 'face' ? `Face<${++faceNo}>${partMode ? '' : ` @ ${labels.get(p.path[0]) ?? 'part'}`}` : cmd.scope === 'comp' ? (labels.get(p.path[0]) ?? 'Component') : partName(p.path)));
   const fixed = cmd.scope === 'asm' || (cmd.scope === 'part' && partMode);
-  const groups = ['Wood', 'Painted', 'Metal', 'Wall'] as const;
+  const groups = APPEARANCE_GROUPS;
   return (
     <>
       <Section title="Selected Geometry">

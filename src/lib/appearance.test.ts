@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyAppearance, assemblyOverride, copyPartAppearance, describeAppearance, faceAppearances, matchFaces, materialAppearance, partAppearance } from './appearance';
+import { APPEARANCE_GROUPS, APPEARANCES, applyAppearance, assemblyOverride, copyPartAppearance, describeAppearance, faceAppearances, matchFaces, materialAppearance, partAppearance } from './appearance';
 import type { AssemblyDoc, FaceSig, PartDoc, Project } from './doc';
 
 const part = (id: string): PartDoc => ({ kind: 'part', id, name: id, material: 'Pine', features: [], configs: [{ id: 'c', name: 'Default', dims: {}, suppressed: {} }], activeConfig: 'c' }) as unknown as PartDoc;
@@ -76,5 +76,13 @@ describe('appearances', () => {
     p = copyPartAppearance(p, 'door', 'door2');
     expect(partAppearance(p, 'door2')?.color).toBe('#a9b89b');
     expect(describeAppearance(partAppearance(p, 'door2'))).toBe('Drywall, Sage green');
+  });
+
+  it('the library has painted plywood, both granites and a generic any-colour look, each in a listed group', () => {
+    const ids = APPEARANCES.map((a) => a.id);
+    for (const id of ['oak', 'walnut', 'plywood', 'painted', 'paintedPlywood', 'brushedSteel', 'chrome', 'granite', 'blackGranite', 'drywall', 'generic']) expect(ids).toContain(id);
+    expect(new Set(ids).size).toBe(ids.length);
+    for (const a of APPEARANCES) expect(APPEARANCE_GROUPS).toContain(a.group);
+    for (const id of ['paintedPlywood', 'drywall', 'generic']) expect(APPEARANCES.find((a) => a.id === id)?.paint).toBe(true);
   });
 });

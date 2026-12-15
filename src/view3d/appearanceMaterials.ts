@@ -59,6 +59,8 @@ const WOOD: Record<string, Wood> = {
   walnut: { rings: 13, warp: 0.75, line: 0.26, pores: 0.1, bands: 0.18, seed: 23 },
   fine: { rings: 20, warp: 0.35, line: 0.09, pores: 0.05, bands: 0.05, seed: 37 },
   pine: { rings: 10, warp: 0.45, line: 0.2, pores: 0.03, bands: 0.06, seed: 41 },
+  // Paint hides the colour of the wood but the grain still shows faintly.
+  paintedPly: { rings: 8, warp: 0.95, line: 0.05, pores: 0.045, bands: 0.015, seed: 53 },
   plywood: { rings: 8, warp: 0.95, line: 0.12, pores: 0.08, bands: 0.05, seed: 53 },
 };
 
@@ -75,6 +77,27 @@ function shader(kind: TextureKind): (u: number, v: number) => number {
     const b = tileNoise(140, 140, 9);
     const c = tileNoise(6, 6, 10);
     return (u, v) => 0.9 + 0.05 * a(u, v) + 0.035 * b(u, v) + 0.02 * c(u, v);
+  }
+  if (kind === 'granite' || kind === 'blackGranite') {
+    // Crystals of a few sizes: fine speckle, mid-size grains and soft clouds.
+    const fine = tileNoise(256, 256, 61);
+    const fine2 = tileNoise(256, 256, 62);
+    const grain = tileNoise(110, 110, 63);
+    const cloud = tileNoise(9, 9, 64);
+    if (kind === 'granite')
+      return (u, v) => {
+        const f = fine(u, v);
+        const g = grain(u, v);
+        if (f > 0.84 || g > 0.8) return 0.3 + 0.15 * fine2(u, v);
+        if (f < 0.16) return 1;
+        return 0.68 + 0.16 * g + 0.1 * cloud(u, v);
+      };
+    return (u, v) => {
+      const f = fine(u, v);
+      if (f > 0.93) return 0.75 + 0.25 * fine2(u, v);
+      if (grain(u, v) > 0.83) return 0.34 + 0.1 * fine2(u, v);
+      return 0.13 + 0.05 * cloud(u, v) + 0.04 * fine2(u, v);
+    };
   }
   const w = WOOD[kind];
   const slow = tileNoise(2, 4, w.seed);
@@ -103,7 +126,7 @@ function canvasFor(kind: TextureKind): HTMLCanvasElement {
   const ctx = c.getContext('2d')!;
   const img = ctx.createImageData(SIZE, SIZE);
   const f = shader(kind);
-  const wood = kind in WOOD;
+  const wood = kind in WOOD && kind !== 'paintedPly';
   for (let y = 0; y < SIZE; y++)
     for (let x = 0; x < SIZE; x++) {
       const v = Math.max(0, Math.min(1, f(x / SIZE, y / SIZE)));

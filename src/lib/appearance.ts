@@ -10,12 +10,15 @@
 import type { AssemblyDoc, Component, Doc, FaceSig, Id, Project } from './doc';
 import { faceScore } from './frames';
 
-export type TextureKind = 'oak' | 'walnut' | 'fine' | 'pine' | 'plywood' | 'brushed' | 'drywall';
+export type TextureKind = 'oak' | 'walnut' | 'fine' | 'pine' | 'plywood' | 'paintedPly' | 'brushed' | 'drywall' | 'granite' | 'blackGranite';
+
+export const APPEARANCE_GROUPS = ['Wood', 'Painted', 'Metal', 'Stone', 'Wall', 'Generic'] as const;
+export type AppearanceGroup = (typeof APPEARANCE_GROUPS)[number];
 
 export interface AppearanceDef {
   id: string;
   name: string;
-  group: 'Wood' | 'Painted' | 'Metal' | 'Wall';
+  group: AppearanceGroup;
   /** Colour when none is chosen. */
   color: string;
   texture?: TextureKind;
@@ -38,9 +41,13 @@ export const APPEARANCES: AppearanceDef[] = [
   { id: 'plywood', name: 'Plywood', group: 'Wood', color: '#e3c99a', texture: 'plywood', tile: 600, roughness: 0.78, metalness: 0, grain: true },
   { id: 'painted', name: 'Painted (satin)', group: 'Painted', color: '#f4f2ec', tile: 100, roughness: 0.45, metalness: 0, paint: true },
   { id: 'paintedGloss', name: 'Painted (gloss)', group: 'Painted', color: '#f4f2ec', tile: 100, roughness: 0.12, metalness: 0, paint: true },
+  { id: 'paintedPlywood', name: 'Painted Plywood', group: 'Painted', color: '#f4f2ec', texture: 'paintedPly', tile: 600, roughness: 0.5, metalness: 0, paint: true, grain: true },
   { id: 'brushedSteel', name: 'Brushed Steel', group: 'Metal', color: '#c9ccd1', texture: 'brushed', tile: 140, roughness: 0.38, metalness: 0.92, grain: true },
   { id: 'chrome', name: 'Chrome (mirror)', group: 'Metal', color: '#ffffff', tile: 100, roughness: 0.02, metalness: 1 },
+  { id: 'granite', name: 'Granite', group: 'Stone', color: '#d8d2cb', texture: 'granite', tile: 260, roughness: 0.16, metalness: 0 },
+  { id: 'blackGranite', name: 'Black Granite', group: 'Stone', color: '#a3a5ab', texture: 'blackGranite', tile: 260, roughness: 0.12, metalness: 0 },
   { id: 'drywall', name: 'Drywall', group: 'Wall', color: '#f1efe8', texture: 'drywall', tile: 220, roughness: 0.96, metalness: 0, paint: true },
+  { id: 'generic', name: 'Generic (any color)', group: 'Generic', color: '#9fb4c7', tile: 100, roughness: 0.6, metalness: 0, paint: true },
 ];
 
 /** Wall and trim paint colours offered for painted finishes and drywall. */
