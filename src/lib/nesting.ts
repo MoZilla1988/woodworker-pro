@@ -106,7 +106,9 @@ export interface NestGroup {
 
 export const groupKey = (material: string, thickness: number): string => `${material}|${Math.round(thickness * 10) / 10}`;
 
-export const rowKey = (r: Pick<BomRow, 'docId' | 'configId'>): string => `${r.docId}:${r.configId ?? ''}`;
+/** One key per cut list row; the boards of a multibody part each get their own. */
+export const rowKey = (r: Pick<BomRow, 'docId' | 'configId'> & Partial<Pick<BomRow, 'body' | 'length' | 'width'>>): string =>
+  `${r.docId}:${r.configId ?? ''}${r.body ? `:${Math.round((r.length ?? 0) * 100)}x${Math.round((r.width ?? 0) * 100)}` : ''}`;
 
 const EPS = 1e-6;
 
@@ -246,7 +248,7 @@ export function nestCutList(rows: BomRow[], settings: NestSettings): NestGroup[]
     const key = groupKey(r.material, r.thickness);
     let g = groups.get(key);
     if (!g) groups.set(key, (g = { material: r.material, thickness: Math.round(r.thickness * 10) / 10, parts: [] }));
-    g.parts.push({ key: rowKey(r), item: r.item, name: r.name, length: r.length, width: r.width, qty: r.qty });
+    g.parts.push({ key: rowKey(r), item: r.item, name: r.body && r.description ? `${r.name}: ${r.description}` : r.name, length: r.length, width: r.width, qty: r.qty });
   }
   return [...groups.entries()]
     .sort(([, a], [, b]) => a.material.localeCompare(b.material) || b.thickness - a.thickness)

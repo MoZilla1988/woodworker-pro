@@ -1,6 +1,7 @@
 // The CommandManager: the tabbed toolbar across the top (Features, Sketch,
 // Assembly, Drawing, Evaluate), laid out like SolidWorks.
 
+import { saveBodies } from '../app/bodyActions';
 import { exitSketch, sketchTool, startFeature } from '../app/actions';
 import { startAppearance } from '../app/appearanceActions';
 import { startMate } from '../app/assemblyActions';
@@ -69,6 +70,7 @@ function featureGroups(): Group[] {
       { icon: 'plane', label: 'Reference Geometry: Plane', title: 'Plane: a new plane at a distance from a plane or face, to sketch on', run: feat('plane'), active: on('plane') },
       { icon: 'coordSys', label: 'Coordinate System', title: 'Coordinate System: a reference origin and axes, for mass properties and measuring', run: feat('coordSys'), active: on('coordSys') },
     ],
+    [{ icon: 'part', label: 'Save Bodies', title: 'Save Bodies: turn each solid body of this multibody part into its own part, put together in a new assembly', run: saveBodies, big: true },],
     [
       { icon: 'rib', label: 'Rib', title: 'Rib: a thin bracing wall grown from one sketched line until it meets the part', run: feat('rib'), active: on('rib') },
       { icon: 'draft', label: 'Draft', title: 'Draft: lean faces by an angle from a neutral plane (tapered legs, mould release)', run: feat('draft'), active: on('draft') },

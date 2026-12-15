@@ -368,7 +368,7 @@ export function tableLayout(project: Project, t: BomTable, getBuilt: GetBuilt, u
   }
   const cols: TableLayout['cols'] = [
     { title: 'ITEM NO.', w: 16, get: (r) => String(r.item) },
-    { title: 'PART NAME', w: 46, get: (r) => (r.weld ? `${r.name}: ${r.description}` : r.name) },
+    { title: 'PART NAME', w: 46, get: (r) => (r.weld || (r.body && r.description) ? `${r.name}: ${r.description}` : r.name) },
   ];
   if (t.cutList)
     cols.push(

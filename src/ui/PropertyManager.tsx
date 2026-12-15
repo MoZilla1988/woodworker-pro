@@ -153,6 +153,11 @@ function FeatureForm({ cmd, unit }: { cmd: Extract<Command, { t: 'feature' }>; u
               </label>
             )}
             {d.end !== 'throughAll' && !d.linkThickness && <NumInput label="Depth (D1)" value={d.depth} unit={unit} min={0.01} onChange={(v) => set({ depth: v })} autoFocus />}
+            {d.op === 'boss' && part?.features.some((f) => f.id !== d.id && f.type !== 'sketch' && f.type !== 'plane') && (
+              <label className="check" title="On: the new material joins the body it touches. Off: it stays a separate body, so one part can hold several boards, each on its own line of the cut list.">
+                <input type="checkbox" aria-label="Merge result" checked={d.merge !== false} onChange={(e) => set({ merge: e.target.checked ? undefined : false })} /> Merge result
+              </label>
+            )}
             <label className="check">
               <input type="checkbox" checked={!!d.draft} onChange={(e) => set({ draft: e.target.checked ? 3 : undefined })} /> Draft On/Off
             </label>

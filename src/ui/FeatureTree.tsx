@@ -285,6 +285,20 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
           ))}
         </select>
       </div>
+      {!isWeldment(part) && !!built?.bodies?.length && (
+        <>
+          <Row
+            icon="folder"
+            depth={1}
+            testId="Solid Bodies"
+            label={`Solid Bodies(${built.bodies.length})`}
+            expand={!!open.bodies}
+            onExpand={() => setOpen({ ...open, bodies: !open.bodies })}
+            onClick={(e) => (e.stopPropagation(), setOpen({ ...open, bodies: !open.bodies }))}
+          />
+          {open.bodies && built.bodies.map((b, i) => <Row key={i} icon="part" depth={2} testId={`body:${i}`} label={b.name ?? `Body${i + 1}`} onClick={(e) => e.stopPropagation()} />)}
+        </>
+      )}
       {isWeldment(part) && <Row icon="cutlist" depth={1} testId="Cut list" label={`Cut list(${weldCutCount(part)})`} onDoubleClick={() => setState({ dialog: 'weldCutList' })} onClick={(e) => (e.stopPropagation(), !getState().cmd && !getState().sketch && setState({ dialog: 'weldCutList' }))} />}
       {STD.map(([which, name]) => (
         <Row
