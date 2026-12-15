@@ -924,7 +924,9 @@ function nameBodies(ctx: Ctx, feats: Feature[], bodies: BodyInfo[] | undefined):
         try {
           const [tmin, tmax] = t.shape.boundingBox.bounds;
           if (apart(b.bbox, { min: [...tmin] as Vec3, max: [...tmax] as Vec3 })) continue;
-          if (k.measureVolume(t.shape.intersect(solids[i])) > 1e-6) return { ...b, name: f.name, featureId: f.id };
+          const shared = k.measureVolume(t.shape.intersect(solids[i]));
+          // A boss kept as its own body (Merge result off) names only that body, not a board it merely crosses.
+          if (t.merge === false ? shared > 1e-6 && shared >= b.volume * 0.999 : shared > 1e-6) return { ...b, name: f.name, featureId: f.id };
         } catch {
           // not this one
         }

@@ -66,6 +66,14 @@ describe('multibody parts', () => {
     expect(rows[1].description).toBe('Side');
   });
 
+  it('names two crossing boards after their own features', () => {
+    let p = fresh();
+    p = board(p, 0, 0, 600, 19, 300);
+    p = board(p, 200, -150, 19, 400, 300, false); // crosses the first board
+    const b = buildPart(p);
+    expect(b.bodies!.map((x) => x.name)).toEqual(['Boss-Extrude1', 'Boss-Extrude2']);
+  });
+
   it('counts bodies of the same size on one line, and bodies that do not touch stay apart anyway', () => {
     let p = fresh();
     p = board(p, 0, 0, 19, 300, 400);
