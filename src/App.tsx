@@ -14,6 +14,7 @@ import { Dialogs } from './ui/Dialogs';
 import { DrawingSelection } from './ui/DrawingPanels';
 import { DrawingSheet } from './ui/DrawingSheet';
 import { FeatureTree } from './ui/FeatureTree';
+import { ManagerSplitter, useManagerWidth } from './ui/ManagerSplitter';
 import { Icon } from './ui/icons';
 import { DocTabs, MenuBar, StatusBar } from './ui/MenuBar';
 import { ProjectDialogs } from './ui/ProjectUI';
@@ -120,6 +121,7 @@ export default function App() {
       });
   }, []);
 
+  const [managerWidth, setManagerWidth] = useManagerWidth();
   const tabs: [typeof leftTab, string, string][] = [
     ['tree', 'tree', 'FeatureManager design tree'],
     ['pm', 'pm', 'PropertyManager'],
@@ -132,7 +134,7 @@ export default function App() {
       <CommandManager />
       <DocTabs />
       <div className="main">
-        <aside className="manager">
+        <aside className="manager" style={{ width: managerWidth }}>
           <div className="manager-tabs" role="tablist">
             {tabs.map(([id, icon, title]) => (
               <button key={id} role="tab" aria-selected={leftTab === id} aria-label={title} title={title} className={leftTab === id ? 'on' : ''} onClick={() => setState({ leftTab: id })}>
@@ -146,6 +148,7 @@ export default function App() {
             {leftTab === 'config' && <ConfigManager />}
           </div>
         </aside>
+        <ManagerSplitter width={managerWidth} onChange={setManagerWidth} />
         <div className="graphics">
           {doc?.kind === 'drawing' ? <DrawingSheet key={active} /> : <Viewport />}
           {/* The flyout FeatureManager tree: while a PropertyManager covers the tree, it shows here so planes, sketches and features can still be picked. */}
