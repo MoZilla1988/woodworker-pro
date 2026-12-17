@@ -538,22 +538,19 @@ function MateForm({ cmd, unit }: { cmd: Extract<Command, { t: 'mate' }>; unit: U
               </button>
             ))}
           </div>
-          {cmd.type && MATE_SPECS[cmd.type].group === g.id && (
+          {cmd.type && MATE_SPECS[cmd.type].group === g.id && <MateOptions cmd={cmd} unit={unit} />}
+          {/* Mate alignment is always there under Standard Mates (as before), and under the group of the mate in use. */}
+          {(cmd.type ? MATE_SPECS[cmd.type].group === g.id && ALIGNABLE.includes(cmd.type) : g.id === 'standard') && (
             <>
-              <MateOptions cmd={cmd} unit={unit} />
-              {ALIGNABLE.includes(cmd.type) && (
-                <>
-                  <span className="pm-label">Mate alignment</span>
-                  <div className="pm-seg">
-                    <button className={cmd.aligned ? 'on' : ''} onClick={() => setMateDraft({ aligned: true })}>
-                      Aligned
-                    </button>
-                    <button className={!cmd.aligned ? 'on' : ''} onClick={() => setMateDraft({ aligned: false })}>
-                      Anti-Aligned
-                    </button>
-                  </div>
-                </>
-              )}
+              <span className="pm-label">Mate alignment</span>
+              <div className="pm-seg">
+                <button className={cmd.aligned ? 'on' : ''} onClick={() => setMateDraft({ aligned: true })}>
+                  Aligned
+                </button>
+                <button className={!cmd.aligned ? 'on' : ''} onClick={() => setMateDraft({ aligned: false })}>
+                  Anti-Aligned
+                </button>
+              </div>
             </>
           )}
         </Section>

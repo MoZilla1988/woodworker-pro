@@ -1,6 +1,7 @@
 // Routes a click in the 3D view (or on the feature tree) to whatever is
 // waiting for it: the open PropertyManager's selection box, or plain selection.
 
+import { picksOf } from '../lib/mateSpecs';
 import { featureName, findAssembly, newId, type EdgeSig, type FaceSig, type Feature, type Id, type PlaneRef } from '../lib/doc';
 import { frameFor, to2 } from '../lib/frames';
 import { poseApply, poseInverse, resolvePath } from '../lib/assembly';
@@ -272,6 +273,13 @@ export function commandMarks(): Sel[] {
   const cmd = s.cmd;
   const path = s.context?.path ?? [];
   if (cmd?.t === 'mate') return cmd.picks.map((p) => ({ k: 'geo', path: p.path, ref: p.ref }));
+  if (!cmd) {
+    // A mate selected in the tree lights up the faces and edges it ties together.
+    const asm = findAssembly(s.project, s.context?.asmId ?? s.active);
+    const ids = s.sel.flatMap((x) => (x.k === 'mate' ? [x.id] : []));
+    if (!asm || !ids.length) return [];
+    return asm.mates.filter((m) => ids.includes(m.id)).flatMap((m) => picksOf(m).map((p): Sel => ({ k: 'geo', path: p.path, ref: p.ref })));
+  }
   if (cmd?.t === 'measure') return cmd.picks;
   if (cmd?.t === 'appearance') return appearanceMarks();
   if (cmd?.t !== 'feature') return [];
