@@ -506,6 +506,36 @@ function middleOf(g1: Geo, g2: Geo | null): { mid: Geo; span: number } {
   return { mid: { t: 'point', p }, span: len(delta) };
 }
 
+/**
+ * The flat face on the far side of a part from `ref`: parallel to it and looking the other way.
+ * (A panel's other side.) Null when `ref` is not a flat face or the part has no such face.
+ */
+export function oppositeFace(built: BuiltPart | null, ref: GeoRef): GeoRef | null {
+  if (!built || ref.t !== 'face') return null;
+  const i = bestMatch(built.faces, (f) => faceScore(ref.sig, f.sig));
+  const from = i < 0 ? null : built.faces[i].sig;
+  if (from?.kind !== 'plane') return null;
+  let best: (typeof built.faces)[number]['sig'] | null = null;
+  for (const f of built.faces) {
+    if (f.sig.kind !== 'plane' || dot(f.sig.n, from.n) > -1 + 1e-6) continue;
+    // The outermost one, if the part steps in and out.
+    if (!best || dot(f.sig.p, from.n) < dot(best.p, from.n)) best = f.sig;
+  }
+  return best ? { t: 'face', sig: best } : null;
+}
+
+/**
+ * Width mate helper: two faces on different components that look the same way cannot be the two sides of an
+ * opening, so one of them is the back of its panel (the inside face was hidden). Returns which pick (0 or 1)
+ * looks away from the other component, or null when the two already look at each other.
+ */
+export function widthFaceLookingAway(a: Geo, b: Geo): 0 | 1 | null {
+  if (a.t !== 'plane' || b.t !== 'plane' || dot(a.n, b.n) < 0.999) return null;
+  const toB = dot(sub(b.p, a.p), a.n);
+  if (Math.abs(toB) < 1e-6) return null;
+  return toB > 0 ? 1 : 0;
+}
+
 /** The ends on each side of a mate. A side is one rigid thing the solver can move. */
 export function mateSides(m: Mate): { A: MateEnd[]; B: MateEnd[] } {
   if (m.type === 'width' || m.type === 'hinge') return { A: m.a2 ? [m.a, m.a2] : [m.a], B: m.b2 ? [m.b, m.b2] : [m.b] };

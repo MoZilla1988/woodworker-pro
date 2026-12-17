@@ -1,7 +1,7 @@
 // The Advanced and Mechanical mates on real solids: Width, Symmetric, Lock, limits, Profile Center,
 // Hinge, Slot and the motion mates (Gear, Rack Pinion, Screw, Linear Coupler).
 import { beforeAll, describe, expect, it } from 'vitest';
-import { mateEndGeo, mateLabel, mateName, solveAssembly, type GetBuilt } from './assembly';
+import { mateEndGeo, mateLabel, mateName, oppositeFace, solveAssembly, widthFaceLookingAway, type GetBuilt } from './assembly';
 import { buildPart, type BuiltPart } from './build';
 import { newAssembly, newPart, newProject, type AssemblyDoc, type Component, type EdgeSig, type FaceSig, type Feature, type GeoRef, type Mate, type MateEnd, type PartDoc, type Project } from './doc';
 import { checkPick, endsFromPicks, MATE_GROUPS, MATE_SPECS, picksOf } from './mateSpecs';
@@ -142,6 +142,21 @@ describe('Width mate', () => {
     const out = solveAssembly(project, asmOf(project, [comp('r', rail, [0, 0, 0], true), comp('f', frame, [900, 7, 9])], [m]), getBuilt);
     expect(out.status.w).toBe('ok');
     expect(out.components[1].pos).toEqual([-150, 7, 9]);
+  });
+});
+
+describe('Width mate picks', () => {
+  it('finds the other side of a panel, and which of two same-way faces is the outside one', () => {
+    const project = newProject();
+    const panel = block(project, 'panel', 18, 500, 400);
+    const other = oppositeFace(getBuilt(panel), { t: 'face', sig: face(panel, [1, 0, 0]) });
+    expect(other?.t === 'face' && other.sig.n[0]).toBe(-1);
+    expect(oppositeFace(getBuilt(panel), { t: 'origin' })).toBeNull();
+    // Left panel's right face (inside) and right panel's right face (outside): the second one looks away.
+    expect(widthFaceLookingAway({ t: 'plane', p: [18, 0, 0], n: [1, 0, 0] }, { t: 'plane', p: [436, 0, 0], n: [1, 0, 0] })).toBe(1);
+    expect(widthFaceLookingAway({ t: 'plane', p: [0, 0, 0], n: [-1, 0, 0] }, { t: 'plane', p: [418, 0, 0], n: [-1, 0, 0] })).toBe(0);
+    // Faces that look at each other are left alone.
+    expect(widthFaceLookingAway({ t: 'plane', p: [18, 0, 0], n: [1, 0, 0] }, { t: 'plane', p: [418, 0, 0], n: [-1, 0, 0] })).toBeNull();
   });
 });
 

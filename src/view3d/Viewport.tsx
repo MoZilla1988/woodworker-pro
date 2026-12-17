@@ -142,7 +142,7 @@ export function Viewport() {
   const shownRef = useRef(shown);
   shownRef.current = shown;
   const doc = findDoc(project, active);
-  const marks = useMemo(() => commandMarks(), [cmd, state.context]); // eslint-disable-line react-hooks/exhaustive-deps
+  const marks = useMemo(() => commandMarks(), [cmd, state.context, state.sel, project]); // eslint-disable-line react-hooks/exhaustive-deps
   const drag = useRef<
     | null
     | { mode: 'orbit' | 'pan' | 'click' | 'sketch' | 'handle'; x: number; y: number; moved: boolean; hit: Hit | null; button: number }
