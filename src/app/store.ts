@@ -88,7 +88,7 @@ export type Command =
   | { t: 'sketchPlane'; tool: SketchTool; then?: FeatureKind }
   /** A feature's PropertyManager. `slot` is the selection box that clicks fill. */
   | { t: 'feature'; draft: Feature; isNew: boolean; slot: string }
-  | { t: 'mate'; picks: MateEnd[]; type: MateType | null; value: number; aligned: boolean; editing?: Id; opts: MateOpts }
+  | { t: 'mate'; picks: MateEnd[]; type: MateType | null; value: number; aligned: boolean; editing?: Id; opts: MateOpts; /** Width: the faces as they were clicked, in any order, until they sort into `picks`. */ loose?: MateEnd[] }
   | { t: 'insert' }
   /** Joinery: two parts picked, a joint from the library and its sizes. */
   | { t: 'joint'; picks: Id[][]; kind: JointKind; params: JointParams; flip: boolean; editing?: Id }
