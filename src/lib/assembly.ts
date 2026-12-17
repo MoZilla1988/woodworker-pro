@@ -15,6 +15,7 @@ import {
   type Project,
 } from './doc';
 import { bestMatch, edgeScore, faceScore, STD_FRAMES } from './frames';
+import { MATE_SPECS, mateComponents } from './mateSpecs';
 import { add, cross, dot, len, normalize, qAboutAxisToward, qFromUnitVectors, qMul, qNormalize, qRotate, scale, sub, type Quat, type Vec3 } from './quat';
 
 export interface Pose {
@@ -477,6 +478,258 @@ export function mateError(type: MateType, a: Geo, b: Geo, value: number, aligned
   return slideErr + turnErr * 100;
 }
 
+// ---------------------------------------------------------------- mates with more than two selections
+
+const clamp = (x: number, lo: number, hi: number) => Math.max(Math.min(lo, hi), Math.min(Math.max(lo, hi), x));
+const dirOfGeo = (g: Geo): Vec3 | null => (g.t === 'plane' ? g.n : g.t === 'line' ? g.d : null);
+
+/** The mirror image of a face, edge or point in a plane. */
+export function mirrorGeo(g: Geo, plane: Extract<Geo, { t: 'plane' }>): Geo {
+  const pt = (p: Vec3): Vec3 => sub(p, scale(plane.n, 2 * dot(sub(p, plane.p), plane.n)));
+  const dir = (d: Vec3): Vec3 => sub(d, scale(plane.n, 2 * dot(d, plane.n)));
+  if (g.t === 'plane') return { t: 'plane', p: pt(g.p), n: dir(g.n) };
+  if (g.t === 'line') return { t: 'line', p: pt(g.p), d: dir(g.d), r: g.r };
+  return { t: 'point', p: pt(g.p) };
+}
+
+/** The thing halfway between two faces, two edges or two points, and how far apart they are. */
+function middleOf(g1: Geo, g2: Geo | null): { mid: Geo; span: number } {
+  if (!g2 || g1.t !== g2.t) return { mid: g1, span: g1.t === 'line' && g1.r ? g1.r * 2 : 0 };
+  const p = scale(add(g1.p, g2.p), 0.5);
+  const delta = sub(g2.p, g1.p);
+  if (g1.t === 'plane' && g2.t === 'plane') {
+    // Faces that look at each other (or away from each other) share one line of sight; use the first face's.
+    const n = normalize(dot(g1.n, g2.n) < 0 ? sub(g1.n, g2.n) : add(g1.n, g2.n));
+    return { mid: { t: 'plane', p, n }, span: Math.abs(dot(delta, n)) };
+  }
+  if (g1.t === 'line') return { mid: { t: 'line', p, d: g1.d }, span: len(sub(delta, scale(g1.d, dot(delta, g1.d)))) };
+  return { mid: { t: 'point', p }, span: len(delta) };
+}
+
+/** The ends on each side of a mate. A side is one rigid thing the solver can move. */
+export function mateSides(m: Mate): { A: MateEnd[]; B: MateEnd[] } {
+  if (m.type === 'width' || m.type === 'hinge') return { A: m.a2 ? [m.a, m.a2] : [m.a], B: m.b2 ? [m.b, m.b2] : [m.b] };
+  if (m.type === 'slot') return { A: [m.a], B: m.b2 ? [m.b, m.b2] : [m.b] };
+  return { A: [m.a], B: [m.b] };
+}
+
+/** Which side of the mate component `id` carries whole (so the solver may move it), if any. */
+function sideOf(m: Mate, id: Id): 'A' | 'B' | null {
+  const { A, B } = mateSides(m);
+  const all = (ends: MateEnd[]) => ends.every((e) => e.path[0] === id);
+  const none = (ends: MateEnd[]) => ends.every((e) => e.path[0] !== id);
+  if (all(A) && none(B)) return 'A';
+  if (all(B) && none(A)) return 'B';
+  return null;
+}
+
+interface Pair {
+  a: Geo;
+  b: Geo;
+  type: MateType;
+  aligned: boolean;
+}
+
+/**
+ * Width, Symmetric and Slot come down to "this must sit on that". `a` belongs to side A and `b` to side B.
+ * `mover` is the side being moved: what is worked out from several selections must ride along with it.
+ */
+function derivedPair(m: Mate, g: (e: MateEnd) => Geo | null, mover: 'A' | 'B' | null): Pair | null {
+  const a = g(m.a);
+  const b = g(m.b);
+  if (!a || !b) return null;
+  if (m.type === 'symmetric') {
+    const plane = m.a2 ? g(m.a2) : null;
+    if (plane?.t !== 'plane' || !m.a2) return null;
+    const planeOn = m.a2.path[0];
+    // Mirror the side that moves only when the plane moves with it; otherwise mirror the side that stays.
+    const mirrorA = mover === 'A' ? planeOn === m.a.path[0] : mover === 'B' ? planeOn !== m.b.path[0] : false;
+    return mirrorA ? { a: mirrorGeo(a, plane), b, type: 'coincident', aligned: true } : { a, b: mirrorGeo(b, plane), type: 'coincident', aligned: true };
+  }
+  if (m.type === 'width') {
+    const w2 = m.a2 ? g(m.a2) : null;
+    if (a.t !== 'plane' || w2?.t !== 'plane') return null;
+    const t2 = m.b2 ? g(m.b2) : null;
+    if (m.b2 && !t2) return null;
+    const across = middleOf(a, w2).mid as Extract<Geo, { t: 'plane' }>;
+    let e = across.n;
+    let width = dot(sub(w2.p, a.p), e);
+    if (width < 0) {
+      e = scale(e, -1);
+      width = -width;
+    }
+    const { mid: tab, span } = middleOf(b, t2);
+    const cur = dot(sub(tab.p, a.p), e);
+    const how = m.constraint ?? 'centered';
+    const room = width >= span ? clamp(cur, span / 2, width - span / 2) : width / 2;
+    const at = how === 'percent' ? (width * (m.value ?? 50)) / 100 : how === 'dimension' ? (m.value ?? 0) + span / 2 : how === 'free' ? room : width / 2;
+    const slack = how === 'free' && Math.abs(room - cur) < 1e-9;
+    return { a: { t: 'plane', p: add(a.p, scale(e, at)), n: e }, b: tab, type: slack ? 'parallel' : 'coincident', aligned: tab.t === 'plane' ? dot(tab.n, e) > 0 : false };
+  }
+  if (m.type === 'slot') {
+    const s2 = m.b2 ? g(m.b2) : null;
+    if (b.t !== 'line' || s2?.t !== 'line' || a.t === 'plane') return null;
+    const delta = sub(s2.p, b.p);
+    const along = sub(delta, scale(b.d, dot(delta, b.d)));
+    const length = len(along);
+    const e = length > 1e-9 ? normalize(along) : perpTo(b.d)[0];
+    const cur = dot(sub(a.p, b.p), e);
+    const how = m.constraint ?? 'free';
+    const at = how === 'percent' ? (length * (m.value ?? 50)) / 100 : how === 'dimension' ? (m.value ?? 0) : how === 'centered' ? length / 2 : clamp(cur, 0, length);
+    return { a, b: { t: 'line', p: add(b.p, scale(e, at)), d: b.d }, type: 'concentric', aligned: false };
+  }
+  return null;
+}
+
+/** The gap between two things the way a Distance mate counts it (faces: signed along the second face's normal). */
+function gapBetween(a: Geo, b: Geo): number {
+  const want = sub(a.p, b.p);
+  if (a.t === 'plane' && b.t === 'plane') return dot(want, b.n);
+  if (a.t === 'point' && b.t === 'point') return len(want);
+  const plane = a.t === 'plane' ? a : b.t === 'plane' ? b : null;
+  if (plane) return Math.abs(dot(want, plane.n));
+  const line = (a.t === 'line' ? a : b) as Extract<Geo, { t: 'line' }>;
+  return len(sub(want, scale(line.d, dot(want, line.d))));
+}
+
+const angleBetween = (a: Geo, b: Geo): number | null => {
+  const da = dirOfGeo(a);
+  const db = dirOfGeo(b);
+  return da && db ? (Math.acos(Math.max(-1, Math.min(1, dot(da, db)))) * 180) / Math.PI : null;
+};
+
+/** The distance a Limit Distance mate settles on: where it is now, pulled back inside the range. */
+function limitedGap(m: Mate, a: Geo, b: Geo): { cur: number; want: number } {
+  const cur = gapBetween(a, b);
+  const lo = m.min ?? 0;
+  const hi = m.max ?? lo;
+  // Faces that look the same way can sit on either side of each other: stay on the side they are on.
+  if (a.t === 'plane' && b.t === 'plane' && m.aligned) return { cur, want: Math.sign(cur || 1) * clamp(Math.abs(cur), lo, hi) };
+  return { cur, want: clamp(cur, lo, hi) };
+}
+
+// ---------------------------------------------------------------- motion mates (gear, rack pinion, screw, coupler)
+
+type Line = Extract<Geo, { t: 'line' }>;
+const TAU = Math.PI * 2;
+const wrap = (x: number) => x - TAU * Math.round(x / TAU);
+
+/** How far a component has turned about a line (radians) since `ref`. */
+function turned(g: Line, cur: Pose, ref: Pose): number {
+  const dq = qMul(cur.quat, [-ref.quat[0], -ref.quat[1], -ref.quat[2], ref.quat[3]]);
+  return wrap(2 * Math.atan2(dot([dq[0], dq[1], dq[2]], g.d), dq[3]));
+}
+
+/** How far a component has slid along a line (mm) since `ref`. */
+function slid(g: Line, cur: Pose, ref: Pose): number {
+  const local = poseApply(poseInverse(cur), g.p);
+  return dot(sub(g.p, poseApply(ref, local)), g.d);
+}
+
+type Motion = 'rot' | 'lin';
+
+/** The motion mates as "ka x motion of a = kb x motion of b". */
+function coupling(m: Mate, b: Line): { A: Motion; B: Motion; ka: number; kb: number } | null {
+  const sign = m.reverse ? -1 : 1;
+  const [ra, rb] = m.ratio ?? [1, 1];
+  if (m.type === 'gear') return { A: 'rot', B: 'rot', ka: ra || 1, kb: -sign * (rb || 1) };
+  if (m.type === 'rackPinion') return { A: 'lin', B: 'rot', ka: 1, kb: (sign * (m.value ?? (b.r ?? 10) * 2)) / 2 };
+  if (m.type === 'linearCoupler') return { A: 'lin', B: 'lin', ka: 1 / (ra || 1), kb: sign / (rb || 1) };
+  return null;
+}
+
+/**
+ * How far the `own` side must still turn (radians) or slide (mm) for a motion mate to hold, given where the
+ * other side is. A full turn of a gear looks the same as none, so the nearest fitting position is taken.
+ */
+function couplingStep(m: Mate, own: 'A' | 'B', ga: Line, gb: Line, pa: Pose, pb: Pose): { kind: Motion; delta: number; g: Line } | null {
+  if (!m.ref) return null;
+  if (m.type === 'screw') {
+    const d = ga.d;
+    const gb2: Line = { ...gb, d: nearer(gb.d, d) };
+    const turn = turned(ga, pa, m.ref.a) - turned(gb2, pb, m.ref.b);
+    const xa = slid(ga, pa, m.ref.a);
+    const xb = slid(gb2, pb, m.ref.b);
+    const pitch = (m.reverse ? -1 : 1) * (m.value ?? 1);
+    // Travel = pitch for every full turn; pick the whole number of turns nearest to where it is now.
+    const k = pitch ? Math.round(((xa - xb) / pitch) - turn / TAU) : 0;
+    const travel = pitch * (turn / TAU + k);
+    return own === 'A' ? { kind: 'lin', delta: xb + travel - xa, g: ga } : { kind: 'lin', delta: xa - travel - xb, g: gb2 };
+  }
+  const c = coupling(m, gb);
+  if (!c) return null;
+  const measure = (kind: Motion, g: Line, p: Pose, ref: Pose) => (kind === 'rot' ? turned(g, p, ref) : slid(g, p, ref));
+  const ma = measure(c.A, ga, pa, m.ref.a);
+  const mb = measure(c.B, gb, pb, m.ref.b);
+  const [kind, cur, other, otherKind, kOwn, kOther, g] = own === 'A' ? ([c.A, ma, mb, c.B, c.ka, c.kb, ga] as const) : ([c.B, mb, ma, c.A, c.kb, c.ka, gb] as const);
+  const want = (turns: number) => (kOther * (other + (otherKind === 'rot' ? TAU * turns : 0))) / kOwn;
+  if (kind === 'lin') {
+    const turns = otherKind === 'rot' ? Math.round(((cur * kOwn) / kOther - other) / TAU) : 0;
+    return { kind, delta: want(turns) - cur, g };
+  }
+  let best = wrap(want(0) - cur);
+  if (otherKind === 'rot') for (let t = -12; t <= 12; t++) if (Math.abs(wrap(want(t) - cur)) < Math.abs(best)) best = wrap(want(t) - cur);
+  return { kind, delta: best, g };
+}
+
+const isCoupling = (t: MateType) => t === 'gear' || t === 'rackPinion' || t === 'screw' || t === 'linearCoupler';
+/** Mates that leave room to move are solved after the ones that pin things down. */
+const solveRank = (m: Mate) => (isCoupling(m.type) ? 2 : m.type === 'limitDistance' || m.type === 'limitAngle' || (m.constraint === 'free' && (m.type === 'width' || m.type === 'slot')) ? 1 : 0);
+
+const poseGap = (a: Pose, b: Pose) => len(sub(a.pos, b.pos)) + (1 - Math.abs(a.quat[0] * b.quat[0] + a.quat[1] * b.quat[1] + a.quat[2] * b.quat[2] + a.quat[3] * b.quat[3])) * 1000;
+
+/** How far any mate is from holding, or null when something it was attached to is gone. */
+export function mateResidual(m: Mate, g: (e: MateEnd) => Geo | null, poseOf: (id: Id) => Pose | undefined): number | null {
+  const a = g(m.a);
+  const b = g(m.b);
+  if (!a || !b) return null;
+  const aligned = !!m.aligned;
+  switch (m.type) {
+    case 'width':
+    case 'symmetric':
+    case 'slot': {
+      const p = derivedPair(m, g, null);
+      return p ? mateError(p.type, p.a, p.b, 0, p.aligned) : null;
+    }
+    case 'hinge': {
+      const a2 = m.a2 ? g(m.a2) : null;
+      const b2 = m.b2 ? g(m.b2) : null;
+      return a2 && b2 ? mateError('concentric', a, b, 0, false) + mateError('coincident', a2, b2, 0, aligned) : null;
+    }
+    case 'profileCenter': {
+      const n = dirOfGeo(b);
+      const off = sub(a.p, b.p);
+      const sideways = n ? len(sub(off, scale(n, dot(off, n)))) : len(off);
+      return (a.t === 'plane' && b.t === 'plane' ? mateError('distance', a, b, m.value ?? 0, aligned) : mateError('concentric', a, b, 0, false)) + sideways;
+    }
+    case 'limitDistance':
+      return mateError('distance', a, b, Math.abs(limitedGap(m, a, b).want), aligned);
+    case 'limitAngle': {
+      const cur = angleBetween(a, b);
+      return cur === null ? 0 : Math.abs(clamp(cur, m.min ?? 0, m.max ?? m.min ?? 0) - cur) * (Math.PI / 180) * 100;
+    }
+    case 'lock': {
+      const pa = poseOf(m.a.path[0]);
+      const pb = poseOf(m.b.path[0]);
+      if (!pa || !pb || !m.ref) return 0;
+      return poseGap(pa, poseMul(pb, poseMul(poseInverse(m.ref.b), m.ref.a)));
+    }
+    case 'gear':
+    case 'rackPinion':
+    case 'screw':
+    case 'linearCoupler': {
+      const pa = poseOf(m.a.path[0]);
+      const pb = poseOf(m.b.path[0]);
+      if (a.t !== 'line' || b.t !== 'line' || !pa || !pb) return null;
+      const step = couplingStep(m, 'A', a, b, pa, pb);
+      const base = m.type === 'screw' ? mateError('concentric', a, b, 0, false) : 0;
+      return base + (step ? Math.abs(step.delta) * (step.kind === 'rot' ? 100 : 1) : 0);
+    }
+    default:
+      return mateError(m.type, a, b, m.value ?? 0, aligned);
+  }
+}
+
 export type MateStatus = 'ok' | 'conflict' | 'missing';
 
 export interface SolveOutcome {
@@ -488,35 +741,116 @@ export interface SolveOutcome {
  * Solve an assembly's mates. Fixed components never move. Every other
  * component starts from where it is and is moved the least needed, mate by
  * mate, so a component with few mates keeps its remaining freedom.
+ * `driver` is the component being dragged: it is solved last, so the ones mated to it follow it.
  */
-export function solveAssembly(project: Project, asm: AssemblyDoc, getBuilt: GetBuilt): SolveOutcome {
+export function solveAssembly(project: Project, asm: AssemblyDoc, getBuilt: GetBuilt, driver?: Id): SolveOutcome {
   const poses = new Map<Id, Pose>(asm.components.map((c) => [c.id, { pos: c.pos, quat: c.quat }]));
   const live = asm.mates.filter((m) => !m.suppressed);
   const fixed = new Set(asm.components.filter((c) => c.fixed).map((c) => c.id));
   const geo = (end: MateEnd) => mateEndGeo(project, asm, end, getBuilt, poses);
+  const order = driver ? [...asm.components.filter((c) => c.id !== driver), ...asm.components.filter((c) => c.id === driver)] : asm.components;
   for (let pass = 0; pass < 6; pass++) {
     let moved = 0;
-    for (const c of asm.components) {
+    for (const c of order) {
       if (fixed.has(c.id) || c.suppressed) continue;
-      const mine = live.filter((m) => (m.a.path[0] === c.id) !== (m.b.path[0] === c.id));
+      const mine = live
+        .map((m) => ({ m, side: sideOf(m, c.id) }))
+        .filter((x): x is { m: Mate; side: 'A' | 'B' } => !!x.side)
+        .sort((x, y) => solveRank(x.m) - solveRank(y.m));
       if (!mine.length) continue;
       const before = poses.get(c.id)!;
       const u: Unit = { pose: before, rot: { k: 'free' }, slide: ALL };
-      for (const m of mine) {
-        const [own, other] = m.a.path[0] === c.id ? [m.a, m.b] : [m.b, m.a];
+      /** Read something on this component where the unit is right now. */
+      const read = (end: MateEnd) => {
+        poses.set(c.id, u.pose);
+        return geo(end);
+      };
+      for (const { m, side } of mine) {
+        const [own, other] = side === 'A' ? [m.a, m.b] : [m.b, m.a];
+        const [own2, other2] = side === 'A' ? [m.a2, m.b2] : [m.b2, m.a2];
+        const aligned = !!m.aligned;
         const b = geo(other);
-        if (!b) continue;
-        applyMate(
-          u,
-          m.type,
-          () => {
-            poses.set(c.id, u.pose);
-            return geo(own);
-          },
-          b,
-          m.value ?? 0,
-          !!m.aligned,
-        );
+        switch (m.type) {
+          case 'width':
+          case 'symmetric':
+          case 'slot': {
+            const now = () => {
+              poses.set(c.id, u.pose);
+              return derivedPair(m, geo, side);
+            };
+            const first = now();
+            if (!first) break;
+            const mineOf = (p: Pair | null) => (p ? (side === 'A' ? p.a : p.b) : null);
+            applyMate(u, first.type, () => mineOf(now()), side === 'A' ? first.b : first.a, 0, first.aligned);
+            break;
+          }
+          case 'hinge': {
+            if (!b) break;
+            applyMate(u, 'concentric', () => read(own), b, 0, false);
+            const flat = other2 ? geo(other2) : null;
+            if (flat && own2) applyMate(u, 'coincident', () => read(own2), flat, 0, aligned);
+            break;
+          }
+          case 'profileCenter': {
+            if (!b) break;
+            const flat = b.t === 'plane' && read(own)?.t === 'plane';
+            applyMate(u, flat ? 'distance' : 'concentric', () => read(own), b, m.value ?? 0, aligned);
+            const a = read(own);
+            const n = dirOfGeo(b);
+            if (!a || !n) break;
+            // Slide sideways (in the face) until the two middles line up.
+            const off = sub(b.p, a.p);
+            if (flat) slideTo(u, sub(off, scale(n, dot(off, n))), perpTo(n));
+            else slideTo(u, scale(n, dot(off, n)), [n]);
+            break;
+          }
+          case 'limitDistance': {
+            if (!b) break;
+            applyMate(u, 'parallel', () => read(own), b, 0, aligned);
+            const a = read(own);
+            if (!a) break;
+            const { cur, want } = limitedGap(m, a, b);
+            if (Math.abs(want - cur) > 1e-9) applyMate(u, 'distance', () => read(own), b, a.t === 'plane' && b.t === 'plane' ? want : Math.abs(want), aligned);
+            break;
+          }
+          case 'limitAngle': {
+            const a = read(own);
+            if (!a || !b) break;
+            const cur = angleBetween(a, b);
+            if (cur === null) break;
+            const want = clamp(cur, m.min ?? 0, m.max ?? m.min ?? 0);
+            if (Math.abs(want - cur) > 1e-9) applyMate(u, 'angle', () => read(own), b, want, aligned);
+            break;
+          }
+          case 'lock': {
+            const there = poses.get(other.path[0]);
+            if (!there || !m.ref) break;
+            const [refOwn, refOther] = side === 'A' ? [m.ref.a, m.ref.b] : [m.ref.b, m.ref.a];
+            u.pose = poseMul(there, poseMul(poseInverse(refOther), refOwn));
+            u.rot = { k: 'locked' };
+            u.slide = [];
+            break;
+          }
+          case 'gear':
+          case 'rackPinion':
+          case 'screw':
+          case 'linearCoupler': {
+            if (!b) break;
+            if (m.type === 'screw') applyMate(u, 'concentric', () => read(own), b, 0, false);
+            const a = read(own);
+            const there = poses.get(other.path[0]);
+            if (a?.t !== 'line' || b.t !== 'line' || !there) break;
+            const step = side === 'A' ? couplingStep(m, 'A', a, b, u.pose, there) : couplingStep(m, 'B', b, a, there, u.pose);
+            if (!step || Math.abs(step.delta) < 1e-12) break;
+            if (step.kind === 'rot') {
+              const h = step.delta / 2;
+              turn(u, [step.g.d[0] * Math.sin(h), step.g.d[1] * Math.sin(h), step.g.d[2] * Math.sin(h), Math.cos(h)], step.g.p);
+            } else u.pose = { ...u.pose, pos: add(u.pose.pos, scale(step.g.d, step.delta)) };
+            break;
+          }
+          default:
+            if (b) applyMate(u, m.type, () => read(own), b, m.value ?? 0, aligned);
+        }
         poses.set(c.id, u.pose);
       }
       moved += len(sub(u.pose.pos, before.pos)) + len(sub(u.pose.quat.slice(0, 3) as Vec3, before.quat.slice(0, 3) as Vec3)) * 100;
@@ -526,9 +860,8 @@ export function solveAssembly(project: Project, asm: AssemblyDoc, getBuilt: GetB
   const status: Record<Id, MateStatus> = {};
   for (const m of asm.mates) {
     if (m.suppressed) continue;
-    const a = geo(m.a);
-    const b = geo(m.b);
-    status[m.id] = !a || !b ? 'missing' : mateError(m.type, a, b, m.value ?? 0, !!m.aligned) < 1e-3 ? 'ok' : 'conflict';
+    const err = mateResidual(m, geo, (id) => poses.get(id));
+    status[m.id] = err === null ? 'missing' : err < 1e-3 ? 'ok' : 'conflict';
   }
   const tidy = (x: number) => (Math.abs(x) < 1e-9 ? 0 : Math.round(x * 1e7) / 1e7);
   const components = asm.components.map((c) => {
@@ -549,11 +882,13 @@ export function suggestMate(a: Geo, b: Geo): MateType {
 
 /** Default names: Coincident1, Concentric1, Distance1 ... */
 export function mateName(asm: AssemblyDoc, type: MateType): string {
-  const base = type[0].toUpperCase() + type.slice(1);
+  const base = MATE_SPECS[type].name;
   for (let n = 1; ; n++) if (!asm.mates.some((m) => m.name === `${base}${n}`)) return `${base}${n}`;
 }
 
 export function mateLabel(project: Project, asm: AssemblyDoc, m: Mate): string {
   const labels = instanceLabels(project, asm);
-  return `${m.name} (${labels.get(m.a.path[0]) ?? '?'}, ${labels.get(m.b.path[0]) ?? '?'})`;
+  return `${m.name} (${mateComponents(m)
+    .map((id) => labels.get(id) ?? '?')
+    .join(', ')})`;
 }

@@ -13,7 +13,7 @@ import {
   type Id,
   type Mate,
   type MateEnd,
-  type MateType,
+  type MateConstraint, type MateType,
   type PartDoc,
   type PlaneRef,
   type Project,
@@ -88,7 +88,7 @@ export type Command =
   | { t: 'sketchPlane'; tool: SketchTool; then?: FeatureKind }
   /** A feature's PropertyManager. `slot` is the selection box that clicks fill. */
   | { t: 'feature'; draft: Feature; isNew: boolean; slot: string }
-  | { t: 'mate'; picks: MateEnd[]; type: MateType | null; value: number; aligned: boolean; editing?: Id }
+  | { t: 'mate'; picks: MateEnd[]; type: MateType | null; value: number; aligned: boolean; editing?: Id; opts: MateOpts }
   | { t: 'insert' }
   /** Joinery: two parts picked, a joint from the library and its sizes. */
   | { t: 'joint'; picks: Id[][]; kind: JointKind; params: JointParams; flip: boolean; editing?: Id }
@@ -259,6 +259,37 @@ export function useApp<T>(selector: (s: AppState) => T): T {
  * Re-solve the mates of every assembly (sub-assemblies first), once the kernel is there, then bring the
  * woodworking joints up to date. Mates are solved on the parts without their joints, so a tenon never moves its rail.
  */
+let solveDriver: Id | null = null;
+/** While a component is dragged it leads: the components mated to it follow, instead of it snapping back. */
+export function setSolveDriver(id: Id | null): void {
+  solveDriver = id;
+}
+
+/** The numbers and choices of the Advanced and Mechanical mates, kept while the Mate PropertyManager is open. */
+export interface MateOpts {
+  /** Limit Distance (mm). */
+  minD: number;
+  maxD: number;
+  /** Limit Angle (degrees). */
+  minA: number;
+  maxA: number;
+  /** Width and Slot. Missing = the mate's usual (Width: centered, Slot: free). */
+  constraint?: MateConstraint;
+  /** Width / Slot "Dimension" (mm) and "Percent". */
+  amount: number;
+  percent: number;
+  /** Profile Center offset (mm). */
+  offset: number;
+  /** Gear and Linear Coupler. Missing = taken from the picked round faces. */
+  ratio?: [number, number];
+  reverse: boolean;
+  /** Screw: distance per revolution (mm). */
+  pitch: number;
+  /** Rack Pinion: pinion pitch diameter (mm). Missing = the picked round face. */
+  pitchDia?: number;
+}
+export const DEFAULT_MATE_OPTS: MateOpts = { minD: 0, maxD: 50, minA: 0, maxA: 90, amount: 10, percent: 50, offset: 0, reverse: false, pitch: 2 };
+
 export function solveAll(project: Project, joints = true): { project: Project; status: Record<Id, Record<Id, MateStatus>> } {
   const status: Record<Id, Record<Id, MateStatus>> = {};
   if (!kernelReady()) return { project, status: state.mateStatus };
@@ -272,7 +303,7 @@ export function solveAll(project: Project, joints = true): { project: Project; s
       if (d?.kind === 'assembly') visit(d, depth + 1);
     }
     const fresh = cur.docs.find((x) => x.id === asm.id) as AssemblyDoc;
-    const out = solveAssembly(cur, fresh, getBuiltBase);
+    const out = solveAssembly(cur, fresh, getBuiltBase, solveDriver ?? undefined);
     status[asm.id] = out.status;
     if (out.components !== fresh.components && out.components.some((c, i) => c !== fresh.components[i])) {
       cur = { ...cur, docs: cur.docs.map((d) => (d.id === asm.id ? { ...fresh, components: out.components } : d)) };
