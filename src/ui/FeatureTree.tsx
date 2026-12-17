@@ -112,7 +112,7 @@ function Row({ icon, label, depth = 0, selected, dim, bad, onClick, onDoubleClic
     <div
       className={`tree-row${selected ? ' sel' : ''}${dim ? ' dim' : ''}${bad ? ' bad' : ''}${over ? ` drop-${over}` : ''}`}
       style={{ paddingLeft: 6 + depth * 16 }}
-      title={bad}
+      title={bad ?? (typeof label === 'string' ? label : undefined)}
       data-tree={testId}
       onClick={onClick}
       onDoubleClick={onDoubleClick}
