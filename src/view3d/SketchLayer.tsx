@@ -4,7 +4,7 @@
 import { Html, Line } from '@react-three/drei';
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { currentSketch, setSketch } from '../app/actions';
-import { offsetArgs } from '../app/sketchActions';
+import { dropOffsetHelpers, noteOffsetHelpers, offsetArgs } from '../app/sketchActions';
 import { getState, select, setState, toast, useApp, type SketchTool } from '../app/store';
 import { poseApply, poseInverse } from '../lib/assembly';
 import type { DimType, Id, SkDim, SkEntity, SketchFeature } from '../lib/doc';
@@ -33,7 +33,7 @@ import {
   ORIGIN,
   type PtIn,
 } from '../lib/sketch/edit';
-import { referenceSnap, snapTargets, snapToModel, type ModelSnap } from '../lib/sketch/modelSnap';
+import { referenceOutline, referenceSnap, snapTargets, snapToModel, type ModelSnap } from '../lib/sketch/modelSnap';
 import { segPoints, sketchProfiles, type P2 } from '../lib/sketch/profiles';
 import { addPolygon, chamferCorner, filletCorner } from '../lib/sketch/corner';
 import { setDimension, solveSketch, type SolveResult } from '../lib/sketch/solver';
@@ -159,6 +159,11 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
       return [];
     }
   }, [sk, selIds, offsetCmd]);
+  // However Offset Entities is left, the reference edges it brought in go again.
+  const offsetOpen = !!offsetCmd;
+  useEffect(() => {
+    if (!offsetOpen) dropOffsetHelpers();
+  }, [offsetOpen]);
 
   // Model edges the sketch follows may have moved since it was last open.
   useEffect(() => {
@@ -559,17 +564,27 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
       if (!p) return false;
       downAt.current = { x: e.clientX, y: e.clientY };
       if (modify) applyModify();
+      const offsetting = getState().cmd;
+      if (offsetting?.t === 'offsetEntities') {
+        // Offset Entities: a click on a line picks it (or lets it go), an edge of the part can be picked
+        // the same way, and a click beside the lines says which side the copy goes on.
+        const eid = hitEntity(p);
+        const edge = eid ? null : snapToModel(p, modelTargets, 0, 7 * px);
+        if (eid) select({ k: 'sk', id: eid }, true);
+        else if (edge) {
+          // The edge comes into the sketch as a reference edge, with the rest of the face outline so Select chain can follow it.
+          const one = referenceSnap(sk, edge);
+          const all = edge.target.flat ? referenceOutline(one.sk, modelTargets) : { sk: one.sk, made: [] as Id[] };
+          noteOffsetHelpers([...(one.sk !== sk ? [one.entity] : []), ...all.made]);
+          if (all.sk !== sk) setSketch(all.sk, false);
+          select({ k: 'sk', id: one.entity }, true);
+        } else setState({ cmd: { ...offsetting, side: p, reverse: false } });
+        return true;
+      }
       if (tool === 'select') {
         const pid = hitPoint(p);
         const eid = pid ? null : hitEntity(p);
         const id = pid ?? eid;
-        const offsetting = getState().cmd?.t === 'offsetEntities' ? getState().cmd : null;
-        if (offsetting?.t === 'offsetEntities') {
-          // Offset Entities: a click on a line picks it (or lets it go); a click beside the lines says which side the copy goes on.
-          if (eid) select({ k: 'sk', id: eid }, true);
-          else if (!pid) setState({ cmd: { ...offsetting, side: p, reverse: false } });
-          return true;
-        }
         if (!id) {
           if (!e.shiftKey && !e.ctrlKey && !e.metaKey) select(null);
           return false;

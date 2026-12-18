@@ -17,7 +17,11 @@ export interface ModelEdge {
 }
 
 /** A model edge laid onto the sketch plane. */
-export type SnapTarget = { sig: EdgeSig; type: 'line'; a: P2; b: P2 } | { sig: EdgeSig; type: 'circle'; c: P2; r: number };
+export type SnapTarget = ({ type: 'line'; a: P2; b: P2 } | { type: 'circle'; c: P2; r: number }) & {
+  sig: EdgeSig;
+  /** The edge lies in the sketch plane (it is part of the face being sketched on). */
+  flat: boolean;
+};
 
 export interface ModelSnap {
   x: number;
@@ -45,12 +49,12 @@ export function snapTargets(frame: Frame, edges: ModelEdge[]): SnapTarget[] {
       const b = to2(frame, e.sig.b);
       if (same(a, b)) continue;
       if (out.some((t) => t.type === 'line' && ((same(t.a, a) && same(t.b, b)) || (same(t.a, b) && same(t.b, a))))) continue;
-      out.push({ sig: e.sig, type: 'line', a, b });
+      out.push({ sig: e.sig, type: 'line', a, b, flat: flat(e) });
     } else if (e.circle && flat(e) && Math.hypot(e.sig.a[0] - e.sig.b[0], e.sig.a[1] - e.sig.b[1], e.sig.a[2] - e.sig.b[2]) < 1e-6) {
       // A full circle in the sketch plane (the rim of a hole).
       const c = to2(frame, e.circle.c);
       if (out.some((t) => t.type === 'circle' && same(t.c, c) && Math.abs(t.r - e.circle!.r) < 1e-6)) continue;
-      out.push({ sig: e.sig, type: 'circle', c, r: e.circle.r });
+      out.push({ sig: e.sig, type: 'circle', c, r: e.circle.r, flat: true });
     }
   }
   return out;
@@ -131,4 +135,25 @@ export function referenceSnap(sk0: SketchFeature, snap: ModelSnap): SnapRef {
     point = d(ent.a) <= d(ent.b) ? ent.a : ent.b;
   }
   return { sk, entity: ent.id, point };
+}
+
+/**
+ * Put every model edge lying in the sketch plane into the sketch as a
+ * reference edge: the outline of the face being sketched on, ready to be
+ * picked (Offset Entities). `ids` are all of them, `made` the ones that were
+ * not in the sketch before.
+ */
+export function referenceOutline(sk0: SketchFeature, targets: SnapTarget[]): { sk: SketchFeature; ids: Id[]; made: Id[] } {
+  let sk = sk0;
+  const ids: Id[] = [];
+  const made: Id[] = [];
+  for (const t of targets) {
+    if (!t.flat) continue;
+    const at: P2 = t.type === 'line' ? t.a : [t.c[0] + t.r, t.c[1]];
+    const r = referenceSnap(sk, { x: at[0], y: at[1], target: t, at: 'on' });
+    if (r.sk !== sk) made.push(r.entity);
+    sk = r.sk;
+    if (!ids.includes(r.entity)) ids.push(r.entity);
+  }
+  return { sk, ids, made };
 }
