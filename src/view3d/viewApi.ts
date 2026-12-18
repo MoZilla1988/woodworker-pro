@@ -99,6 +99,18 @@ export class ViewApi {
     this.anim = null;
   }
 
+  /**
+   * Put the point the view turns about at the depth of `p` (straight in or out of the screen,
+   * so the picture does not change). Without this the turning point drifts in front of or
+   * behind the model as you pan and zoom, and rotating then swings the model sideways.
+   */
+  pivotAt(p: Vec3): void {
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.quat);
+    const d = new THREE.Vector3(p[0], p[1], p[2]).sub(this.target).dot(fwd);
+    if (!Number.isFinite(d) || Math.abs(d) < 1e-6) return;
+    this.target.addScaledVector(fwd, d);
+  }
+
   orbit(dxPx: number, dyPx: number): void {
     this.stop();
     const yaw = new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), -dxPx * 0.008);

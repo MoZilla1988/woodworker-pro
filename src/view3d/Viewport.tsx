@@ -323,6 +323,16 @@ export function Viewport() {
     return n ? [c[0] / n, c[1] / n, c[2] / n] : [0, 0, 0];
   };
 
+  /** Turn the view about what is in the middle of the screen (else the middle of the model). */
+  const anchorOrbit = () => {
+    if (!api) return;
+    const r = api.rect;
+    const hit = pick(api, shown, r.left + r.width / 2, r.top + r.height / 2, { filter: 'face', solidsOnly: true });
+    if (hit) return api.pivotAt(hit.at);
+    const box = modelBox(getState().project, shown);
+    if (box) api.pivotAt([(box.min[0] + box.max[0]) / 2, (box.min[1] + box.max[1]) / 2, (box.min[2] + box.max[2]) / 2]);
+  };
+
   const hoverFrame = useRef<number | null>(null);
   const onPointerMove = (e: React.PointerEvent) => {
     if (!api) return;
@@ -400,6 +410,7 @@ export function Viewport() {
       // A drag that starts on the model still rotates the view.
       d.mode = 'orbit';
     }
+    if (d.mode === 'orbit' && !d.moved) anchorOrbit();
     d.moved = true;
     if (d.mode === 'orbit') api.orbit(e.movementX, e.movementY);
     else if (d.mode === 'pan') api.pan(e.movementX, e.movementY);
