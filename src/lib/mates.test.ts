@@ -223,6 +223,11 @@ describe('Width mate in any picking order', () => {
 
   it('turns down picks that cannot make a Width mate', () => {
     expect(arrangeWidthPicks([p1, { comp: 'p2', geo: { t: 'plane', p: [0, 0, 0], n: [0, 1, 0] } }])).toMatchObject({ ok: false, bad: expect.stringMatching(/parallel/) });
+    // A part turned a few degrees is still fine: the mate squares it up.
+    const c = Math.cos((8 * Math.PI) / 180);
+    const sn = Math.sin((8 * Math.PI) / 180);
+    const tilt = (comp: string, x: number, sign: number) => ({ comp, geo: { t: 'plane' as const, p: [x, 0, 0] as Vec3, n: [sign * c, 0, sign * sn] as Vec3 } });
+    expect(arrangeWidthPicks([tilt('d', 600, -1), tilt('d', 962, 1), p1, p2])).toEqual({ ok: true, width: [2, 3], tab: [0, 1] });
     expect(arrangeWidthPicks([p1, p2, dL, dR, pl('x', 0, 1)])).toMatchObject({ ok: false, bad: expect.any(String) });
   });
 });

@@ -554,7 +554,9 @@ export function arrangeWidthPicks(picks: { comp: Id; geo: Geo }[]): WidthPlan {
   const round = picks.map((p, i) => ({ ...p, i })).filter((p) => p.geo.t !== 'plane');
   if (round.some((p) => p.geo.t !== 'line' || p.geo.r === undefined)) return { ok: false, bad: 'Pick flat faces (or one round face for a round tab), not edges or corners.' };
   if (round.length > 1) return { ok: false, bad: 'Only one round face can be the tab.' };
-  if (flat.some((p) => Math.abs(dot(p.geo.n, flat[0].geo.n)) < 0.999)) return { ok: false, bad: 'That face is not parallel to the first one. A Width mate needs faces that are all parallel.' };
+  // A part that sits a little crooked is fine (the mate squares it up); a face that looks a quite different way is a wrong pick.
+  const crooked = (a: Vec3, b: Vec3) => Math.abs(dot(a, b)) < 0.94;
+  if (flat.some((p) => crooked(p.geo.n, flat[0].geo.n))) return { ok: false, bad: 'That face does not look the same way as the first one. A Width mate needs faces that are parallel: for example the left and right ends of both parts.' };
   const byComp = new Map<Id, typeof flat>();
   for (const p of flat) byComp.set(p.comp, [...(byComp.get(p.comp) ?? []), p]);
   const tabs: [number, number][] = [];

@@ -648,6 +648,9 @@ function AboutDialog() {
     <Modal title="About Liquidworks">
       <p>Liquidworks is a browser-based 3D design tool for furniture and cabinets. It works the SolidWorks way: sketch, add features, assemble with mates, then make drawings and cut lists.</p>
       <p className="hint">Your work is saved in this browser automatically. Use File &gt; Save Project to keep a copy as a file.</p>
+      <p className="hint" data-build={__BUILD__.sha}>
+        Version: {new Date(__BUILD__.built).toLocaleString()} ({__BUILD__.sha}). If this is older than the latest update, reload the page with Cmd+Shift+R (Ctrl+Shift+R on Windows).
+      </p>
     </Modal>
   );
 }
