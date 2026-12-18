@@ -138,6 +138,28 @@ function FaceOverlay({ built, index, color, opacity }: { built: BuiltPart; index
   );
 }
 
+/** Lights up one solid body of a multibody part (all of its faces). */
+function BodyOverlay({ built, index, color, opacity }: { built: BuiltPart; index: number; color: string; opacity: number }) {
+  const geo = useMemo(() => {
+    const g = new THREE.BufferGeometry();
+    const b = built.bodies?.[index];
+    if (!b) return g;
+    const idx: number[] = [];
+    for (let f = b.firstFace; f < b.firstFace + b.faces; f++) {
+      const face = built.faces[f];
+      if (face) for (let i = face.start; i < face.start + face.count; i++) idx.push(built.indices[i]);
+    }
+    g.setAttribute('position', new THREE.BufferAttribute(built.positions, 3));
+    g.setIndex(idx);
+    return g;
+  }, [built, index]);
+  return (
+    <mesh geometry={geo} renderOrder={5}>
+      <meshBasicMaterial color={color} transparent opacity={opacity} polygonOffset polygonOffsetFactor={-2} polygonOffsetUnits={-2} side={THREE.DoubleSide} />
+    </mesh>
+  );
+}
+
 function EdgeOverlay({ built, index, color }: { built: BuiltPart; index: number; color: string }) {
   const e = built.edges[index];
   if (!e || e.pts.length < 6) return null;
@@ -158,9 +180,11 @@ interface PartProps {
   /** Light up the whole part (hovered or selected component). */
   tint?: string | null;
   clip?: THREE.Plane[];
+  /** Solid bodies to light up: the ones picked in the tree, and the one under the pointer there. */
+  bodies?: { sel: number[]; hover: number | null };
 }
 
-export function PartView({ sp, display, sel, hover, marks, mmPerPx, viewQuat, tint, clip }: PartProps) {
+export function PartView({ sp, display, sel, hover, marks, mmPerPx, viewQuat, tint, clip, bodies }: PartProps) {
   const g = geometries(sp.built);
   const shaded = display === 'shadedEdges' || display === 'shaded';
   const showMesh = display !== 'wireframe';
@@ -207,6 +231,8 @@ export function PartView({ sp, display, sel, hover, marks, mmPerPx, viewQuat, ti
           <lineBasicMaterial color={sp.ghost ? '#9aa0a6' : '#1d1d1d'} clippingPlanes={clip} />
         </lineSegments>
       )}
+      {bodies?.sel.map((i) => <BodyOverlay key={`b${i}`} built={sp.built} index={i} color="#4aa3ff" opacity={0.55} />)}
+      {bodies && bodies.hover !== null && !bodies.sel.includes(bodies.hover) && <BodyOverlay built={sp.built} index={bodies.hover} color="#ff9d2e" opacity={0.45} />}
       {overlays.map(({ s, color: c, opacity, key }) => {
         if (s.ref.t === 'face') {
           const i = faceIndex(sp.built, s);

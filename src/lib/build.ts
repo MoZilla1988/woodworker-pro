@@ -28,7 +28,7 @@ import type { SmState } from './sheetmetal';
 import { composeBody, cutSheet } from './sheetmetal';
 import type { SheetMetalParams } from './doc';
 import { isMoreFeature } from './more';
-import { buildMoreFeature, draftSolid, mergeTopo, type SurfBody } from './morebuild';
+import { buildMoreFeature, draftSolid, mergeTopo, solidsOf, type SurfBody } from './morebuild';
 import { buildWeldFeature, weldRefresh, type WeldState } from './weldbuild';
 import { isWeldFeature } from './weldment';
 
@@ -54,6 +54,18 @@ export interface PlacedSketch {
   sketch: SketchFeature;
 }
 
+/** One solid body of a part. A multibody part (several boards drawn in one part) has more than one. */
+export interface BodyInfo {
+  /** Where the body's faces sit in `faces`. */
+  firstFace: number;
+  faces: number;
+  bbox: { min: Vec3; max: Vec3 };
+  volume: number;
+  /** Named after the last feature that added material to it, like SolidWorks' Solid Bodies folder. */
+  name?: string;
+  featureId?: Id;
+}
+
 export interface BuiltPart {
   /** The solid; null for an empty part. */
   shape: Shape3D | null;
@@ -70,6 +82,8 @@ export interface BuiltPart {
   /** Exact centre of mass and surface area from the kernel (the mesh only approximates round faces). */
   centre?: Vec3;
   area?: number;
+  /** The solid bodies, in order. More than one for a multibody part. */
+  bodies?: BodyInfo[];
   /** What went wrong, by feature id. */
   errors: Record<Id, string>;
   planes: Record<Id, Frame>;
@@ -85,6 +99,8 @@ export interface BuiltPart {
 interface Tool {
   shape: Shape3D;
   op: 'boss' | 'cut';
+  /** False when the feature's Merge result is off: copies of it stay separate bodies too. */
+  merge?: boolean;
 }
 
 interface Stage extends Ctx {
@@ -105,6 +121,7 @@ export interface Topo {
   volume: number;
   centre?: Vec3;
   area?: number;
+  bodies?: BodyInfo[];
 }
 const topoCache = new WeakMap<object, Topo>();
 
@@ -207,7 +224,30 @@ export function topoOf(shape: Shape3D): Topo {
   } catch {
     // left to the mesh
   }
+  // The separate solid bodies. Their faces come one body after another in the face list.
+  let bodies: BodyInfo[] | undefined;
+  try {
+    const solids = solidsOf(shape);
+    let at = 0;
+    const list = solids.map((s): BodyInfo => {
+      const n = solids.length === 1 ? sFaces.length : s.faces.length;
+      const [bmin, bmax] = s.boundingBox.bounds;
+      let v = 0;
+      try {
+        v = solids.length === 1 ? volume : k.measureVolume(s);
+      } catch {
+        v = 0;
+      }
+      const info = { firstFace: at, faces: n, bbox: { min: [...bmin] as Vec3, max: [...bmax] as Vec3 }, volume: v };
+      at += n;
+      return info;
+    });
+    if (list.length && at === sFaces.length) bodies = list;
+  } catch {
+    // no body list: the part is treated as one piece
+  }
   const topo: Topo = {
+    bodies,
     centre,
     area,
     faces,
@@ -398,9 +438,41 @@ export function sketchOf(ctx: Ctx, id: Id): PlacedSketch {
   return s;
 }
 
-function apply(ctx: Ctx, f: { id: Id }, tool: Shape3D | null, op: 'boss' | 'cut'): void {
+/** Several solids as one shape. Making a compound uses up the shapes it is given, so it gets copies. */
+function groupBodies(solids: Shape3D[]): Shape3D | null {
+  if (!solids.length) return null;
+  return solids.length === 1 ? solids[0] : (kernel().makeCompound(solids.map((s) => s.clone())) as Shape3D);
+}
+
+/**
+ * Add material to a part that may hold several bodies. With Merge result on, the new material
+ * joins every body it touches and leaves the others alone; off, it becomes a body of its own.
+ */
+function addBoss(body: Shape3D, tool: Shape3D, merge: boolean): Shape3D {
+  const solids = solidsOf(body);
+  if (!solids.length) return body.fuse(tool);
+  if (!merge) return groupBodies([...solids, ...solidsOf(tool)])!;
+  if (solids.length === 1) return body.fuse(tool);
+  let t = tool;
+  const kept: Shape3D[] = [];
+  for (const s of solids) {
+    const fused = s.fuse(t);
+    if (solidsOf(fused).length < 1 + solidsOf(t).length) t = fused;
+    else kept.push(s);
+  }
+  return groupBodies([...kept, ...solidsOf(t)])!;
+}
+
+/** Do something to each body of the part on its own (a cut, a fillet), keeping the bodies separate. */
+function eachBody(body: Shape3D, fn: (solid: Shape3D) => Shape3D): Shape3D | null {
+  const solids = solidsOf(body);
+  if (solids.length <= 1) return fn(body);
+  return groupBodies(solids.flatMap((s) => solidsOf(fn(s))));
+}
+
+function apply(ctx: Ctx, f: { id: Id }, tool: Shape3D | null, op: 'boss' | 'cut', merge = true): void {
   if (!tool) throw new Error('Nothing to build: the sketch needs a closed outline.');
-  (ctx.tools[f.id] ??= []).push({ shape: tool, op });
+  (ctx.tools[f.id] ??= []).push({ shape: tool, op, ...(merge ? {} : { merge: false }) });
   if (ctx.sm) {
     // Sheet metal: cuts go through the flanges and bends so the flat pattern gets them too.
     if (op === 'cut') ctx.sm = cutSheet(ctx.sm, tool);
@@ -413,10 +485,10 @@ function apply(ctx: Ctx, f: { id: Id }, tool: Shape3D | null, op: 'boss' | 'cut'
     weldRefresh(ctx);
     return;
   }
-  if (op === 'boss') ctx.body = ctx.body ? ctx.body.fuse(tool) : tool;
+  if (op === 'boss') ctx.body = ctx.body ? addBoss(ctx.body, tool, merge) : tool;
   else {
     if (!ctx.body) throw new Error('There is nothing to cut yet.');
-    ctx.body = ctx.body.cut(tool);
+    ctx.body = eachBody(ctx.body, (b) => b.cut(tool));
   }
 }
 
@@ -568,7 +640,7 @@ function buildFeature(ctx: Ctx, f: Feature): void {
         const vec2 = new k.Vector(scale(frame.n, -sign * f.depth2));
         for (const r of regions) solids.push(lean(k.basicFaceExtrusion(regionFace(frame, r), vec2), frame, -sign));
       }
-      apply(ctx, f, fuseAll(solids), f.op);
+      apply(ctx, f, fuseAll(solids), f.op, f.op === 'cut' || f.merge !== false);
       return;
     }
     case 'revolve': {
@@ -641,14 +713,14 @@ function buildFeature(ctx: Ctx, f: Feature): void {
         // No face to open: the kernel hands back just the inner (shrunken) solid, so hollow the body with it
         // and keep the outside as it was. This is also what the preview shows before a face is clicked.
         try {
-          const inner = ctx.body.shell(f.thickness, (fd) => fd.when(() => false));
-          ctx.body = ctx.body.cut(inner) as Shape3D;
+          ctx.body = eachBody(ctx.body, (b) => b.cut(b.shell(f.thickness, (fd) => fd.when(() => false))) as Shape3D);
         } catch {
           throw new Error('The part could not be hollowed with walls this thick. Click the face to open up, or try thinner walls.');
         }
         return;
       }
-      ctx.body = ctx.body.shell(f.thickness, (fd) => fd.when(({ element }) => open.some((o) => o.isSame(element))));
+      // Only the body whose face was picked is hollowed.
+      ctx.body = eachBody(ctx.body, (b) => (b.faces.some((x) => open.some((o) => o.isSame(x))) ? b.shell(f.thickness, (fd) => fd.when(({ element }) => open.some((o) => o.isSame(element)))) : b));
       return;
     }
     case 'fillet':
@@ -661,15 +733,15 @@ function buildFeature(ctx: Ctx, f: Feature): void {
         const info = edgeInfo(e, []);
         return sigs.some((s) => edgeScore(s, info.sig) < 1e-4) ? size : null;
       };
-      try {
+      const round = (body: Shape3D): Shape3D => {
         if (f.type === 'chamfer' && f.angle !== undefined && Math.abs(f.angle - 45) > 1e-9) {
           // Angle-Distance: the distance is measured on the flat face beside the edge (the end
           // of a hole or a tube), the angle from that face. Flip measures on the other face.
           if (!(f.angle > 0 && f.angle < 90)) throw new Error('angle');
-          const faces = ctx.body.faces;
+          const faces = body.faces;
           const angle = f.angle;
           const flip = !!f.flip;
-          ctx.body = ctx.body.chamfer((e: Edge) => {
+          return body.chamfer((e: Edge) => {
             if (pick(e) === null) return null;
             const beside = faces.filter((face) => face.edges.some((x) => x.isSame(e)));
             if (!beside.length) return size;
@@ -678,7 +750,12 @@ function buildFeature(ctx: Ctx, f: Feature): void {
             const on = beside[i];
             return { distance: size, angle, selectedFace: (ff) => ff.when(({ element }) => on.isSame(element)) };
           });
-        } else ctx.body = f.type === 'fillet' ? ctx.body.fillet(pick) : ctx.body.chamfer(pick);
+        }
+        return f.type === 'fillet' ? body.fillet(pick) : body.chamfer(pick);
+      };
+      try {
+        // Each body is rounded on its own, and only if one of the picked edges is on it.
+        ctx.body = eachBody(ctx.body, (b) => (b.edges.some((e) => pick(e) !== null) ? round(b) : b));
       } catch {
         throw new Error(`The ${f.type} could not be built on these edges. Try a smaller size, or pick edges that do not run into a rounded corner.`);
       }
@@ -692,14 +769,14 @@ function buildFeature(ctx: Ctx, f: Feature): void {
         return;
       }
       for (const id of f.featureIds)
-        for (const t of ctx.tools[id] ?? []) apply(ctx, f, t.shape.clone().mirror(frame.n, frame.o), t.op);
+        for (const t of ctx.tools[id] ?? []) apply(ctx, f, t.shape.clone().mirror(frame.n, frame.o), t.op, t.merge !== false);
       return;
     }
     case 'linearPattern': {
       const d = scale(axisOf(ctx, f.dir).d, f.reverse ? -1 : 1);
       for (let i = 1; i < f.count; i++)
         for (const id of f.featureIds)
-          for (const t of ctx.tools[id] ?? []) apply(ctx, f, t.shape.clone().translate(scale(d, f.spacing * i)), t.op);
+          for (const t of ctx.tools[id] ?? []) apply(ctx, f, t.shape.clone().translate(scale(d, f.spacing * i)), t.op, t.merge !== false);
       return;
     }
     case 'circularPattern': {
@@ -707,7 +784,7 @@ function buildFeature(ctx: Ctx, f: Feature): void {
       const step = Math.abs(f.angle) >= 360 ? 360 / f.count : f.angle / Math.max(1, f.count - 1);
       for (let i = 1; i < f.count; i++)
         for (const id of f.featureIds)
-          for (const t of ctx.tools[id] ?? []) apply(ctx, f, t.shape.clone().rotate(step * i, ax.o, ax.d), t.op);
+          for (const t of ctx.tools[id] ?? []) apply(ctx, f, t.shape.clone().rotate(step * i, ax.o, ax.d), t.op, t.merge !== false);
       return;
     }
   }
@@ -813,7 +890,8 @@ export function buildPart(part: PartDoc, opts: BuildOptions = {}): BuiltPart {
   const surfs = (ctx.surfs ?? []).filter((s) => !hidden.has(s.id));
   if (!surfs.length) {
     if (!ctx.body) return { shape: null, ...EMPTY, faces: [], edges: [], vertices: [], bbox: null, volume: 0, ...base };
-    return { shape: ctx.body, ...topoOf(ctx.body), ...base };
+    const topo = topoOf(ctx.body);
+    return { shape: ctx.body, ...topo, ...base, bodies: nameBodies(ctx, feats, topo.bodies) };
   }
   const merged = mergeTopo(ctx.body ? topoOf(ctx.body) : null, surfs)!;
   let at = merged.surfFaceStart;
@@ -823,7 +901,52 @@ export function buildPart(part: PartDoc, opts: BuildOptions = {}): BuiltPart {
     at += n;
     return entry;
   });
-  return { shape: ctx.body, ...merged.topo, ...base, surfaces };
+  return { shape: ctx.body, ...merged.topo, ...base, surfaces, bodies: ctx.body ? nameBodies(ctx, feats, topoOf(ctx.body).bodies) : undefined };
+}
+
+const bodyNames = new WeakMap<object, BodyInfo[]>();
+
+/** Name each body after the last feature that added material to it ("Boss-Extrude2"), as SolidWorks does. */
+function nameBodies(ctx: Ctx, feats: Feature[], bodies: BodyInfo[] | undefined): BodyInfo[] | undefined {
+  if (!bodies || !ctx.body || ctx.weld || ctx.sm) return bodies;
+  const hit = bodyNames.get(ctx.body);
+  if (hit) return hit;
+  const k = kernel();
+  const solids = bodies.length === 1 ? [ctx.body] : solidsOf(ctx.body);
+  const apart = (a: { min: Vec3; max: Vec3 }, b: { min: Vec3; max: Vec3 }) => [0, 1, 2].some((i) => a.min[i] > b.max[i] + 1e-6 || b.min[i] > a.max[i] + 1e-6);
+  const named = bodies.map((b, i): BodyInfo => {
+    for (let j = feats.length - 1; j >= 0; j--) {
+      const f = feats[j];
+      const tools = (ctx.tools[f.id] ?? []).filter((t) => t.op === 'boss');
+      if (!tools.length) continue;
+      if (bodies.length === 1) return { ...b, name: f.name, featureId: f.id };
+      for (const t of tools) {
+        try {
+          const [tmin, tmax] = t.shape.boundingBox.bounds;
+          if (apart(b.bbox, { min: [...tmin] as Vec3, max: [...tmax] as Vec3 })) continue;
+          const shared = k.measureVolume(t.shape.intersect(solids[i]));
+          // A boss kept as its own body (Merge result off) names only that body, not a board it merely crosses.
+          if (t.merge === false ? shared > 1e-6 && shared >= b.volume * 0.999 : shared > 1e-6) return { ...b, name: f.name, featureId: f.id };
+        } catch {
+          // not this one
+        }
+      }
+    }
+    return b;
+  });
+  // Bodies from the same feature (a pattern, a sketch with two outlines) are numbered: LPattern1[1], LPattern1[2].
+  const count = new Map<string, number>();
+  for (const b of named) if (b.name) count.set(b.name, (count.get(b.name) ?? 0) + 1);
+  const seen = new Map<string, number>();
+  const out = named.map((b, i): BodyInfo => {
+    if (!b.name) return { ...b, name: `Body${i + 1}` };
+    if ((count.get(b.name) ?? 0) < 2) return b;
+    const n = (seen.get(b.name) ?? 0) + 1;
+    seen.set(b.name, n);
+    return { ...b, name: `${b.name}[${n}]` };
+  });
+  bodyNames.set(ctx.body, out);
+  return out;
 }
 
 export function clearBuildCache(): void {

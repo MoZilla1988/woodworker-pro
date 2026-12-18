@@ -3,7 +3,7 @@
 // of an assembly, or the sheets and views of a drawing.
 
 import { addAppearancePick } from '../app/appearanceActions';
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { deleteFeature, editFeature, editSketch, moveFeature, openDoc, ownerOfSketch, patchFeature, renameDoc, setRollback, toggleSuppress, viewBus } from '../app/actions';
 import { deleteComponent, deleteMate, editMate, patchComponent, patchMate } from '../app/assemblyActions';
 import { getBuilt, getBuiltBase } from '../app/built';
@@ -11,7 +11,7 @@ import { addJointPick, deleteJoint, editJoint, patchJoint } from '../app/joinery
 import { evalJoint } from '../lib/joinery';
 import { deleteView } from '../app/drawingActions';
 import { handlePick, treePick } from '../app/picking';
-import { activeDoc, commitDoc, getState, select, setState, useApp, workPart, type Sel } from '../app/store';
+import { activeDoc, commitDoc, getState, select, setState, toast, useApp, workPart, type Sel } from '../app/store';
 import { instanceLabels, mateLabel } from '../lib/assembly';
 import { activeConfig, findDoc, sketchesOf, type AssemblyDoc, type Component, type DrawingDoc, type Feature, type Id, type PartDoc, type Project } from '../lib/doc';
 import { sketchStatus } from '../view3d/SketchLayer';
@@ -112,7 +112,7 @@ function Row({ icon, label, depth = 0, selected, dim, bad, onClick, onDoubleClic
     <div
       className={`tree-row${selected ? ' sel' : ''}${dim ? ' dim' : ''}${bad ? ' bad' : ''}${over ? ` drop-${over}` : ''}`}
       style={{ paddingLeft: 6 + depth * 16 }}
-      title={bad}
+      title={bad ?? (typeof label === 'string' ? label : undefined)}
       data-tree={testId}
       onClick={onClick}
       onDoubleClick={onDoubleClick}
@@ -177,10 +177,52 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
   /** Where a top-level row's group starts in the feature list (its nested sketches come first). */
   const groupStart = (f: Feature) => Math.min(idx(f.id), ...sketchesOf(f).map(idx).filter((i) => i >= 0));
 
+  // Renaming the SolidWorks way: a slow double-click (click a name that is already selected), F2, or Rename in the right-click menu.
+  const renameTimer = useRef<number | null>(null);
+  const cancelSlowRename = () => {
+    if (renameTimer.current !== null) window.clearTimeout(renameTimer.current);
+    renameTimer.current = null;
+  };
+  /** Start renaming shortly after a click on an already selected name, unless a real double-click follows. */
+  const slowRename = (key: Id) => {
+    cancelSlowRename();
+    renameTimer.current = window.setTimeout(() => {
+      renameTimer.current = null;
+      if (!getState().cmd && !getState().sketch) setRenaming(key);
+    }, 450);
+  };
+  const renameFeature = (f: Feature, v: string | null) => {
+    setRenaming(null);
+    const name = v?.trim();
+    if (!name || name === f.name) return;
+    if (part.features.some((x) => x.name === name)) {
+      toast(`Another feature is already called "${name}". Pick a different name.`);
+      return;
+    }
+    patchFeature(f.id, { name });
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'F2' || getState().cmd || getState().sketch) return;
+      if ((e.target as HTMLElement | null)?.closest?.('input, textarea, select')) return;
+      const picked = getState().sel;
+      const one = picked.length === 1 ? picked[0] : null;
+      e.preventDefault();
+      if (one?.k === 'feature') setRenaming(one.id);
+      else if (one?.k === 'body') setRenaming(`body:${one.index}`);
+      else if (!picked.length) setRenaming(part.id);
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [part.id]);
+  const bodyFeature = (b: { featureId?: Id }): Feature | undefined => part.features.find((x) => x.id === b.featureId);
   const click = (f: Feature, e: React.MouseEvent) => {
     if (getState().cmd && treePick(f.id)) return;
     if (getState().cmd) return;
-    select({ k: 'feature', id: f.id }, e.ctrlKey || e.metaKey || e.shiftKey);
+    const plain = !(e.ctrlKey || e.metaKey || e.shiftKey);
+    const wasOnly = plain && sel.length === 1 && isSel(f.id) && renaming !== f.id;
+    select({ k: 'feature', id: f.id }, !plain);
+    if (wasOnly && e.detail === 1) slowRename(f.id);
   };
   const context2 = (f: Feature, e: React.MouseEvent) => {
     if (getState().cmd || getState().sketch) return;
@@ -228,7 +270,7 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
           expand={kids.length ? !!open[f.id] : null}
           onExpand={() => setOpen({ ...open, [f.id]: !open[f.id] })}
           onClick={(e) => click(f, e)}
-          onDoubleClick={() => !getState().cmd && !getState().sketch && editFeature(f.id)}
+          onDoubleClick={() => (cancelSlowRename(), !getState().cmd && !getState().sketch && editFeature(f.id))}
           onContext={(e) => context2(f, e)}
           drag={
             top
@@ -241,7 +283,7 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
                 }
               : undefined
           }
-          label={renaming === f.id ? <Rename value={f.name} done={(v) => (setRenaming(null), v && v.trim() && v !== f.name && !part.features.some((x) => x.name === v.trim()) && patchFeature(f.id, { name: v.trim() }))} /> : `${prefix}${f.name}${f.type === 'joint' ? ' ->' : ''}${sup ? ' (suppressed)' : ''}`}
+          label={renaming === f.id ? <Rename value={f.name} done={(v) => renameFeature(f, v)} /> : `${prefix}${f.name}${f.type === 'joint' ? ' ->' : ''}${sup ? ' (suppressed)' : ''}`}
         />
         {open[f.id] && kids.map((k) => featureRow(k, depth + 1, false))}
       </div>
@@ -268,7 +310,14 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
           <button onClick={() => setState({ context: null, sel: [], cmd: null, tab: 'Assembly' })}>Done</button>
         </div>
       )}
-      <Row icon="part" testId="root" label={`${part.name} (${cfg.name})`} onClick={(e) => e.stopPropagation()} onDoubleClick={() => setRenaming(part.id)} />
+      <Row
+        icon="part"
+        testId="root"
+        label={`${part.name} (${cfg.name})`}
+        onClick={(e) => e.stopPropagation()}
+        onDoubleClick={() => setRenaming(part.id)}
+        onContext={(e) => !getState().cmd && !getState().sketch && setMenu({ x: e.clientX, y: e.clientY, items: [{ label: 'Rename', run: () => setRenaming(part.id) }] })}
+      />
       {renaming === part.id && <Rename value={part.name} done={(v) => (setRenaming(null), v && renameDoc(part.id, v))} />}
       <div className="tree-row" style={{ paddingLeft: 22 }} onClick={(e) => e.stopPropagation()}>
         <span className="twisty" />
@@ -285,6 +334,47 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
           ))}
         </select>
       </div>
+      {!isWeldment(part) && !!built?.bodies?.length && (
+        <>
+          <Row
+            icon="folder"
+            depth={1}
+            testId="Solid Bodies"
+            label={`Solid Bodies(${built.bodies.length})`}
+            expand={!!open.bodies}
+            onExpand={() => setOpen({ ...open, bodies: !open.bodies })}
+            onClick={(e) => (e.stopPropagation(), setOpen({ ...open, bodies: !open.bodies }))}
+          />
+          {open.bodies &&
+            built.bodies.map((b, i) => (
+              // Pointing at a body lights the board up in the 3D view; clicking keeps it lit.
+              <div key={i} onMouseEnter={() => setState({ bodyHover: i })} onMouseLeave={() => getState().bodyHover === i && setState({ bodyHover: null })}>
+                <Row
+                  icon="part"
+                  depth={2}
+                  testId={`body:${i}`}
+                  // A body carries the name of the feature that made it, so renaming the body renames that feature.
+                  label={renaming === `body:${i}` && bodyFeature(b) ? <Rename value={bodyFeature(b)!.name} done={(v) => renameFeature(bodyFeature(b)!, v)} /> : (b.name ?? `Body${i + 1}`)}
+                  selected={sel.some((x) => x.k === 'body' && x.index === i)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (getState().cmd || getState().sketch) return;
+                    const plain = !(e.shiftKey || e.metaKey || e.ctrlKey);
+                    const wasOnly = plain && sel.length === 1 && sel[0].k === 'body' && sel[0].index === i && renaming !== `body:${i}`;
+                    select({ k: 'body', index: i }, !plain);
+                    if (wasOnly && e.detail === 1) slowRename(`body:${i}`);
+                  }}
+                  onDoubleClick={cancelSlowRename}
+                  onContext={(e) => {
+                    if (getState().cmd || getState().sketch || !bodyFeature(b)) return;
+                    select({ k: 'body', index: i });
+                    setMenu({ x: e.clientX, y: e.clientY, items: [{ label: 'Rename', run: () => setRenaming(`body:${i}`) }] });
+                  }}
+                />
+              </div>
+            ))}
+        </>
+      )}
       {isWeldment(part) && <Row icon="cutlist" depth={1} testId="Cut list" label={`Cut list(${weldCutCount(part)})`} onDoubleClick={() => setState({ dialog: 'weldCutList' })} onClick={(e) => (e.stopPropagation(), !getState().cmd && !getState().sketch && setState({ dialog: 'weldCutList' }))} />}
       {STD.map(([which, name]) => (
         <Row
@@ -367,7 +457,7 @@ function AssemblyTree({ asm, project }: { asm: AssemblyDoc; project: Project }) 
 
   return (
     <div className="tree" onClick={() => !getState().cmd && select(null)}>
-      <Row icon="assembly" testId="root" label={renaming ? <Rename value={asm.name} done={(v) => (setRenaming(false), v && renameDoc(asm.id, v))} /> : `${asm.name} (Default)`} onDoubleClick={() => setRenaming(true)} onClick={(e) => e.stopPropagation()} />
+      <Row icon="assembly" testId="root" label={renaming ? <Rename value={asm.name} done={(v) => (setRenaming(false), v && renameDoc(asm.id, v))} /> : `${asm.name} (Default)`} onDoubleClick={() => setRenaming(true)} onClick={(e) => e.stopPropagation()} onContext={(e) => !getState().cmd && setMenu({ x: e.clientX, y: e.clientY, items: [{ label: 'Rename', run: () => setRenaming(true) }] })} />
       {STD.map(([which, name]) => (
         <Row key={which} icon="plane" depth={1} label={name} onClick={(e) => e.stopPropagation()} />
       ))}

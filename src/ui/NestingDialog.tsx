@@ -193,7 +193,7 @@ export function NestingDialog() {
                   {sheetRows.map((r) => (
                     <tr key={rowKey(r)}>
                       <td>{r.item}</td>
-                      <td>{r.name}</td>
+                      <td>{r.body && r.description ? `${r.name}: ${r.description}` : r.name}</td>
                       <td>{r.qty}</td>
                       <td>{formatLength(r.length ?? 0, unit)}</td>
                       <td>{formatLength(r.width ?? 0, unit)}</td>

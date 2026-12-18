@@ -4,6 +4,7 @@
 import { Html, Line } from '@react-three/drei';
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { commitSketchStep, currentSketch, setSketch } from '../app/actions';
+import { offsetArgs } from '../app/sketchActions';
 import { getState, select, setState, toast, useApp, type SketchTool } from '../app/store';
 import { poseApply, poseInverse } from '../lib/assembly';
 import type { DimType, Id, SkDim, SkEntity, SketchFeature } from '../lib/doc';
@@ -28,9 +29,11 @@ import {
   deleteItems,
   entityPoints,
   mirrorEntities,
+  offsetEntities,
   ORIGIN,
   type PtIn,
 } from '../lib/sketch/edit';
+import { referenceSnap, snapTargets, snapToModel, type ModelSnap } from '../lib/sketch/modelSnap';
 import { segPoints, sketchProfiles, type P2 } from '../lib/sketch/profiles';
 import { addPolygon, chamferCorner, filletCorner } from '../lib/sketch/corner';
 import { setDimension, solveSketch, type SolveResult } from '../lib/sketch/solver';
@@ -56,6 +59,8 @@ interface Snap {
   on?: Id;
   /** Landed on the middle of this line. */
   mid?: Id;
+  /** Landed on the model: a corner, the middle of an edge or along an edge of the part. */
+  model?: ModelSnap;
   h?: boolean;
   v?: boolean;
 }
@@ -100,6 +105,8 @@ function entityPolyline(sk: SketchFeature, e: SkEntity): P2[] {
   return out;
 }
 
+const circlePts = (ctr: P2, r: number): P2[] => Array.from({ length: 49 }, (_, i) => [ctr[0] + r * Math.cos((i / 48) * Math.PI * 2), ctr[1] + r * Math.sin((i / 48) * Math.PI * 2)] as P2);
+
 const distToPolyline = (p: P2, pts: P2[]): number => {
   let best = Infinity;
   for (let i = 0; i + 1 < pts.length; i++) {
@@ -140,6 +147,18 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
   const downAt = useRef<{ x: number; y: number } | null>(null);
   const status = useMemo(() => sketchStatus(sk), [sk]);
   const selIds = useMemo(() => new Set(sel.flatMap((s) => (s.k === 'sk' ? [s.id] : []))), [sel]);
+  // Offset Entities: show where the offset outline will land before the green check is pressed.
+  const offsetCmd = useApp((s) => (s.cmd?.t === 'offsetEntities' ? s.cmd : null));
+  const offsetPreview = useMemo((): P2[][] => {
+    if (!offsetCmd || !selIds.size || !(offsetCmd.distance > 0)) return [];
+    try {
+      const next = offsetEntities(sk, [...selIds], ...offsetArgs(offsetCmd));
+      const old = new Set(sk.entities.map((e) => e.id));
+      return next.entities.filter((e) => !old.has(e.id)).map((e) => entityPolyline(next, e));
+    } catch {
+      return [];
+    }
+  }, [sk, selIds, offsetCmd]);
 
   // Model edges the sketch follows may have moved since it was last open.
   useEffect(() => {
@@ -167,6 +186,9 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
   }, [api]);
 
   const px = api.mmPerPx();
+  // The part's edges, laid onto the sketch plane, for snapping to the face being sketched on.
+  const workEdges = shown.workBuilt?.edges;
+  const modelTargets = useMemo(() => snapTargets(frame, workEdges ?? []), [frame, workEdges]);
   const P3 = (p: P2): Vec3 => to3(frame, p[0], p[1]);
   const pointAt = (id: Id): P2 => {
     const p = sk.points.find((q) => q.id === id);
@@ -204,7 +226,8 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
     let bd = 7 * px;
     for (const e of sk.entities) {
       if (skip.includes(e.id)) continue;
-      const d = distToPolyline(p, entityPolyline(sk, e));
+      // A reference edge taken from the model often lies right under a drawn line: the drawn line wins.
+      const d = distToPolyline(p, entityPolyline(sk, e)) + (e.refOnly ? 3 * px : 0);
       if (d < bd) {
         bd = d;
         best = e.id;
@@ -245,6 +268,9 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
         return { x: c[0] + ((p[0] - c[0]) / l) * r, y: c[1] + ((p[1] - c[1]) / l) * r, on };
       }
     }
+    // Corners, middles and edges of the part itself.
+    const m = snapToModel(p, modelTargets, 9 * px, 7 * px);
+    if (m) return { x: m.x, y: m.y, model: m };
     // Level or plumb with the last point placed, or with the origin.
     const out: Snap = { x: p[0], y: p[1] };
     const refs: P2[] = [...draft.slice(-1).map((s): P2 => [s.x, s.y]), [0, 0]];
@@ -280,9 +306,33 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
 
   const entity = <T extends SkEntity['type']>(s: SketchFeature, id: Id) => s.entities.find((e) => e.id === id) as Extract<SkEntity, { type: T }>;
 
-  /** A click with a drawing tool. Returns true when the tool finished a shape. */
+  /**
+   * Clicks that landed on the model: its edge goes into the sketch as a
+   * reference edge, and the click becomes a click on that edge or its corner.
+   */
+  const onModel = (snaps: Snap[]): [SketchFeature, Snap[]] => {
+    let base = sk;
+    const out = snaps.map((s): Snap => {
+      if (!s.model) return s;
+      const r = referenceSnap(base, s.model);
+      base = r.sk;
+      const hit: Snap = { x: s.x, y: s.y, model: s.model };
+      if (r.point) hit.id = r.point;
+      else if (s.model.at === 'mid') hit.mid = r.entity;
+      else hit.on = r.entity;
+      return hit;
+    });
+    return [base, out];
+  };
+
+  /** A click with a drawing tool. */
   const place = (snap: Snap, pts: Snap[] = draft): void => {
-    const all = [...pts, snap];
+    const [base, all] = onModel([...pts, snap]);
+    placeIn(base, all);
+  };
+
+  const placeIn = (sk: SketchFeature, all: Snap[]): void => {
+    const snap = all[all.length - 1];
     const [a, b, c] = all;
     switch (tool) {
       case 'line':
@@ -294,7 +344,7 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
         s = tie(tie(s, a.id ? undefined : l.a, a), b.id ? undefined : l.b, b);
         commitSketch(s, [id]);
         // Carry on from the end of this line, like SolidWorks' click-click mode.
-        const closed = !!b.id && b.id !== l.a;
+        const closed = !!b.id && b.id !== l.a && !b.model;
         setDraft(closed ? [] : [{ x: b.x, y: b.y, id: l.b }]);
         return;
       }
@@ -399,9 +449,10 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
 
   const finishChain = () => {
     // A double-click to finish lands two points on the same spot: keep one.
-    const pts = draft.filter((p, i) => i === 0 || Math.hypot(p.x - draft[i - 1].x, p.y - draft[i - 1].y) > 1e-6);
+    const [base, placed] = onModel(draft);
+    const pts = placed.filter((p, i) => i === 0 || Math.hypot(p.x - placed[i - 1].x, p.y - placed[i - 1].y) > 1e-6);
     if (tool === 'spline' && pts.length >= 2) {
-      const [s, id] = addSpline(sk, pts.map(ptIn));
+      const [s, id] = addSpline(base, pts.map(ptIn));
       commitSketch(s, [id]);
     }
     setDraft([]);
@@ -512,6 +563,13 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
         const pid = hitPoint(p);
         const eid = pid ? null : hitEntity(p);
         const id = pid ?? eid;
+        const offsetting = getState().cmd?.t === 'offsetEntities' ? getState().cmd : null;
+        if (offsetting?.t === 'offsetEntities') {
+          // Offset Entities: a click on a line picks it (or lets it go); a click beside the lines says which side the copy goes on.
+          if (eid) select({ k: 'sk', id: eid }, true);
+          else if (!pid) setState({ cmd: { ...offsetting, side: p, reverse: false } });
+          return true;
+        }
         if (!id) {
           if (!e.shiftKey && !e.ctrlKey && !e.metaKey) select(null);
           return false;
@@ -630,7 +688,6 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
   if (cursor && draft.length) {
     const [a, b] = draft;
     const c: P2 = [cursor.x, cursor.y];
-    const circlePts = (ctr: P2, r: number): P2[] => Array.from({ length: 49 }, (_, i) => [ctr[0] + r * Math.cos((i / 48) * Math.PI * 2), ctr[1] + r * Math.sin((i / 48) * Math.PI * 2)] as P2);
     if (tool === 'line' || tool === 'centerline') ghost.push([[a.x, a.y], c]);
     else if (tool === 'rect')
       ghost.push([
@@ -721,10 +778,19 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
       {ghost.map((g, i) => (
         <Line key={`g${i}`} points={g.map(P3)} color="#1f5fd6" lineWidth={1.5} {...lineProps} />
       ))}
+      {offsetPreview.map((g, i) => (g.length > 1 ? <Line key={`o${i}`} points={g.map(P3)} color="#e0b000" lineWidth={2} {...lineProps} /> : null))}
       {draft.length > 0 && cursor && (cursor.h || cursor.v) && (
         <Line points={[P3([draft[draft.length - 1].x, draft[draft.length - 1].y]), P3([cursor.x, cursor.y])]} color="#e0b000" lineWidth={1} dashed dashSize={4 * px} gapSize={4 * px} {...lineProps} />
       )}
-      {cursor && (cursor.id || cursor.on || cursor.mid) && (
+      {cursor?.model && (
+        <Line
+          points={(cursor.model.target.type === 'line' ? [cursor.model.target.a, cursor.model.target.b] : circlePts(cursor.model.target.c, cursor.model.target.r)).map(P3)}
+          color="#e08a00"
+          lineWidth={3}
+          {...lineProps}
+        />
+      )}
+      {cursor && (cursor.id || cursor.on || cursor.mid || cursor.model) && (
         <mesh position={P3([cursor.x, cursor.y])} quaternion={api.quat} renderOrder={22}>
           <ringGeometry args={[4 * px, 6 * px, 16]} />
           <meshBasicMaterial color="#e08a00" depthTest={false} transparent />

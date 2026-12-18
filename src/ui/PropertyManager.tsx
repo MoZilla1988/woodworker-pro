@@ -3,12 +3,13 @@
 
 import type { ReactNode } from 'react';
 import { cancelCommand, currentSketch, exitSketch, featureOf, okFeature, setDraft } from '../app/actions';
-import { animateExplode, autoExplode, cancelMate, deleteMate, editMate, insertComponent, okMate, setExplode, setMateDraft } from '../app/assemblyActions';
+import { animateExplode, autoExplode, cancelMate, deleteMate, editMate, insertComponent, okMate, removeMatePick, setExplode, setMateDraft } from '../app/assemblyActions';
+import { isMultiPick, MATE_GROUPS, MATE_SPECS } from '../lib/mateSpecs';
 import { getBuilt } from '../app/built';
 import { addRelationToSelection, cancelOffset, classify, deleteRelation, okOffset, possibleRelations, selectedSketchIds, toggleConstruction } from '../app/sketchActions';
-import { activeDoc, getState, setState, useApp, workPart, type Command } from '../app/store';
+import { activeDoc, getState, setState, useApp, workPart, type Command, type MateOpts } from '../app/store';
 import { geoToWorld, instanceLabels, instances, localGeo, mateEndGeo, resolvePath, IDENTITY_POSE } from '../lib/assembly';
-import { findAssembly, newId, type AssemblyDoc, type EdgeSig, type FaceSig, type Feature, type GeoRef, type Id, type MateType, type PartDoc, type PlaneRef } from '../lib/doc';
+import { findAssembly, newId, type AssemblyDoc, type EdgeSig, type FaceSig, type Feature, type GeoRef, type Id, type MateConstraint, type MateType, type PartDoc, type PlaneRef } from '../lib/doc';
 import { STD_NAMES } from '../lib/frames';
 import { interferences } from '../lib/interference';
 import { measureOne, measureTwo, type Reading } from '../lib/measure';
@@ -153,6 +154,11 @@ function FeatureForm({ cmd, unit }: { cmd: Extract<Command, { t: 'feature' }>; u
               </label>
             )}
             {d.end !== 'throughAll' && !d.linkThickness && <NumInput label="Depth (D1)" value={d.depth} unit={unit} min={0.01} onChange={(v) => set({ depth: v })} autoFocus />}
+            {d.op === 'boss' && part?.features.some((f) => f.id !== d.id && f.type !== 'sketch' && f.type !== 'plane') && (
+              <label className="check" title="On: the new material joins the body it touches. Off: it stays a separate body, so one part can hold several boards, each on its own line of the cut list.">
+                <input type="checkbox" aria-label="Merge result" checked={d.merge !== false} onChange={(e) => set({ merge: e.target.checked ? undefined : false })} /> Merge result
+              </label>
+            )}
             <label className="check">
               <input type="checkbox" checked={!!d.draft} onChange={(e) => set({ draft: e.target.checked ? 3 : undefined })} /> Draft On/Off
             </label>
@@ -363,55 +369,207 @@ function FeatureForm({ cmd, unit }: { cmd: Extract<Command, { t: 'feature' }>; u
   }
 }
 
-const MATE_TYPES: [MateType, string][] = [
-  ['coincident', 'Coincident'],
-  ['parallel', 'Parallel'],
-  ['perpendicular', 'Perpendicular'],
-  ['tangent', 'Tangent'],
-  ['concentric', 'Concentric'],
-  ['distance', 'Distance'],
-  ['angle', 'Angle'],
+const refKind = (r: GeoRef): string => (r.t === 'face' ? 'Face' : r.t === 'edge' ? 'Edge' : r.t === 'vertex' ? 'Vertex' : r.t === 'origin' ? 'Origin' : 'Plane');
+
+const CONSTRAINTS: [MateConstraint, string][] = [
+  ['centered', 'Centered'],
+  ['free', 'Free'],
+  ['dimension', 'Dimension'],
+  ['percent', 'Percent'],
 ];
 
-const refKind = (r: GeoRef): string => (r.t === 'face' ? 'Face' : r.t === 'edge' ? 'Edge' : r.t === 'vertex' ? 'Vertex' : r.t === 'origin' ? 'Origin' : 'Plane');
+/** The settings under the mate buttons: each mate type shows its own. */
+function MateOptions({ cmd, unit }: { cmd: Extract<Command, { t: 'mate' }>; unit: UnitSystem }) {
+  const o = cmd.opts;
+  const set = (opts: Partial<MateOpts>) => setMateDraft({ opts });
+  const t = cmd.type;
+  const reverse = (
+    <label className="check">
+      <input type="checkbox" checked={o.reverse} onChange={(e) => set({ reverse: e.target.checked })} /> Reverse
+    </label>
+  );
+  const ratio = (a: string, b: string, kind: 'number' | 'length') => {
+    const r = o.ratio ?? [1, 1];
+    return (
+      <>
+        <NumInput label={a} kind={kind} unit={unit} min={0.001} value={r[0]} onChange={(v) => set({ ratio: [v, r[1]] })} />
+        <NumInput label={b} kind={kind} unit={unit} min={0.001} value={r[1]} onChange={(v) => set({ ratio: [r[0], v] })} />
+      </>
+    );
+  };
+  switch (t) {
+    case 'distance':
+      return <NumInput label="Distance" value={cmd.value} unit={unit} min={0} onChange={(v) => setMateDraft({ value: v })} />;
+    case 'angle':
+      return <NumInput label="Angle" kind="angle" value={cmd.value} onChange={(v) => setMateDraft({ value: v })} />;
+    case 'limitDistance':
+      return (
+        <>
+          <NumInput label="Maximum" value={o.maxD} unit={unit} min={0} onChange={(v) => set({ maxD: v })} />
+          <NumInput label="Minimum" value={o.minD} unit={unit} min={0} onChange={(v) => set({ minD: v })} />
+        </>
+      );
+    case 'limitAngle':
+      return (
+        <>
+          <NumInput label="Maximum" kind="angle" value={o.maxA} min={0} onChange={(v) => set({ maxA: v })} />
+          <NumInput label="Minimum" kind="angle" value={o.minA} min={0} onChange={(v) => set({ minA: v })} />
+        </>
+      );
+    case 'profileCenter':
+      return <NumInput label="Offset distance" value={o.offset} unit={unit} min={0} onChange={(v) => set({ offset: v })} />;
+    case 'width':
+    case 'slot': {
+      const how = o.constraint ?? (t === 'width' ? 'centered' : 'free');
+      return (
+        <>
+          <span className="pm-label">Constraint</span>
+          <div className="pm-seg">
+            {CONSTRAINTS.map(([c, label]) => (
+              <button key={c} className={how === c ? 'on' : ''} onClick={() => set({ constraint: c })}>
+                {label}
+              </button>
+            ))}
+          </div>
+          {how === 'dimension' && <NumInput label={t === 'width' ? 'Distance from the first width face' : 'Distance from slot end 1'} value={o.amount} unit={unit} min={0} onChange={(v) => set({ amount: v })} />}
+          {how === 'percent' && <NumInput label={t === 'width' ? 'Percent of the width' : 'Percent along the slot'} kind="number" value={o.percent} min={0} onChange={(v) => set({ percent: Math.min(100, v) })} />}
+        </>
+      );
+    }
+    case 'gear':
+      return (
+        <>
+          <span className="pm-label">Ratio (teeth or diameters)</span>
+          {o.ratio ? ratio('First', 'Second', 'number') : <button onClick={() => set({ ratio: [1, 1] })}>Type a ratio (now taken from the two round faces)</button>}
+          {reverse}
+        </>
+      );
+    case 'linearCoupler':
+      return (
+        <>
+          <span className="pm-label">Ratio (how far each one travels)</span>
+          {ratio('First', 'Second', 'length')}
+          {reverse}
+        </>
+      );
+    case 'rackPinion':
+      return (
+        <>
+          {o.pitchDia !== undefined ? (
+            <NumInput label="Pinion pitch diameter" value={o.pitchDia} unit={unit} min={0.001} onChange={(v) => set({ pitchDia: v })} />
+          ) : (
+            <button onClick={() => set({ pitchDia: 20 })}>Type a pinion pitch diameter (now the picked round face)</button>
+          )}
+          {reverse}
+        </>
+      );
+    case 'screw':
+      return (
+        <>
+          <NumInput label="Distance / revolution" value={o.pitch} unit={unit} min={0.001} onChange={(v) => set({ pitch: v })} />
+          {reverse}
+        </>
+      );
+    default:
+      return null;
+  }
+}
+
+const ALIGNABLE: MateType[] = ['coincident', 'parallel', 'distance', 'angle', 'profileCenter', 'limitDistance', 'limitAngle', 'hinge'];
 
 function MateForm({ cmd, unit }: { cmd: Extract<Command, { t: 'mate' }>; unit: UnitSystem }) {
   const project = useApp((s) => s.project);
   const status = useApp((s) => s.mateStatus);
   const asm = activeDoc() as AssemblyDoc;
   const labels = instanceLabels(project, asm);
+  const spec = MATE_SPECS[cmd.type ?? 'coincident'];
+  const named = isMultiPick(cmd.type);
+  const item = (i: number) => {
+    const p = cmd.picks[i];
+    return `${refKind(p.ref)}<${i + 1}>@${labels.get(p.path[0]) ?? 'component'}`;
+  };
   return (
     <>
       <Section title="Mate Selections">
-        <div className="slot active">
-          {cmd.picks.length === 0 && <span className="slot-hint">Click a face, edge or corner on two different components</span>}
-          {cmd.picks.map((p, i) => (
-            <div key={i} className="slot-item">
-              {refKind(p.ref)}&lt;{i + 1}&gt;@{labels.get(p.path[0]) ?? 'component'}
+        {cmd.type === 'width' && !cmd.picks.length ? (
+          // Width takes its faces in any order; they sort into the named boxes once it can tell them apart.
+          <div className="slot active">
+            {!(cmd.loose ?? []).length && <span className="slot-hint">Click the faces in the view, in any order</span>}
+            {(cmd.loose ?? []).map((p, i) => (
+              <div key={i} className="slot-item">
+                {`${refKind(p.ref)}<${i + 1}>@${labels.get(p.path[0]) ?? 'component'}`}
+                {i === (cmd.loose ?? []).length - 1 && (
+                  <button title="Clear the selections" onClick={removeMatePick}>
+                    ×
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : named ? (
+          // Width, Symmetric, Slot and Hinge name each selection, like the boxes in SolidWorks.
+          spec.picks.map((sp, i) => (
+            <div key={sp.key}>
+              <span className="pm-label">{sp.label}</span>
+              <div className={`slot${i === cmd.picks.length ? ' active' : ''}`}>
+                {cmd.picks[i] ? (
+                  <div className="slot-item">
+                    {item(i)}
+                    {i === cmd.picks.length - 1 && (
+                      <button title={cmd.type === 'width' ? 'Clear the selections and pick again' : 'Remove this selection'} onClick={removeMatePick}>
+                        ×
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  <span className="slot-hint">{i === cmd.picks.length ? 'Click it in the view' : ''}</span>
+                )}
+              </div>
             </div>
-          ))}
-        </div>
+          ))
+        ) : (
+          <div className="slot active">
+            {cmd.picks.length === 0 && <span className="slot-hint">{spec.hint}</span>}
+            {cmd.picks.map((_, i) => (
+              <div key={i} className="slot-item">
+                {item(i)}
+                {i === cmd.picks.length - 1 && (
+                  <button title="Remove this selection" onClick={removeMatePick}>
+                    ×
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+        {named && <div className="pm-note">{spec.hint}.</div>}
       </Section>
-      <Section title="Standard Mates">
-        <div className="mate-types">
-          {MATE_TYPES.map(([t, label]) => (
-            <button key={t} className={cmd.type === t ? 'on' : ''} onClick={() => setMateDraft({ type: t })}>
-              {label}
-            </button>
-          ))}
-        </div>
-        {cmd.type === 'distance' && <NumInput label="Distance" value={cmd.value} unit={unit} min={0} onChange={(v) => setMateDraft({ value: v })} />}
-        {cmd.type === 'angle' && <NumInput label="Angle" kind="angle" value={cmd.value} onChange={(v) => setMateDraft({ value: v })} />}
-        <span className="pm-label">Mate alignment</span>
-        <div className="pm-seg">
-          <button className={cmd.aligned ? 'on' : ''} onClick={() => setMateDraft({ aligned: true })}>
-            Aligned
-          </button>
-          <button className={!cmd.aligned ? 'on' : ''} onClick={() => setMateDraft({ aligned: false })}>
-            Anti-Aligned
-          </button>
-        </div>
-      </Section>
+      {MATE_GROUPS.map((g) => (
+        <Section key={g.id} title={g.title}>
+          <div className="mate-types">
+            {g.types.map((t) => (
+              <button key={t} className={cmd.type === t ? 'on' : ''} title={MATE_SPECS[t].hint} onClick={() => setMateDraft({ type: t })}>
+                {MATE_SPECS[t].label}
+              </button>
+            ))}
+          </div>
+          {cmd.type && MATE_SPECS[cmd.type].group === g.id && <MateOptions cmd={cmd} unit={unit} />}
+          {/* Mate alignment is always there under Standard Mates (as before), and under the group of the mate in use. */}
+          {(cmd.type ? MATE_SPECS[cmd.type].group === g.id && ALIGNABLE.includes(cmd.type) : g.id === 'standard') && (
+            <>
+              <span className="pm-label">Mate alignment</span>
+              <div className="pm-seg">
+                <button className={cmd.aligned ? 'on' : ''} onClick={() => setMateDraft({ aligned: true })}>
+                  Aligned
+                </button>
+                <button className={!cmd.aligned ? 'on' : ''} onClick={() => setMateDraft({ aligned: false })}>
+                  Anti-Aligned
+                </button>
+              </div>
+            </>
+          )}
+        </Section>
+      ))}
       <Section title="Mates">
         {asm.mates.length === 0 && <div className="pm-static">No mates yet.</div>}
         {asm.mates.map((m) => (
@@ -807,9 +965,13 @@ export function PropertyManager() {
           <Header icon="offset" title="Offset Entities" onOk={okOffset} onCancel={cancelOffset} />
           <Section title="Parameters">
             <NumInput label="Offset distance" value={cmd.distance} unit={unit} min={0.01} onChange={(v) => setState({ cmd: { ...cmd, distance: v } })} autoFocus />
-            <label className="check">
-              <input type="checkbox" checked={cmd.reverse} onChange={(e) => setState({ cmd: { ...cmd, reverse: e.target.checked } })} /> Reverse (offset inward)
+            <label className="check" title="Flip the offset to the other side. You can also just click the side you want in the drawing.">
+              <input type="checkbox" checked={cmd.reverse} onChange={(e) => setState({ cmd: { ...cmd, reverse: e.target.checked } })} /> Reverse
             </label>
+            <label className="check" title="On: the whole connected outline is offset, and a closed outline stays closed. Off: only the lines you picked are offset.">
+              <input type="checkbox" checked={cmd.chain} onChange={(e) => setState({ cmd: { ...cmd, chain: e.target.checked } })} /> Select chain (offset the whole outline)
+            </label>
+            <p className="hint">Click the lines to offset. Then click the side you want the copy on. The yellow line shows where it will land.</p>
           </Section>
         </div>
       );

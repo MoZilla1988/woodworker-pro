@@ -214,6 +214,11 @@ export interface ExtrudeFeature extends FeatBase {
   draft?: number;
   /** Sheet metal: the cut goes exactly through the sheet (depth = sheet thickness). */
   linkThickness?: boolean;
+  /**
+   * Merge result (bosses only). On, the usual way: the new material joins any body it touches.
+   * Off: it stays a separate solid body, which is how one part holds several boards (a multibody part).
+   */
+  merge?: boolean;
 }
 
 export interface RevolveFeature extends FeatBase {
@@ -673,7 +678,32 @@ export interface Component {
   suppressed?: boolean;
 }
 
-export type MateType = 'coincident' | 'concentric' | 'distance' | 'parallel' | 'perpendicular' | 'tangent' | 'angle';
+export type MateType =
+  // Standard Mates
+  | 'coincident'
+  | 'concentric'
+  | 'distance'
+  | 'parallel'
+  | 'perpendicular'
+  | 'tangent'
+  | 'angle'
+  | 'lock'
+  // Advanced Mates
+  | 'profileCenter'
+  | 'symmetric'
+  | 'width'
+  | 'linearCoupler'
+  | 'limitDistance'
+  | 'limitAngle'
+  // Mechanical Mates
+  | 'slot'
+  | 'hinge'
+  | 'gear'
+  | 'rackPinion'
+  | 'screw';
+
+/** Width and Slot mates: where the tab (or pin) sits between the two sides. */
+export type MateConstraint = 'centered' | 'free' | 'dimension' | 'percent';
 
 /** One side of a mate: something on a component (or deeper, inside a sub-assembly). */
 export interface MateEnd {
@@ -688,8 +718,31 @@ export interface Mate {
   type: MateType;
   a: MateEnd;
   b: MateEnd;
-  /** Distance in mm, or angle in degrees. */
+  /**
+   * Extra selections of the mates that need more than two:
+   * Width: a, a2 = the two width faces; b, b2 = the tab's faces (b2 missing for a round tab).
+   * Symmetric: a, b = the two things kept symmetric; a2 = the symmetry plane.
+   * Hinge: a, b = the round faces (concentric); a2, b2 = the flat faces (coincident).
+   * Slot: a = the pin; b, b2 = the slot's two rounded ends.
+   */
+  a2?: MateEnd;
+  b2?: MateEnd;
+  /**
+   * Distance in mm, or angle in degrees. Also: Width/Slot Dimension (mm) or Percent, Profile Center offset (mm),
+   * Screw distance per revolution (mm), Rack Pinion pitch diameter (mm).
+   */
   value?: number;
+  /** Limit Distance (mm) and Limit Angle (degrees): the range allowed. */
+  min?: number;
+  max?: number;
+  /** Width and Slot: how the tab or pin sits between the two sides. Missing = centered (width) or free (slot). */
+  constraint?: MateConstraint;
+  /** Gear (teeth or diameters) and Linear Coupler (travel): side a to side b. */
+  ratio?: [number, number];
+  /** Gear, Rack Pinion, Screw, Linear Coupler: the second component moves the other way round. */
+  reverse?: boolean;
+  /** Where the two components were when the mate was made (Lock keeps them like this; the motion mates count turns from here). */
+  ref?: { a: { pos: Vec3; quat: Quat }; b: { pos: Vec3; quat: Quat } };
   /** Aligned (faces look the same way) instead of anti-aligned (faces look at each other). */
   aligned?: boolean;
   suppressed?: boolean;

@@ -13,7 +13,7 @@ import {
   type Id,
   type Mate,
   type MateEnd,
-  type MateType,
+  type MateConstraint, type MateType,
   type PartDoc,
   type PlaneRef,
   type Project,
@@ -26,6 +26,8 @@ import { getBuiltBase } from './built';
 
 export type Sel =
   | { k: 'feature'; id: Id }
+  /** A solid body of the part being worked on (a row in the Solid Bodies folder). */
+  | { k: 'body'; index: number }
   /** A face, edge, corner, plane or the origin. `path` is the component path in an assembly ([] in a part). */
   | { k: 'geo'; path: Id[]; ref: GeoRef; at?: Vec3 }
   | { k: 'comp'; path: Id[] }
@@ -86,7 +88,7 @@ export type Command =
   | { t: 'sketchPlane'; tool: SketchTool; then?: FeatureKind }
   /** A feature's PropertyManager. `slot` is the selection box that clicks fill. */
   | { t: 'feature'; draft: Feature; isNew: boolean; slot: string }
-  | { t: 'mate'; picks: MateEnd[]; type: MateType | null; value: number; aligned: boolean; editing?: Id }
+  | { t: 'mate'; picks: MateEnd[]; type: MateType | null; value: number; aligned: boolean; editing?: Id; opts: MateOpts; /** Width: the faces as they were clicked, in any order, until they sort into `picks`. */ loose?: MateEnd[] }
   | { t: 'insert' }
   /** Joinery: two parts picked, a joint from the library and its sizes. */
   | { t: 'joint'; picks: Id[][]; kind: JointKind; params: JointParams; flip: boolean; editing?: Id }
@@ -95,7 +97,8 @@ export type Command =
   /** Edit Appearance: what was picked, the look chosen so far, and the project as it was (put back on Cancel). */
   | { t: 'appearance'; scope: import('../lib/appearance').AppearanceScope; picks: import('../lib/appearance').AppearancePick[]; app: import('../lib/appearance').Appearance | null; before: Project }
   | { t: 'measure'; picks: Extract<Sel, { k: 'geo' }>[] }
-  | { t: 'offsetEntities'; distance: number; reverse: boolean }
+  /** Offset Entities. `chain`: offset whole outlines (Select chain). `side`: the spot clicked to say which way, in sketch coordinates. */
+  | { t: 'offsetEntities'; distance: number; reverse: boolean; chain: boolean; side?: [number, number] }
   | { t: 'interference'; hits: { a: Id; b: Id; volume: number }[] | null }
   /** Drawing: placing a new view; the model and orientation are chosen in the PropertyManager. */
   | { t: 'placeView'; kind: 'standard3' | 'model' | 'projected' | 'section' | 'detail' | 'auxiliary'; model: Id | null; orient: string; display: string; parent?: Id; exploded?: boolean }
@@ -121,6 +124,8 @@ export type DisplayMode = 'shadedEdges' | 'shaded' | 'hiddenRemoved' | 'hiddenVi
 export type Dialog = null | 'new' | 'options' | 'designTable' | 'cutList' | 'library' | 'about' | 'shortcuts' | 'sheet' | 'materials' | 'mass' | 'equations' | 'weldCutList' | 'nesting';
 
 export interface AppState {
+  /** The body under the pointer in the Solid Bodies folder, lit up in the 3D view. */
+  bodyHover?: number | null;
   project: Project;
   past: Project[];
   future: Project[];
@@ -255,6 +260,37 @@ export function useApp<T>(selector: (s: AppState) => T): T {
  * Re-solve the mates of every assembly (sub-assemblies first), once the kernel is there, then bring the
  * woodworking joints up to date. Mates are solved on the parts without their joints, so a tenon never moves its rail.
  */
+let solveDriver: Id | null = null;
+/** While a component is dragged it leads: the components mated to it follow, instead of it snapping back. */
+export function setSolveDriver(id: Id | null): void {
+  solveDriver = id;
+}
+
+/** The numbers and choices of the Advanced and Mechanical mates, kept while the Mate PropertyManager is open. */
+export interface MateOpts {
+  /** Limit Distance (mm). */
+  minD: number;
+  maxD: number;
+  /** Limit Angle (degrees). */
+  minA: number;
+  maxA: number;
+  /** Width and Slot. Missing = the mate's usual (Width: centered, Slot: free). */
+  constraint?: MateConstraint;
+  /** Width / Slot "Dimension" (mm) and "Percent". */
+  amount: number;
+  percent: number;
+  /** Profile Center offset (mm). */
+  offset: number;
+  /** Gear and Linear Coupler. Missing = taken from the picked round faces. */
+  ratio?: [number, number];
+  reverse: boolean;
+  /** Screw: distance per revolution (mm). */
+  pitch: number;
+  /** Rack Pinion: pinion pitch diameter (mm). Missing = the picked round face. */
+  pitchDia?: number;
+}
+export const DEFAULT_MATE_OPTS: MateOpts = { minD: 0, maxD: 50, minA: 0, maxA: 90, amount: 10, percent: 50, offset: 0, reverse: false, pitch: 2 };
+
 export function solveAll(project: Project, joints = true): { project: Project; status: Record<Id, Record<Id, MateStatus>> } {
   const status: Record<Id, Record<Id, MateStatus>> = {};
   if (!kernelReady()) return { project, status: state.mateStatus };
@@ -268,7 +304,7 @@ export function solveAll(project: Project, joints = true): { project: Project; s
       if (d?.kind === 'assembly') visit(d, depth + 1);
     }
     const fresh = cur.docs.find((x) => x.id === asm.id) as AssemblyDoc;
-    const out = solveAssembly(cur, fresh, getBuiltBase);
+    const out = solveAssembly(cur, fresh, getBuiltBase, solveDriver ?? undefined);
     status[asm.id] = out.status;
     if (out.components !== fresh.components && out.components.some((c, i) => c !== fresh.components[i])) {
       cur = { ...cur, docs: cur.docs.map((d) => (d.id === asm.id ? { ...fresh, components: out.components } : d)) };
@@ -391,6 +427,7 @@ export function sameSel(a: Sel, b: Sel): boolean {
   if (a.k !== b.k) return false;
   if (a.k === 'geo' && b.k === 'geo') return samePath(a.path, b.path) && JSON.stringify(a.ref) === JSON.stringify(b.ref);
   if (a.k === 'comp' && b.k === 'comp') return samePath(a.path, b.path);
+  if (a.k === 'body' && b.k === 'body') return a.index === b.index;
   return (a as { id: Id }).id === (b as { id: Id }).id;
 }
 

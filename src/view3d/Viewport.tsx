@@ -11,7 +11,8 @@ import { cancelCommand, editFeature, exitSketch, okFeature, setDraft, viewBus } 
 import { assemblyBox, cancelMate, componentCollides, dragComponent, okMate } from '../app/assemblyActions';
 import { commandMarks, handlePick } from '../app/picking';
 import { cancelAppearance, okAppearance, startAppearance } from '../app/appearanceActions';
-import { commitFrom, getState, samePath, sameSel, setState, toast, useApp, type DisplayMode, type Sel } from '../app/store';
+import { commitFrom, getState, samePath, sameSel, setState, toast, useApp, workPart, type DisplayMode, type Sel } from '../app/store';
+import { getBuilt } from '../app/built';
 import { poseApply } from '../lib/assembly';
 import { findAssembly, findDoc, type Frame, type Project } from '../lib/doc';
 import { STD_FRAMES, to3 } from '../lib/frames';
@@ -141,7 +142,7 @@ export function Viewport() {
   const shownRef = useRef(shown);
   shownRef.current = shown;
   const doc = findDoc(project, active);
-  const marks = useMemo(() => commandMarks(), [cmd, state.context]); // eslint-disable-line react-hooks/exhaustive-deps
+  const marks = useMemo(() => commandMarks(), [cmd, state.context, state.sel, project]); // eslint-disable-line react-hooks/exhaustive-deps
   const drag = useRef<
     | null
     | { mode: 'orbit' | 'pan' | 'click' | 'sketch' | 'handle'; x: number; y: number; moved: boolean; hit: Hit | null; button: number }
@@ -478,6 +479,22 @@ export function Viewport() {
   const selPlane = (ref: unknown) => sel.some((s) => s.k === 'geo' && s.ref.t === 'plane' && JSON.stringify(s.ref.plane) === JSON.stringify(ref));
   const hovPlane = (ref: unknown) => !!hover && hover.k === 'geo' && hover.ref.t === 'plane' && JSON.stringify(hover.ref.plane) === JSON.stringify(ref);
   const selComp = sel.flatMap((s) => (s.k === 'comp' ? [s.path] : []));
+  // Solid bodies of the part being worked on: lit up when picked in the Solid Bodies folder, and (in a
+  // multibody part) when the feature that made the board is picked in the tree.
+  const bodyPart = workPart();
+  const bodyBuilt = bodyPart ? getBuilt(bodyPart) : null;
+  const bodyList = bodyBuilt?.bodies ?? [];
+  const bodySel = [
+    ...new Set(
+      sel.flatMap((s) => {
+        if (s.k === 'body') return s.index < bodyList.length ? [s.index] : [];
+        if (s.k === 'feature' && bodyList.length > 1) return bodyList.flatMap((b, i) => (b.featureId === s.id ? [i] : []));
+        return [];
+      }),
+    ),
+  ];
+  const bodyHover = state.bodyHover ?? null;
+  const bodyLights = bodySel.length || bodyHover !== null ? { sel: bodySel, hover: bodyHover } : undefined;
   const activeSketch = shown.sketches.find((s) => s.active);
   const cursor = sketch && sketch.tool !== 'select' ? 'crosshair' : cmd?.t === 'sketchPlane' ? 'cell' : 'default';
   const confirm = sketch
@@ -525,6 +542,7 @@ export function Viewport() {
                   mmPerPx={mmPerPx}
                   viewQuat={quat}
                   clip={clip}
+                  bodies={sp.built === bodyBuilt ? bodyLights : undefined}
                   tint={selComp.some((p) => samePath(p, sp.path.slice(0, p.length))) ? '#9cc8ff' : null}
                 />
               ))}
