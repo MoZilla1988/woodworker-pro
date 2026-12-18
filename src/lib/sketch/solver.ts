@@ -556,7 +556,8 @@ export function solveSketch(sk: SketchData, opts: SolveOptions = {}): SolveResul
   }
   const start = Float64Array.from(v);
   let ok = levenbergMarquardt(sys, extra);
-  if (extra.length) ok = levenbergMarquardt(sys, [], 20) && ok;
+  // The pull of a drag fights the relations a little, so after a drag it is the tidy-up pass that says whether they hold.
+  if (extra.length) ok = levenbergMarquardt(sys, [], 20);
   if (!ok) {
     // Leave the sketch where it was rather than in a half-solved state.
     v.set(start);
