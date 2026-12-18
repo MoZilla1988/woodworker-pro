@@ -3,7 +3,7 @@
 
 import type { Id, RelationType, SketchFeature, SkEntity } from '../lib/doc';
 import { to2 } from '../lib/frames';
-import { addCircle, addLine, addRelation, deleteItems, mirrorEntities, offsetEntities, setConstruction } from '../lib/sketch/edit';
+import { addCircle, addLine, addRelation, deleteItems, mirrorEntities, offsetEntities, setConstruction, type OffsetOptions } from '../lib/sketch/edit';
 import { currentSketch, planeFromSelection, setSketch, startSketch } from './actions';
 import { getBuiltWith } from './built';
 import { getState, setState, toast, workPart } from './store';
@@ -134,6 +134,14 @@ export function toggleDynamicMirror(): void {
   toast('Dynamic Mirror is on: what you draw is mirrored about the centerline.');
 }
 
+/** The distance used last time, offered again the next time. */
+let lastOffset = 10;
+
+/** The signed distance and options Offset Entities passes to the sketch for its PropertyManager settings. */
+export function offsetArgs(cmd: { distance: number; reverse: boolean; chain: boolean; side?: [number, number] }): [number, OffsetOptions] {
+  return [cmd.reverse ? -cmd.distance : cmd.distance, { chain: cmd.chain, toward: cmd.side }];
+}
+
 /** Lines converted from the face just for an offset; they become construction lines afterwards. */
 let offsetHelpers: Id[] = [];
 
@@ -149,7 +157,9 @@ export function startOffset(): void {
     }
     startSketch(plane);
   }
-  if (!selectedSketchIds().length) {
+  // Lines picked beforehand are offset on their own; the outline of a face is offset as one closed shape.
+  const picked = selectedSketchIds().length > 0;
+  if (!picked) {
     const before = currentSketch();
     const made = before ? convertEntities(true) : [];
     if (!made.length) {
@@ -159,14 +169,25 @@ export function startOffset(): void {
     offsetHelpers = made;
     setState({ sel: made.map((id) => ({ k: 'sk' as const, id })) });
   }
-  setState({ cmd: { t: 'offsetEntities', distance: 2, reverse: offsetHelpers.length > 0 }, leftTab: 'pm' });
+  const last = lastOffset;
+  setState({ cmd: { t: 'offsetEntities', distance: last, reverse: offsetHelpers.length > 0, chain: !picked }, leftTab: 'pm' });
 }
 
 export function okOffset(): void {
   const s = getState();
   const sk = currentSketch();
   if (s.cmd?.t !== 'offsetEntities' || !sk) return;
-  let next = offsetEntities(sk, selectedSketchIds(), s.cmd.reverse ? -s.cmd.distance : s.cmd.distance);
+  const ids = selectedSketchIds().filter((id) => sk.entities.some((e) => e.id === id));
+  if (!ids.length) {
+    toast('Click the sketch line to offset first.');
+    return;
+  }
+  lastOffset = s.cmd.distance;
+  let next = offsetEntities(sk, ids, ...offsetArgs(s.cmd));
+  if (next === sk) {
+    toast('That could not be offset by this much. Try a smaller distance, or the other side.');
+    return;
+  }
   if (offsetHelpers.length) next = setConstruction(next, offsetHelpers, true);
   offsetHelpers = [];
   setSketch(next);

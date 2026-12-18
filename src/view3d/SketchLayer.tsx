@@ -4,6 +4,7 @@
 import { Html, Line } from '@react-three/drei';
 import { useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react';
 import { currentSketch, setSketch } from '../app/actions';
+import { offsetArgs } from '../app/sketchActions';
 import { getState, select, setState, toast, useApp, type SketchTool } from '../app/store';
 import { poseApply, poseInverse } from '../lib/assembly';
 import type { DimType, Id, SkDim, SkEntity, SketchFeature } from '../lib/doc';
@@ -151,7 +152,7 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
   const offsetPreview = useMemo((): P2[][] => {
     if (!offsetCmd || !selIds.size || !(offsetCmd.distance > 0)) return [];
     try {
-      const next = offsetEntities(sk, [...selIds], offsetCmd.reverse ? -offsetCmd.distance : offsetCmd.distance);
+      const next = offsetEntities(sk, [...selIds], ...offsetArgs(offsetCmd));
       const old = new Set(sk.entities.map((e) => e.id));
       return next.entities.filter((e) => !old.has(e.id)).map((e) => entityPolyline(next, e));
     } catch {
@@ -225,7 +226,8 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
     let bd = 7 * px;
     for (const e of sk.entities) {
       if (skip.includes(e.id)) continue;
-      const d = distToPolyline(p, entityPolyline(sk, e));
+      // A reference edge taken from the model often lies right under a drawn line: the drawn line wins.
+      const d = distToPolyline(p, entityPolyline(sk, e)) + (e.refOnly ? 3 * px : 0);
       if (d < bd) {
         bd = d;
         best = e.id;
@@ -561,6 +563,13 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
         const pid = hitPoint(p);
         const eid = pid ? null : hitEntity(p);
         const id = pid ?? eid;
+        const offsetting = getState().cmd?.t === 'offsetEntities' ? getState().cmd : null;
+        if (offsetting?.t === 'offsetEntities') {
+          // Offset Entities: a click on a line picks it (or lets it go); a click beside the lines says which side the copy goes on.
+          if (eid) select({ k: 'sk', id: eid }, true);
+          else if (!pid) setState({ cmd: { ...offsetting, side: p, reverse: false } });
+          return true;
+        }
         if (!id) {
           if (!e.shiftKey && !e.ctrlKey && !e.metaKey) select(null);
           return false;

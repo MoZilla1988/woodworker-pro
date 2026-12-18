@@ -965,9 +965,13 @@ export function PropertyManager() {
           <Header icon="offset" title="Offset Entities" onOk={okOffset} onCancel={cancelOffset} />
           <Section title="Parameters">
             <NumInput label="Offset distance" value={cmd.distance} unit={unit} min={0.01} onChange={(v) => setState({ cmd: { ...cmd, distance: v } })} autoFocus />
-            <label className="check">
-              <input type="checkbox" checked={cmd.reverse} onChange={(e) => setState({ cmd: { ...cmd, reverse: e.target.checked } })} /> Reverse (offset inward)
+            <label className="check" title="Flip the offset to the other side. You can also just click the side you want in the drawing.">
+              <input type="checkbox" checked={cmd.reverse} onChange={(e) => setState({ cmd: { ...cmd, reverse: e.target.checked } })} /> Reverse
             </label>
+            <label className="check" title="On: the whole connected outline is offset, and a closed outline stays closed. Off: only the lines you picked are offset.">
+              <input type="checkbox" checked={cmd.chain} onChange={(e) => setState({ cmd: { ...cmd, chain: e.target.checked } })} /> Select chain (offset the whole outline)
+            </label>
+            <p className="hint">Click the lines to offset. Then click the side you want the copy on. The yellow line shows where it will land.</p>
           </Section>
         </div>
       );
