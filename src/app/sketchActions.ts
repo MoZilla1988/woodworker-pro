@@ -5,6 +5,7 @@ import type { Id, RelationType, SketchFeature, SkEntity } from '../lib/doc';
 import { to2 } from '../lib/frames';
 import { addCircle, addLine, addRelation, deleteItems, mirrorEntities, offsetEntities, setConstruction, type OffsetOptions } from '../lib/sketch/edit';
 import { currentSketch, planeFromSelection, setSketch, startSketch } from './actions';
+import { referenceOutline, snapTargets } from '../lib/sketch/modelSnap';
 import { getBuiltWith } from './built';
 import { getState, setState, toast, workPart } from './store';
 
@@ -142,10 +143,41 @@ export function offsetArgs(cmd: { distance: number; reverse: boolean; chain: boo
   return [cmd.reverse ? -cmd.distance : cmd.distance, { chain: cmd.chain, toward: cmd.side }];
 }
 
-/** Lines converted from the face just for an offset; they become construction lines afterwards. */
+/** Reference edges put into the sketch just for this offset; they are taken out again afterwards. */
 let offsetHelpers: Id[] = [];
+/** Whether Select chain was ticked last time. */
+let lastChain = false;
 
-/** Offset Entities. With nothing selected in a sketch on a face, the outline of that face is offset (as in the SolidWorks lid lesson). */
+/** The edges of the part that lie in the plane of the open sketch, as reference edges in it. */
+function faceOutline(sk: SketchFeature): { sk: SketchFeature; ids: Id[]; made: Id[] } {
+  const part = workPart();
+  const none = { sk, ids: [], made: [] };
+  if (!part) return none;
+  const built = getBuiltWith(part, { upTo: part.features.findIndex((f) => f.id === sk.id) + 1 });
+  const placed = built?.sketches[sk.id];
+  if (!built || !placed) return none;
+  return referenceOutline(sk, snapTargets(placed.frame, built.edges));
+}
+
+/** Offset Entities remembers the reference edges it put in so they can be taken out again. */
+export function noteOffsetHelpers(ids: Id[]): void {
+  offsetHelpers = [...offsetHelpers, ...ids.filter((id) => !offsetHelpers.includes(id))];
+}
+
+/** Take out what Offset Entities put into the sketch, however the command was left. */
+export function dropOffsetHelpers(): void {
+  const sk = currentSketch();
+  const ids = offsetHelpers.filter((id) => sk?.entities.some((e) => e.id === id));
+  offsetHelpers = [];
+  if (sk && ids.length) setSketch(deleteItems(sk, ids), false);
+}
+
+/**
+ * Offset Entities. Lines picked beforehand are offset; more lines, and edges
+ * of the part, can be picked while its panel is open. In a sketch with
+ * nothing drawn yet, the outline of the face is picked to start with (as in
+ * the SolidWorks lid lesson).
+ */
 export function startOffset(): void {
   offsetHelpers = [];
   if (!currentSketch()) {
@@ -157,20 +189,29 @@ export function startOffset(): void {
     }
     startSketch(plane);
   }
-  // Lines picked beforehand are offset on their own; the outline of a face is offset as one closed shape.
-  const picked = selectedSketchIds().length > 0;
-  if (!picked) {
-    const before = currentSketch();
-    const made = before ? convertEntities(true) : [];
-    if (!made.length) {
-      toast('There is nothing to offset yet. Select the sketch lines to offset first, or sketch on a flat face of the part to offset its outline.');
-      return;
+  const sk = currentSketch();
+  const session = getState().sketch;
+  if (!sk || !session) return;
+  const picked = selectedSketchIds().some((id) => sk.entities.some((e) => e.id === id));
+  // In a sketch with nothing drawn yet, the outline of the face is what there is to offset: pick it all.
+  const empty = !sk.entities.some((e) => !e.refOnly);
+  let outline = false;
+  if (!picked && empty) {
+    const o = faceOutline(sk);
+    if (o.ids.length) {
+      offsetHelpers = o.made;
+      if (o.made.length) setSketch(o.sk, false);
+      setState({ sel: o.ids.map((id) => ({ k: 'sk' as const, id })) });
+      outline = true;
     }
-    offsetHelpers = made;
-    setState({ sel: made.map((id) => ({ k: 'sk' as const, id })) });
   }
-  const last = lastOffset;
-  setState({ cmd: { t: 'offsetEntities', distance: last, reverse: offsetHelpers.length > 0, chain: !picked }, leftTab: 'pm' });
+  // The pointer picks lines while the panel is open, whatever drawing tool was in use.
+  setState({
+    sketch: { ...session, tool: 'select' },
+    sel: getState().sel.filter((x) => x.k === 'sk'),
+    cmd: { t: 'offsetEntities', distance: lastOffset, reverse: outline, chain: outline || lastChain },
+    leftTab: 'pm',
+  });
 }
 
 export function okOffset(): void {
@@ -179,16 +220,17 @@ export function okOffset(): void {
   if (s.cmd?.t !== 'offsetEntities' || !sk) return;
   const ids = selectedSketchIds().filter((id) => sk.entities.some((e) => e.id === id));
   if (!ids.length) {
-    toast('Click the sketch line to offset first.');
+    toast('Click the line to offset first: one you sketched, or an edge of the part.');
     return;
   }
   lastOffset = s.cmd.distance;
+  lastChain = s.cmd.chain;
   let next = offsetEntities(sk, ids, ...offsetArgs(s.cmd));
   if (next === sk) {
     toast('That could not be offset by this much. Try a smaller distance, or the other side.');
     return;
   }
-  if (offsetHelpers.length) next = setConstruction(next, offsetHelpers, true);
+  if (offsetHelpers.length) next = deleteItems(next, offsetHelpers);
   offsetHelpers = [];
   setSketch(next);
   setState({ cmd: null, leftTab: 'tree', sel: [] });
