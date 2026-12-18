@@ -97,7 +97,8 @@ export type Command =
   /** Edit Appearance: what was picked, the look chosen so far, and the project as it was (put back on Cancel). */
   | { t: 'appearance'; scope: import('../lib/appearance').AppearanceScope; picks: import('../lib/appearance').AppearancePick[]; app: import('../lib/appearance').Appearance | null; before: Project }
   | { t: 'measure'; picks: Extract<Sel, { k: 'geo' }>[] }
-  | { t: 'offsetEntities'; distance: number; reverse: boolean }
+  /** Offset Entities. `chain`: offset whole outlines (Select chain). `side`: the spot clicked to say which way, in sketch coordinates. */
+  | { t: 'offsetEntities'; distance: number; reverse: boolean; chain: boolean; side?: [number, number] }
   | { t: 'interference'; hits: { a: Id; b: Id; volume: number }[] | null }
   /** Drawing: placing a new view; the model and orientation are chosen in the PropertyManager. */
   | { t: 'placeView'; kind: 'standard3' | 'model' | 'projected' | 'section' | 'detail' | 'auxiliary'; model: Id | null; orient: string; display: string; parent?: Id; exploded?: boolean }

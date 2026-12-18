@@ -144,6 +144,32 @@ describe('profiles', () => {
     const areas = [p.regions[0].outer, ...p.regions[0].holes].map((l) => Math.abs(polygonArea(loopPoints(l)))).sort((a, b) => a - b);
     expect(areas[0]).toBeCloseTo(6000, 3);
     expect(areas[1]).toBeCloseTo(110 * 70, 3);
+  });
+
+  it('offsets a picked line toward the side that was clicked', () => {
+    const [rect, ids] = addRectangle(sk0(), { x: 0, y: 0 }, { x: 100, y: 60 });
+    const added = (next: typeof rect) => next.entities.filter((e) => !rect.entities.includes(e));
+    const ys = (next: typeof rect) => added(next).flatMap((e) => (e.type === 'line' ? [e.a, e.b] : [])).map((id) => next.points.find((q) => q.id === id)!.y);
+    // The bottom line alone, clicked above it: one new line 10 up, the same length.
+    const up = offsetEntities(rect, [ids[0]], 10, { chain: false, toward: [50, 30] });
+    expect(added(up)).toHaveLength(1);
+    expect(ys(up)).toEqual([10, 10]);
+    // Clicked below it, and Reverse from above: 10 down.
+    expect(ys(offsetEntities(rect, [ids[0]], 10, { chain: false, toward: [50, -30] }))).toEqual([-10, -10]);
+    expect(ys(offsetEntities(rect, [ids[0]], -10, { chain: false, toward: [50, 30] }))).toEqual([-10, -10]);
+    // Two opposite sides, clicked between them: both copies come inward.
+    const both = offsetEntities(rect, [ids[0], ids[2]], 10, { chain: false, toward: [50, 30] });
+    expect(ys(both).sort((a, b) => a - b)).toEqual([10, 10, 50, 50]);
+    // Select chain: the whole rectangle, kept closed, inside when clicked inside and outside when clicked outside.
+    const area = (next: typeof rect) => {
+      const p = sketchProfiles(next.points, next.entities);
+      return [p.regions[0].outer, ...p.regions[0].holes].map((l) => Math.abs(polygonArea(loopPoints(l)))).sort((a, b) => a - b);
+    };
+    expect(area(offsetEntities(rect, [ids[0]], 10, { chain: true, toward: [50, 30] }))[0]).toBeCloseTo(80 * 40, 3);
+    expect(area(offsetEntities(rect, [ids[0]], 10, { chain: true, toward: [150, 30] }))[1]).toBeCloseTo(120 * 80, 3);
+    // A construction line is in no outline, but can still be offset.
+    const [withCl, cl] = addLine(sk0(), { x: 0, y: 0 }, { x: 0, y: 50 }, { construction: true });
+    expect(offsetEntities(withCl, [cl], 5, { toward: [20, 10] }).entities).toHaveLength(2);
     expect(deleteItems(rect, [ids[0]]).entities.length).toBe(rect.entities.length - 1);
   });
 

@@ -4,7 +4,7 @@
 
 import { newId, type DimType, type Id, type PlaneRef, type RelationType, type SkDim, type SkEntity, type SketchFeature, type SkPoint, type SkRelation } from '../doc';
 import { offsetLoop } from './offset';
-import { loopPoints, polygonArea, sketchProfiles, type P2, type Seg } from './profiles';
+import { loopPoints, polygonArea, segPoints, sketchProfiles, type Loop, type P2, type Seg } from './profiles';
 import { measureDim, type SketchData } from './solver';
 
 export const ORIGIN = 'origin';
@@ -336,19 +336,76 @@ function segsToSketch(sk0: Sk, segs: Seg[], closed: boolean): Sk {
   return sk;
 }
 
+export interface OffsetOptions {
+  /**
+   * Select chain: offset the whole outline each picked piece belongs to, and
+   * keep a closed outline closed. Off: offset only the pieces that were picked.
+   */
+  chain?: boolean;
+  /** Offset toward this spot (the side that was clicked). A negative distance then goes the other way. */
+  toward?: P2;
+}
+
+const distToSegs = (p: P2, segs: Seg[]): number => {
+  let best = Infinity;
+  for (const s of segs) {
+    const pts = segPoints(s);
+    if (s.type === 'circle' || s.type === 'ellipse') pts.push(pts[0]);
+    for (let i = 0; i + 1 < pts.length; i++) {
+      const [ax, ay] = pts[i];
+      const dx = pts[i + 1][0] - ax;
+      const dy = pts[i + 1][1] - ay;
+      const l2 = dx * dx + dy * dy;
+      const t = l2 ? Math.max(0, Math.min(1, ((p[0] - ax) * dx + (p[1] - ay) * dy) / l2)) : 0;
+      best = Math.min(best, Math.hypot(p[0] - ax - dx * t, p[1] - ay - dy * t));
+    }
+  }
+  return best;
+};
+
 /**
- * Offset Entities: copy the chains and loops that contain `ids`, `d` mm
- * outward (negative = inward).
+ * Offset Entities: copy what is picked `d` mm sideways. With Select chain
+ * (the default) the whole chain or closed outline around each picked piece
+ * is offset as one; without it only the picked pieces are. The copy goes
+ * toward the clicked side when one is given; otherwise outward from a closed
+ * outline (negative = inward).
  */
-export function offsetEntities(sk: Sk, ids: Id[], d: number): Sk {
-  const prof = sketchProfiles(sk.points, sk.entities);
+export function offsetEntities(sk: Sk, ids: Id[], d: number, opts: OffsetOptions = {}): Sk {
+  const chain = opts.chain !== false;
+  const loops: Loop[] = [];
+  const done = new Set<Id>();
+  if (chain) {
+    const prof = sketchProfiles(sk.points, sk.entities);
+    for (const loop of [...prof.regions.flatMap((r) => [r.outer, ...r.holes]), ...prof.open]) {
+      if (!loop.segs.some((s) => ids.includes(s.id))) continue;
+      loops.push(loop);
+      loop.segs.forEach((s) => done.add(s.id));
+    }
+  }
+  // Pieces on their own: everything picked without Select chain, and construction or reference lines (they are in no outline).
+  for (const id of ids) {
+    if (done.has(id)) continue;
+    const e = sk.entities.find((x) => x.id === id);
+    if (!e) continue;
+    const prof = sketchProfiles(sk.points, [{ ...e, construction: false, refOnly: false }]);
+    loops.push(...prof.regions.flatMap((r) => [r.outer, ...r.holes]), ...prof.open);
+  }
   let out = sk;
-  const loops = [...prof.regions.flatMap((r) => [r.outer, ...r.holes]), ...prof.open];
   for (const loop of loops) {
-    if (!loop.segs.some((s) => ids.includes(s.id))) continue;
     // Outward is to the right of a counter-clockwise loop.
     const ccw = !loop.closed || polygonArea(loopPoints(loop)) > 0;
-    const off = offsetLoop(loop, ccw ? -d : d);
+    let off = offsetLoop(loop, ccw ? -d : d);
+    if (opts.toward) {
+      // Try both sides and keep the one nearer the click (the far one when reversed).
+      const m = Math.abs(d);
+      const left = offsetLoop(loop, m);
+      const right = offsetLoop(loop, -m);
+      const dl = left ? distToSegs(opts.toward, left.segs) : Infinity;
+      const dr = right ? distToSegs(opts.toward, right.segs) : Infinity;
+      const near = dl <= dr ? left : right;
+      const far = dl <= dr ? right : left;
+      off = d >= 0 ? near : far;
+    }
     if (off) out = segsToSketch(out, off.segs, loop.closed);
   }
   return out;
