@@ -4,7 +4,7 @@
 import type { Id, RelationType, SketchFeature, SkEntity } from '../lib/doc';
 import { to2 } from '../lib/frames';
 import { addCircle, addLine, addRelation, deleteItems, mirrorEntities, offsetEntities, setConstruction } from '../lib/sketch/edit';
-import { currentSketch, setSketch } from './actions';
+import { currentSketch, planeFromSelection, setSketch, startSketch } from './actions';
 import { getBuiltWith } from './built';
 import { getState, setState, toast, workPart } from './store';
 
@@ -140,11 +140,20 @@ let offsetHelpers: Id[] = [];
 /** Offset Entities. With nothing selected in a sketch on a face, the outline of that face is offset (as in the SolidWorks lid lesson). */
 export function startOffset(): void {
   offsetHelpers = [];
+  if (!currentSketch()) {
+    // Not sketching yet: with a flat face (or a plane) picked, open a sketch on it and offset its outline.
+    const plane = planeFromSelection(getState().sel);
+    if (!plane) {
+      toast('Click a flat face of the part first, then click Offset Entities: the outline of that face is offset.');
+      return;
+    }
+    startSketch(plane);
+  }
   if (!selectedSketchIds().length) {
     const before = currentSketch();
     const made = before ? convertEntities(true) : [];
     if (!made.length) {
-      toast('Select the sketch lines to offset first.');
+      toast('There is nothing to offset yet. Select the sketch lines to offset first, or sketch on a flat face of the part to offset its outline.');
       return;
     }
     offsetHelpers = made;
