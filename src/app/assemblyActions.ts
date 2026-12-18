@@ -275,9 +275,18 @@ function addWidthPick(asm: AssemblyDoc, cmd: MateCmd, end: MateEnd): void {
   const s = getState();
   const geo = (e: MateEnd) => mateEndGeo(s.project, asm, e, getBuilt);
   // After the faces have sorted themselves out, a further click starts from what was clicked before.
-  const loose = [...(cmd.loose ?? cmd.picks), end];
+  const before = cmd.loose ?? cmd.picks;
   const same = (a: MateEnd, b: MateEnd) => a.path.join('/') === b.path.join('/') && JSON.stringify(a.ref) === JSON.stringify(b.ref);
-  if (loose.slice(0, -1).some((e) => same(e, end))) return;
+  let added = end;
+  if (before.some((e) => same(e, end))) {
+    // Clicking a face a second time means "and this part's far side too": the way to center on a slab
+    // (a countertop) without turning the view to reach its hidden end.
+    const r = resolvePath(s.project, asm, end.path);
+    const ref = r ? oppositeFace(getBuilt(r.part, r.configId), end.ref) : null;
+    if (!ref || before.filter((e) => e.path[0] === end.path[0]).length > 1) return;
+    added = { path: end.path, ref };
+  }
+  const loose = [...before, added];
   const geos = loose.map(geo);
   if (geos.some((g) => !g)) return;
   const plan = arrangeWidthPicks(loose.map((e, i) => ({ comp: e.path[0], geo: geos[i]! })));
@@ -296,7 +305,7 @@ function addWidthPick(asm: AssemblyDoc, cmd: MateCmd, end: MateEnd): void {
     const width = plan.width.map((i) => loose[i]);
     const name = (e: MateEnd) => labels.get(e.path[0]) ?? 'component';
     // Say what was understood, so a mix-up shows at once.
-    toast(`Width: ${name(loose[plan.tab[0]])} goes between ${width[0].path[0] === width[1].path[0] ? `the two faces of ${name(width[0])}` : `${name(width[0])} and ${name(width[1])}`}.`);
+    toast(plan.on ? `Width: ${name(loose[plan.tab[0]])} is centered on ${name(width[0])}.` : `Width: ${name(loose[plan.tab[0]])} goes between ${width[0].path[0] === width[1].path[0] ? `the two faces of ${name(width[0])}` : `${name(width[0])} and ${name(width[1])}`}.`);
     if (width[0].path[0] !== width[1].path[0]) {
       // The inside face of a panel is often hidden behind the panel itself. If the two faces look the same way,
       // one of them is an outside face: use that panel's other side, so the width is the opening between the two.

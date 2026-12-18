@@ -160,6 +160,23 @@ describe('Width mate picks', () => {
   });
 });
 
+describe('Width mate centering one part on another', () => {
+  it('puts a sink in the middle of a countertop', () => {
+    const project = newProject();
+    const top = block(project, 'top', 1200, 30, 500);
+    const sink = block(project, 'sink', 400, 150, 300);
+    const m: Mate = { id: 'w', name: 'Width1', type: 'width', a: onFace('t', face(top, [-1, 0, 0])), a2: onFace('t', face(top, [1, 0, 0])), b: onFace('s', face(sink, [-1, 0, 0])), b2: onFace('s', face(sink, [1, 0, 0])) };
+    const out = solveAssembly(project, asmOf(project, [comp('t', top, [0, 0, 0], true), comp('s', sink, [-900, 200, 40])], [m]), getBuilt);
+    expect(out.status.w).toBe('ok');
+    expect(out.components[1].pos).toEqual([400, 200, 40]);
+    // Front to back as well, with a second Width mate.
+    const m2: Mate = { ...m, id: 'w2', name: 'Width2', a: onFace('t', face(top, [0, 0, -1])), a2: onFace('t', face(top, [0, 0, 1])), b: onFace('s', face(sink, [0, 0, -1])), b2: onFace('s', face(sink, [0, 0, 1])) };
+    const both = solveAssembly(project, asmOf(project, [comp('t', top, [0, 0, 0], true), comp('s', sink, [-900, 200, 40])], [m, m2]), getBuilt);
+    expect(both.status).toEqual({ w: 'ok', w2: 'ok' });
+    expect(both.components[1].pos).toEqual([400, 200, 100]);
+  });
+});
+
 describe('Width mate in any picking order', () => {
   const pl = (comp: string, x: number, nx: number) => ({ comp, geo: { t: 'plane' as const, p: [x, 0, 0] as Vec3, n: [nx, 0, 0] as Vec3 } });
   // A drawer sitting out in front (x 600..962), and panels with inside faces at x = 418 and 782.
@@ -193,8 +210,18 @@ describe('Width mate in any picking order', () => {
     expect(arrangeWidthPicks([peg, p1, p2])).toEqual({ ok: true, width: [1, 2], tab: [0] });
   });
 
+  it('the outside faces of two parts center the narrower one on the wider one', () => {
+    // A sink 400 wide and a countertop 1200 wide, either one first.
+    const s1 = pl('sink', 2000, -1);
+    const s2 = pl('sink', 2400, 1);
+    const t1 = pl('top', 0, -1);
+    const t2 = pl('top', 1200, 1);
+    expect(arrangeWidthPicks([s1, s2, t1])).toMatchObject({ ok: false, more: expect.stringMatching(/same face again/) });
+    expect(arrangeWidthPicks([s1, s2, t1, t2])).toEqual({ ok: true, width: [2, 3], tab: [0, 1], on: true });
+    expect(arrangeWidthPicks([t1, t2, s2, s1])).toEqual({ ok: true, width: [0, 1], tab: [2, 3], on: true });
+  });
+
   it('turns down picks that cannot make a Width mate', () => {
-    expect(arrangeWidthPicks([dL, dR, pl('e', 0, -1), pl('e', 50, 1)])).toMatchObject({ ok: false, bad: expect.any(String) });
     expect(arrangeWidthPicks([p1, { comp: 'p2', geo: { t: 'plane', p: [0, 0, 0], n: [0, 1, 0] } }])).toMatchObject({ ok: false, bad: expect.stringMatching(/parallel/) });
     expect(arrangeWidthPicks([p1, p2, dL, dR, pl('x', 0, 1)])).toMatchObject({ ok: false, bad: expect.any(String) });
   });

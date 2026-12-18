@@ -538,7 +538,7 @@ export function widthFaceLookingAway(a: Geo, b: Geo): 0 | 1 | null {
 
 export type WidthPlan =
   /** Indexes into the picks: the two sides of the opening, and the tab's face or two faces. */
-  | { ok: true; width: [number, number]; tab: [number] | [number, number] }
+  | { ok: true; width: [number, number]; tab: [number] | [number, number]; /** The width is the outside of a part (a slab the tab is centred on), not an opening. */ on?: boolean }
   /** Not enough yet (`more` says what to click next) or picks that cannot make a Width mate (`bad`). */
   | { ok: false; more?: string; bad?: string };
 
@@ -546,7 +546,8 @@ export type WidthPlan =
  * Width mate: work out which picked faces are the opening and which are the tab, whatever order they were
  * clicked in. Two faces of one part that look away from each other are a tab (a drawer's two outside faces);
  * two that look at each other are an opening cut in one part; single faces on two parts are the two sides of
- * an opening between them. With one face on each of three parts, the last one clicked is the tab.
+ * an opening between them. With one face on each of three parts, the last one clicked is the tab. The outside
+ * faces of two parts centre the narrower one on the wider one.
  */
 export function arrangeWidthPicks(picks: { comp: Id; geo: Geo }[]): WidthPlan {
   const flat = picks.map((p, i) => ({ ...p, i })).filter((p) => p.geo.t === 'plane') as { comp: Id; geo: Extract<Geo, { t: 'plane' }>; i: number }[];
@@ -570,6 +571,12 @@ export function arrangeWidthPicks(picks: { comp: Id; geo: Geo }[]): WidthPlan {
     }
   }
   singles.sort((a, b) => a.i - b.i);
+  if (tabs.length === 2 && !round.length && !openings.length && !singles.length) {
+    // The outside faces of two parts: centre the narrower part on the wider one (a sink on a countertop).
+    const span = ([i, j]: [number, number]) => Math.abs(dot(sub(picks[j].geo.p, picks[i].geo.p), flat[0].geo.n));
+    const [wide, narrow] = span(tabs[0]) >= span(tabs[1]) ? [tabs[0], tabs[1]] : [tabs[1], tabs[0]];
+    return { ok: true, width: wide, tab: narrow, on: true };
+  }
   if (tabs.length + round.length > 1) return { ok: false, bad: 'Only one part can go in the middle. Pick the two outside faces of one part, and one face on each side of the opening.' };
   if (openings.length > 1) return { ok: false, bad: 'Only one opening can be picked.' };
   const tab: [number] | [number, number] | null = round.length ? [round[0].i] : (tabs[0] ?? null);
@@ -581,7 +588,7 @@ export function arrangeWidthPicks(picks: { comp: Id; geo: Geo }[]): WidthPlan {
   if (tab) {
     if (singles.length === 2) return { ok: true, width: [singles[0].i, singles[1].i], tab };
     if (singles.length > 2) return { ok: false, bad: 'That is one face too many for a Width mate.' };
-    return { ok: false, more: singles.length ? 'Now click a face on the other side of the opening.' : 'Now click a face on each side of the opening.' };
+    return { ok: false, more: singles.length ? 'Now click the face on the other side of the opening. To center on this part instead, click the same face again (or its far side).' : 'Now click a face on each side of the opening, or the two ends of the part to center it on.' };
   }
   if (singles.length > 3) return { ok: false, bad: 'That is one face too many for a Width mate.' };
   if (singles.length < 3) return { ok: false, more: singles.length === 2 ? 'Now click a side face of the part that goes in the middle.' : 'Click the faces of the opening and of the part that goes in it, in any order.' };
