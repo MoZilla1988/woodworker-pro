@@ -272,7 +272,7 @@ export function commandMarks(): Sel[] {
   const s = getState();
   const cmd = s.cmd;
   const path = s.context?.path ?? [];
-  if (cmd?.t === 'mate') return cmd.picks.map((p) => ({ k: 'geo', path: p.path, ref: p.ref }));
+  if (cmd?.t === 'mate') return (cmd.picks.length ? cmd.picks : (cmd.loose ?? [])).map((p) => ({ k: 'geo', path: p.path, ref: p.ref }));
   if (!cmd) {
     // A mate selected in the tree lights up the faces and edges it ties together.
     const asm = findAssembly(s.project, s.context?.asmId ?? s.active);

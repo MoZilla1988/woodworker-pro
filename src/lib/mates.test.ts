@@ -1,7 +1,7 @@
 // The Advanced and Mechanical mates on real solids: Width, Symmetric, Lock, limits, Profile Center,
 // Hinge, Slot and the motion mates (Gear, Rack Pinion, Screw, Linear Coupler).
 import { beforeAll, describe, expect, it } from 'vitest';
-import { mateEndGeo, mateLabel, mateName, oppositeFace, solveAssembly, widthFaceLookingAway, type GetBuilt } from './assembly';
+import { arrangeWidthPicks, mateEndGeo, mateLabel, mateName, oppositeFace, solveAssembly, widthFaceLookingAway, type GetBuilt } from './assembly';
 import { buildPart, type BuiltPart } from './build';
 import { newAssembly, newPart, newProject, type AssemblyDoc, type Component, type EdgeSig, type FaceSig, type Feature, type GeoRef, type Mate, type MateEnd, type PartDoc, type Project } from './doc';
 import { checkPick, endsFromPicks, MATE_GROUPS, MATE_SPECS, picksOf } from './mateSpecs';
@@ -157,6 +157,46 @@ describe('Width mate picks', () => {
     expect(widthFaceLookingAway({ t: 'plane', p: [0, 0, 0], n: [-1, 0, 0] }, { t: 'plane', p: [418, 0, 0], n: [-1, 0, 0] })).toBe(0);
     // Faces that look at each other are left alone.
     expect(widthFaceLookingAway({ t: 'plane', p: [18, 0, 0], n: [1, 0, 0] }, { t: 'plane', p: [418, 0, 0], n: [-1, 0, 0] })).toBeNull();
+  });
+});
+
+describe('Width mate in any picking order', () => {
+  const pl = (comp: string, x: number, nx: number) => ({ comp, geo: { t: 'plane' as const, p: [x, 0, 0] as Vec3, n: [nx, 0, 0] as Vec3 } });
+  // A drawer sitting out in front (x 600..962), and panels with inside faces at x = 418 and 782.
+  const dL = pl('d', 600, -1);
+  const dR = pl('d', 962, 1);
+  const p1 = pl('p1', 418, 1);
+  const p2 = pl('p2', 782, -1);
+
+  it('drawer faces first, then the panels', () => {
+    expect(arrangeWidthPicks([dL, dR])).toMatchObject({ ok: false, more: expect.stringMatching(/each side of the opening/) });
+    expect(arrangeWidthPicks([dL, dR, p2])).toMatchObject({ ok: false, more: expect.stringMatching(/other side/) });
+    expect(arrangeWidthPicks([dL, dR, p2, p1])).toEqual({ ok: true, width: [2, 3], tab: [0, 1] });
+  });
+
+  it('panels first, or all mixed up', () => {
+    expect(arrangeWidthPicks([p1, p2, dL, dR])).toEqual({ ok: true, width: [0, 1], tab: [2, 3] });
+    expect(arrangeWidthPicks([p1, dR, p2, dL])).toEqual({ ok: true, width: [0, 2], tab: [1, 3] });
+  });
+
+  it('one face on each of three parts: the last one clicked is the tab', () => {
+    expect(arrangeWidthPicks([p1, p2])).toMatchObject({ ok: false, more: expect.stringMatching(/goes in the middle/) });
+    expect(arrangeWidthPicks([p1, p2, dR])).toEqual({ ok: true, width: [0, 1], tab: [2] });
+  });
+
+  it('an opening cut in one part, and a round tab', () => {
+    const n1 = pl('f', 0, 1);
+    const n2 = pl('f', 400, -1);
+    expect(arrangeWidthPicks([n1, n2])).toMatchObject({ ok: false, more: expect.stringMatching(/goes in the opening/) });
+    expect(arrangeWidthPicks([dR, n1, n2])).toEqual({ ok: true, width: [1, 2], tab: [0] });
+    const peg = { comp: 'g', geo: { t: 'line' as const, p: [900, 0, 0] as Vec3, d: [0, 1, 0] as Vec3, r: 5 } };
+    expect(arrangeWidthPicks([peg, p1, p2])).toEqual({ ok: true, width: [1, 2], tab: [0] });
+  });
+
+  it('turns down picks that cannot make a Width mate', () => {
+    expect(arrangeWidthPicks([dL, dR, pl('e', 0, -1), pl('e', 50, 1)])).toMatchObject({ ok: false, bad: expect.any(String) });
+    expect(arrangeWidthPicks([p1, { comp: 'p2', geo: { t: 'plane', p: [0, 0, 0], n: [0, 1, 0] } }])).toMatchObject({ ok: false, bad: expect.stringMatching(/parallel/) });
+    expect(arrangeWidthPicks([p1, p2, dL, dR, pl('x', 0, 1)])).toMatchObject({ ok: false, bad: expect.any(String) });
   });
 });
 

@@ -536,6 +536,60 @@ export function widthFaceLookingAway(a: Geo, b: Geo): 0 | 1 | null {
   return toB > 0 ? 1 : 0;
 }
 
+export type WidthPlan =
+  /** Indexes into the picks: the two sides of the opening, and the tab's face or two faces. */
+  | { ok: true; width: [number, number]; tab: [number] | [number, number] }
+  /** Not enough yet (`more` says what to click next) or picks that cannot make a Width mate (`bad`). */
+  | { ok: false; more?: string; bad?: string };
+
+/**
+ * Width mate: work out which picked faces are the opening and which are the tab, whatever order they were
+ * clicked in. Two faces of one part that look away from each other are a tab (a drawer's two outside faces);
+ * two that look at each other are an opening cut in one part; single faces on two parts are the two sides of
+ * an opening between them. With one face on each of three parts, the last one clicked is the tab.
+ */
+export function arrangeWidthPicks(picks: { comp: Id; geo: Geo }[]): WidthPlan {
+  const flat = picks.map((p, i) => ({ ...p, i })).filter((p) => p.geo.t === 'plane') as { comp: Id; geo: Extract<Geo, { t: 'plane' }>; i: number }[];
+  const round = picks.map((p, i) => ({ ...p, i })).filter((p) => p.geo.t !== 'plane');
+  if (round.some((p) => p.geo.t !== 'line' || p.geo.r === undefined)) return { ok: false, bad: 'Pick flat faces (or one round face for a round tab), not edges or corners.' };
+  if (round.length > 1) return { ok: false, bad: 'Only one round face can be the tab.' };
+  if (flat.some((p) => Math.abs(dot(p.geo.n, flat[0].geo.n)) < 0.999)) return { ok: false, bad: 'That face is not parallel to the first one. A Width mate needs faces that are all parallel.' };
+  const byComp = new Map<Id, typeof flat>();
+  for (const p of flat) byComp.set(p.comp, [...(byComp.get(p.comp) ?? []), p]);
+  const tabs: [number, number][] = [];
+  const openings: [number, number][] = [];
+  const singles: typeof flat = [];
+  for (const group of byComp.values()) {
+    if (group.length > 2) return { ok: false, bad: 'That part already has two faces picked.' };
+    if (group.length === 1) singles.push(group[0]);
+    else {
+      const [f, g] = group;
+      if (dot(f.geo.n, g.geo.n) > 0) return { ok: false, bad: 'Those two faces of the same part look the same way. Pick its two opposite sides.' };
+      // Faces that look away from each other are the outside of a tab; faces that look at each other are an opening.
+      (dot(sub(g.geo.p, f.geo.p), f.geo.n) < 0 ? tabs : openings).push([f.i, g.i]);
+    }
+  }
+  singles.sort((a, b) => a.i - b.i);
+  if (tabs.length + round.length > 1) return { ok: false, bad: 'Only one part can go in the middle. Pick the two outside faces of one part, and one face on each side of the opening.' };
+  if (openings.length > 1) return { ok: false, bad: 'Only one opening can be picked.' };
+  const tab: [number] | [number, number] | null = round.length ? [round[0].i] : (tabs[0] ?? null);
+  if (openings.length) {
+    if (tab) return singles.length ? { ok: false, bad: 'That is one face too many for a Width mate.' } : { ok: true, width: openings[0], tab };
+    if (singles.length === 1) return { ok: true, width: openings[0], tab: [singles[0].i] };
+    return singles.length ? { ok: false, bad: 'That is one face too many for a Width mate.' } : { ok: false, more: 'Now click a side face of the part that goes in the opening.' };
+  }
+  if (tab) {
+    if (singles.length === 2) return { ok: true, width: [singles[0].i, singles[1].i], tab };
+    if (singles.length > 2) return { ok: false, bad: 'That is one face too many for a Width mate.' };
+    return { ok: false, more: singles.length ? 'Now click a face on the other side of the opening.' : 'Now click a face on each side of the opening.' };
+  }
+  if (singles.length > 3) return { ok: false, bad: 'That is one face too many for a Width mate.' };
+  if (singles.length < 3) return { ok: false, more: singles.length === 2 ? 'Now click a side face of the part that goes in the middle.' : 'Click the faces of the opening and of the part that goes in it, in any order.' };
+  // One face on each of three parts: the first two are the sides of the opening and the last one is the tab.
+  // (Where the parts sit now says nothing: the tab is usually still lying somewhere else.)
+  return { ok: true, width: [singles[0].i, singles[1].i], tab: [singles[2].i] };
+}
+
 /** The ends on each side of a mate. A side is one rigid thing the solver can move. */
 export function mateSides(m: Mate): { A: MateEnd[]; B: MateEnd[] } {
   if (m.type === 'width' || m.type === 'hinge') return { A: m.a2 ? [m.a, m.a2] : [m.a], B: m.b2 ? [m.b, m.b2] : [m.b] };

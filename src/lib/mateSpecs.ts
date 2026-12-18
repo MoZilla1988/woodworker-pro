@@ -64,7 +64,7 @@ export const MATE_SPECS: Record<MateType, MateSpec> = {
       { key: 'b2', label: 'Tab selection 2' },
     ],
     min: 3,
-    hint: 'Click a face on each side of the opening, then one side face of the part that goes between them (its other side is filled in for you)',
+    hint: 'Click the two outside faces of the part that goes in the middle and a face on each side of the opening, in any order. Shortcut: a face on each side of the opening, then one side of the middle part',
   },
   linearCoupler: {
     label: 'Linear/Linear Coupler',

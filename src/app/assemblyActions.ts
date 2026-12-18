@@ -1,7 +1,7 @@
 // What the Assembly tab's buttons do: insert components, mates, fix/float,
 // hide/show, exploded views.
 
-import { instanceLabels, instances, mateEndGeo, mateName, oppositeFace, poseApply, resolvePath, suggestMate, widthFaceLookingAway, wouldLoop } from '../lib/assembly';
+import { arrangeWidthPicks, instanceLabels, instances, mateEndGeo, mateName, oppositeFace, poseApply, resolvePath, suggestMate, widthFaceLookingAway, wouldLoop } from '../lib/assembly';
 import { findAssembly, findDoc, newId, type AssemblyDoc, type Component, type ExplodeStep, type Id, type Mate, type MateEnd, type MateType, type Project } from '../lib/doc';
 import { collides } from '../lib/interference';
 import type { Quat, Vec3 } from '../lib/quat';
@@ -210,6 +210,17 @@ function refreshDraft(cmd: MateCmd): void {
   } else transient(mateBefore, true);
 }
 
+/** Say so straight away when the new mate cannot hold: an older mate is already keeping this component in place. */
+function warnIfConflict(asm: AssemblyDoc, picks: MateEnd[]): void {
+  const now = getState();
+  const made = mateDraftId ? asmOf()?.mates.find((m) => m.id === mateDraftId) : null;
+  if (made && now.mateStatus[asm.id]?.[made.id] === 'conflict') {
+    const comps = new Set(picks.map((p) => p.path[0]));
+    const rivals = (asmOf()?.mates ?? []).filter((m) => m.id !== made.id && !m.suppressed && picksOf(m).some((e) => comps.has(e.path[0]) && !asm.components.find((c) => c.id === e.path[0])?.fixed));
+    toast(`${made.name} cannot hold together with the mates already on these components${rivals.length ? ` (${rivals.slice(0, 4).map((m) => m.name).join(', ')}${rivals.length > 4 ? ' ...' : ''})` : ''}. Delete or suppress the one that holds it in place.`);
+  }
+}
+
 export function addMatePick(sel: Extract<Sel, { k: 'geo' }>): void {
   const s = getState();
   const asm = asmOf();
@@ -217,6 +228,10 @@ export function addMatePick(sel: Extract<Sel, { k: 'geo' }>): void {
   if (!asm || cmd?.t !== 'mate') return;
   if (!sel.path.length) return;
   const end: MateEnd = { path: sel.path, ref: sel.ref };
+  if (cmd.type === 'width') {
+    addWidthPick(asm, cmd, end);
+    return;
+  }
   const problem = checkPick(cmd.type, cmd.picks, end);
   if (problem) {
     toast(problem);
@@ -224,40 +239,7 @@ export function addMatePick(sel: Extract<Sel, { k: 'geo' }>): void {
   }
   const picks = [...cmd.picks, end];
   const geo = (e: MateEnd) => mateEndGeo(s.project, asm, e, getBuilt);
-  if (cmd.type === 'width') {
-    // Width works on faces: an edge or corner of a thin board is nearly always a slip of the mouse.
-    const g = geo(end);
-    const flat = g?.t === 'plane';
-    const roundFace = g?.t === 'line' && g.r !== undefined && end.ref.t === 'face';
-    if (picks.length <= 2 ? !flat : !flat && !roundFace) {
-      toast(picks.length <= 2 ? 'Pick a flat face for the width (not an edge or a corner). Zoom in if the face is narrow.' : 'Pick a flat or round face on the tab (not an edge or a corner). Zoom in if the face is narrow.');
-      return;
-    }
-    const labels = instanceLabels(s.project, asm);
-    const otherSide = (e: MateEnd): MateEnd | null => {
-      const r = resolvePath(s.project, asm, e.path);
-      const ref = r ? oppositeFace(getBuilt(r.part, r.configId), e.ref) : null;
-      return ref ? { path: e.path, ref } : null;
-    };
-    if (picks.length === 2 && picks[0].path[0] !== picks[1].path[0]) {
-      // The inside face of a panel is often hidden behind the panel itself. If the two faces look the same way,
-      // one of them is an outside face: use that panel's other side, so the width is the opening between the two.
-      const ga = geo(picks[0]);
-      const gb = geo(picks[1]);
-      const wrong = ga && gb ? widthFaceLookingAway(ga, gb) : null;
-      const swap = wrong === null ? null : otherSide(picks[wrong]);
-      if (wrong !== null && swap) {
-        picks[wrong] = swap;
-        toast(`Used the inside face of ${labels.get(swap.path[0]) ?? 'that component'} (the side that looks at the other one), so the width is the opening between them.`);
-      }
-    }
-    if (picks.length === 3 && geo(picks[2])?.t === 'plane') {
-      // The tab's second face is its other side, which is usually hidden: fill it in.
-      const far = otherSide(picks[2]);
-      if (far) picks.push(far);
-    }
-  }
-  let type = cmd.type;
+  let type: MateType | null = cmd.type;
   if (!type && picks.length === 2) {
     const ga = geo(picks[0]);
     const gb = geo(picks[1]);
@@ -281,14 +263,66 @@ export function addMatePick(sel: Extract<Sel, { k: 'geo' }>): void {
   const next: MateCmd = { ...cmd, picks, type, aligned };
   setState({ cmd: next });
   refreshDraft(next);
-  // Say so straight away when the new mate cannot hold: an older mate is already keeping this component in place.
-  const now = getState();
-  const made = mateDraftId ? asmOf()?.mates.find((m) => m.id === mateDraftId) : null;
-  if (made && now.mateStatus[asm.id]?.[made.id] === 'conflict') {
-    const comps = new Set(picks.map((p) => p.path[0]));
-    const rivals = (asmOf()?.mates ?? []).filter((m) => m.id !== made.id && !m.suppressed && picksOf(m).some((e) => comps.has(e.path[0]) && !asm.components.find((c) => c.id === e.path[0])?.fixed));
-    toast(`${made.name} cannot hold together with the mates already on these components${rivals.length ? ` (${rivals.slice(0, 4).map((m) => m.name).join(', ')}${rivals.length > 4 ? ' ...' : ''})` : ''}. Delete or suppress the one that holds it in place.`);
+  warnIfConflict(asm, picks);
+}
+
+/**
+ * Width takes its faces in any order: the drawer's two outside faces then the panels, or the panels first.
+ * Each click is kept as it was made; as soon as the faces can be told apart they are sorted into
+ * width selections (the opening) and tab selections (the part in the middle), and the mate is shown.
+ */
+function addWidthPick(asm: AssemblyDoc, cmd: MateCmd, end: MateEnd): void {
+  const s = getState();
+  const geo = (e: MateEnd) => mateEndGeo(s.project, asm, e, getBuilt);
+  // After the faces have sorted themselves out, a further click starts from what was clicked before.
+  const loose = [...(cmd.loose ?? cmd.picks), end];
+  const same = (a: MateEnd, b: MateEnd) => a.path.join('/') === b.path.join('/') && JSON.stringify(a.ref) === JSON.stringify(b.ref);
+  if (loose.slice(0, -1).some((e) => same(e, end))) return;
+  const geos = loose.map(geo);
+  if (geos.some((g) => !g)) return;
+  const plan = arrangeWidthPicks(loose.map((e, i) => ({ comp: e.path[0], geo: geos[i]! })));
+  if (!plan.ok && plan.bad) {
+    toast(plan.bad);
+    return;
   }
+  let picks: MateEnd[] = [];
+  if (plan.ok) {
+    const labels = instanceLabels(s.project, asm);
+    const otherSide = (e: MateEnd): MateEnd | null => {
+      const r = resolvePath(s.project, asm, e.path);
+      const ref = r ? oppositeFace(getBuilt(r.part, r.configId), e.ref) : null;
+      return ref ? { path: e.path, ref } : null;
+    };
+    const width = plan.width.map((i) => loose[i]);
+    const name = (e: MateEnd) => labels.get(e.path[0]) ?? 'component';
+    // Say what was understood, so a mix-up shows at once.
+    toast(`Width: ${name(loose[plan.tab[0]])} goes between ${width[0].path[0] === width[1].path[0] ? `the two faces of ${name(width[0])}` : `${name(width[0])} and ${name(width[1])}`}.`);
+    if (width[0].path[0] !== width[1].path[0]) {
+      // The inside face of a panel is often hidden behind the panel itself. If the two faces look the same way,
+      // one of them is an outside face: use that panel's other side, so the width is the opening between the two.
+      const wrong = widthFaceLookingAway(geo(width[0])!, geo(width[1])!);
+      const swap = wrong === null ? null : otherSide(width[wrong]);
+      if (wrong !== null && swap) {
+        width[wrong] = swap;
+        toast(`Used the inside face of ${labels.get(swap.path[0]) ?? 'that component'} (the side that looks at the other one), so the width is the opening between them.`);
+      }
+    }
+    const tab = plan.tab.map((i) => loose[i]);
+    // One flat tab face: its other side (usually hidden) is the second one.
+    if (tab.length === 1 && geo(tab[0])?.t === 'plane') {
+      const far = otherSide(tab[0]);
+      if (far) tab.push(far);
+    }
+    picks = [...width, ...tab];
+    if (picks.every((p) => asm.components.find((c) => c.id === p.path[0])?.fixed)) {
+      toast('All of these components are fixed, so a mate cannot move any of them. Right-click one and choose Float.');
+      return;
+    }
+  } else if (plan.more) toast(plan.more);
+  const next: MateCmd = { ...cmd, picks, loose, aligned: false };
+  setState({ cmd: next });
+  if (picks.length || mateBefore) refreshDraft(next);
+  warnIfConflict(asm, picks);
 }
 
 /** Change the mate being made: its type, distance, alignment or any of its other settings. */
@@ -301,6 +335,7 @@ export function setMateDraft(patch: { type?: MateType; value?: number; aligned?:
     // Width, Slot, Hinge and Symmetric each ask for their own set of selections, so start those again.
     const layout = (t: MateType | null) => MATE_SPECS[t ?? 'coincident'].picks.map((p) => p.key).join();
     if (layout(patch.type) !== layout(cmd.type) || cmd.picks.length > MATE_SPECS[patch.type].picks.length) next.picks = [];
+    next.loose = undefined;
     // Each mate has its own usual placement and ratio.
     next.opts = { ...next.opts, constraint: undefined, ratio: undefined, pitchDia: undefined };
   }
@@ -313,10 +348,9 @@ export function setMateDraft(patch: { type?: MateType; value?: number; aligned?:
 /** Take the last selection out of the box again. */
 export function removeMatePick(): void {
   const cmd = getState().cmd;
-  if (cmd?.t !== 'mate' || !cmd.picks.length) return;
-  // A Width mate's second tab face was filled in from the first, so the two go together.
-  const drop = cmd.type === 'width' && cmd.picks.length === 4 ? 2 : 1;
-  const next: MateCmd = { ...cmd, picks: cmd.picks.slice(0, -drop) };
+  if (cmd?.t !== 'mate' || !(cmd.picks.length || cmd.loose?.length)) return;
+  // Width sorts its faces itself, so there is no "last" one to take back: clear them and pick again.
+  const next: MateCmd = cmd.type === 'width' ? { ...cmd, picks: [], loose: [] } : { ...cmd, picks: cmd.picks.slice(0, -1) };
   setState({ cmd: next });
   if (mateBefore) refreshDraft(next);
 }

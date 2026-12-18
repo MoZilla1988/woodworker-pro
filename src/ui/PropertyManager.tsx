@@ -491,7 +491,22 @@ function MateForm({ cmd, unit }: { cmd: Extract<Command, { t: 'mate' }>; unit: U
   return (
     <>
       <Section title="Mate Selections">
-        {named ? (
+        {cmd.type === 'width' && !cmd.picks.length ? (
+          // Width takes its faces in any order; they sort into the named boxes once it can tell them apart.
+          <div className="slot active">
+            {!(cmd.loose ?? []).length && <span className="slot-hint">Click the faces in the view, in any order</span>}
+            {(cmd.loose ?? []).map((p, i) => (
+              <div key={i} className="slot-item">
+                {`${refKind(p.ref)}<${i + 1}>@${labels.get(p.path[0]) ?? 'component'}`}
+                {i === (cmd.loose ?? []).length - 1 && (
+                  <button title="Clear the selections" onClick={removeMatePick}>
+                    ×
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        ) : named ? (
           // Width, Symmetric, Slot and Hinge name each selection, like the boxes in SolidWorks.
           spec.picks.map((sp, i) => (
             <div key={sp.key}>
@@ -501,7 +516,7 @@ function MateForm({ cmd, unit }: { cmd: Extract<Command, { t: 'mate' }>; unit: U
                   <div className="slot-item">
                     {item(i)}
                     {i === cmd.picks.length - 1 && (
-                      <button title="Remove this selection" onClick={removeMatePick}>
+                      <button title={cmd.type === 'width' ? 'Clear the selections and pick again' : 'Remove this selection'} onClick={removeMatePick}>
                         ×
                       </button>
                     )}
