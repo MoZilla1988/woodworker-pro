@@ -2,8 +2,9 @@ import { describe, expect, it } from 'vitest';
 import type { EdgeSig } from '../doc';
 import { STD_FRAMES } from '../frames';
 import type { Vec3 } from '../quat';
-import { addLine, addRelation, emptySketch } from './edit';
-import { referenceSnap, snapTargets, snapToModel, type ModelEdge } from './modelSnap';
+import { addLine, addRelation, emptySketch, offsetEntities } from './edit';
+import { referenceOutline, referenceSnap, snapTargets, snapToModel, type ModelEdge } from './modelSnap';
+import { loopPoints, polygonArea, sketchProfiles } from './profiles';
 import { solveSketch } from './solver';
 
 const line = (a: Vec3, b: Vec3): ModelEdge => ({ sig: { kind: 'line', a, b, m: [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2] } as EdgeSig });
@@ -63,5 +64,24 @@ describe('snapping a sketch to the model', () => {
     const res = solveSketch(sk, { drag: [{ id: l.b, x: 70, y: 40 }] });
     expect(res.ok).toBe(true);
     expect(res.points.find((q) => q.id === l.b)!.y).toBeCloseTo(60, 4);
+  });
+
+  it('offsets the outline of the face from its edges, as one closed shape', () => {
+    // One edge was already caught while drawing; the rest of the outline comes in beside it.
+    const first = referenceSnap(sketch(), snapToModel([30, 0.5], targets, 3, 2)!);
+    const o = referenceOutline(first.sk, targets);
+    expect(o.ids).toHaveLength(5);
+    expect(o.made).toHaveLength(4);
+    expect(o.ids).toContain(first.entity);
+    const lines = o.sk.entities.filter((e) => e.type === 'line');
+    const added = (next: typeof o.sk) => next.entities.filter((e) => !o.sk.entities.includes(e));
+    // Select chain on one edge, clicked inside the face: the whole 100 x 60 outline comes in by 10, closed.
+    const inside = offsetEntities(o.sk, [lines[0].id], 10, { chain: true, toward: [50, 30] });
+    expect(added(inside)).toHaveLength(4);
+    const prof = sketchProfiles(inside.points, added(inside));
+    expect(prof.regions).toHaveLength(1);
+    expect(Math.abs(polygonArea(loopPoints(prof.regions[0].outer)))).toBeCloseTo(80 * 40, 3);
+    // Without Select chain only that edge is offset.
+    expect(added(offsetEntities(o.sk, [lines[0].id], 10, { chain: false, toward: [50, 30] }))).toHaveLength(1);
   });
 });

@@ -336,6 +336,51 @@ function segsToSketch(sk0: Sk, segs: Seg[], closed: boolean): Sk {
   return sk;
 }
 
+/**
+ * The construction lines and reference edges of a sketch as if they were drawn
+ * geometry, with points on the same spot joined and lines lying on each other kept once.
+ */
+function helperOutline(sk: Sk): { points: SkPoint[]; entities: SkEntity[]; twin: Map<Id, Id> } {
+  const at = new Map<string, Id>();
+  const canon = new Map<Id, Id>();
+  for (const p of sk.points) {
+    const k = `${p.x.toFixed(5)},${p.y.toFixed(5)}`;
+    if (!at.has(k)) at.set(k, p.id);
+    canon.set(p.id, at.get(k)!);
+  }
+  const c = (id: Id): Id => canon.get(id) ?? id;
+  const entities: SkEntity[] = [];
+  const seen = new Map<string, Id>();
+  const twin = new Map<Id, Id>();
+  for (const e0 of sk.entities) {
+    if (!e0.construction && !e0.refOnly) continue;
+    const e = { ...e0, construction: false, refOnly: false };
+    let next: SkEntity;
+    let key: string;
+    if (e.type === 'line') {
+      next = { ...e, a: c(e.a), b: c(e.b) };
+      key = `l:${[c(e.a), c(e.b)].sort().join(':')}`;
+    } else if (e.type === 'arc') {
+      next = { ...e, c: c(e.c), a: c(e.a), b: c(e.b) };
+      key = `a:${c(e.c)}:${c(e.a)}:${c(e.b)}`;
+    } else if (e.type === 'spline') {
+      next = { ...e, pts: e.pts.map(c) };
+      key = `s:${e.id}`;
+    } else {
+      next = { ...e, c: c(e.c) };
+      key = `${e.type}:${c(e.c)}:${e.type === 'circle' ? e.r.toFixed(5) : e.id}`;
+    }
+    const first = seen.get(key);
+    if (first) {
+      twin.set(e.id, first);
+      continue;
+    }
+    seen.set(key, e.id);
+    entities.push(next);
+  }
+  return { points: sk.points, entities, twin };
+}
+
 export interface OffsetOptions {
   /**
    * Select chain: offset the whole outline each picked piece belongs to, and
@@ -382,7 +427,20 @@ export function offsetEntities(sk: Sk, ids: Id[], d: number, opts: OffsetOptions
       loop.segs.forEach((s) => done.add(s.id));
     }
   }
-  // Pieces on their own: everything picked without Select chain, and construction or reference lines (they are in no outline).
+  if (chain && ids.some((id) => !done.has(id))) {
+    // Reference edges of the part and construction lines are in no profile, but they chain up the same
+    // way. They come from the model one by one, so ends that sit on the same spot count as joined.
+    const helpers = helperOutline(sk);
+    const prof = sketchProfiles(helpers.points, helpers.entities);
+    for (const loop of [...prof.regions.flatMap((r) => [r.outer, ...r.holes]), ...prof.open]) {
+      if (!loop.segs.some((s) => ids.includes(s.id) && !done.has(s.id))) continue;
+      loops.push(loop);
+      loop.segs.forEach((s) => done.add(s.id));
+    }
+    // A picked edge with a twin lying on it that was already offset needs no second copy.
+    for (const id of ids) if (!done.has(id) && helpers.twin.has(id) && done.has(helpers.twin.get(id)!)) done.add(id);
+  }
+  // Pieces on their own: everything picked without Select chain.
   for (const id of ids) {
     if (done.has(id)) continue;
     const e = sk.entities.find((x) => x.id === id);
