@@ -968,7 +968,9 @@ kbd {
 }
 
 .dim-label {
-  cursor: pointer;
+  cursor: move;
+  user-select: none;
+  touch-action: none;
   border: none;
   background: rgba(255, 255, 255, 0.75);
 }
