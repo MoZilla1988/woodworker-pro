@@ -100,6 +100,16 @@ export type Command =
   /** Offset Entities. `chain`: offset whole outlines (Select chain). `side`: the spot clicked to say which way, in sketch coordinates. */
   | { t: 'offsetEntities'; distance: number; reverse: boolean; chain: boolean; side?: [number, number] }
   | { t: 'interference'; hits: { a: Id; b: Id; volume: number }[] | null }
+  /** Room mode. Wall height, thickness, floor and baseboard; the project as it was is put back on Cancel. */
+  | { t: 'roomWalls'; before: Project }
+  /** Room mode: a door or window being added or changed. Clicking a wall moves it there. */
+  | { t: 'opening'; id: Id; isNew: boolean; before: Project }
+  /** Room mode: put the selected piece against a wall, in a corner or on the floor. */
+  | { t: 'place'; gap: number; trim: boolean }
+  /** Room mode: the gaps around the selected piece, and everything that runs into something. */
+  | { t: 'clearance' }
+  /** Room mode: saved views of the room. */
+  | { t: 'scenes' }
   /** Drawing: placing a new view; the model and orientation are chosen in the PropertyManager. */
   | { t: 'placeView'; kind: 'standard3' | 'model' | 'projected' | 'section' | 'detail' | 'auxiliary'; model: Id | null; orient: string; display: string; parent?: Id; exploded?: boolean }
   | { t: 'drawDim'; kind: 'smart' | 'ordinate'; ref: boolean }
@@ -154,6 +164,8 @@ export interface AppState {
   explodeT: number;
   /** CommandManager tab. */
   tab: string;
+  /** Room mode: walking around at eye level (a perspective view) instead of the usual parallel view. */
+  walk: boolean;
 }
 
 const STORAGE_KEY = 'woodworker-pro:v2';
@@ -211,6 +223,7 @@ let state: AppState = {
   filter: null,
   explodeT: 0,
   tab: 'Features',
+  walk: false,
 };
 
 const listeners = new Set<() => void>();
@@ -361,8 +374,13 @@ export function commitDoc(doc: Doc, extra: Partial<AppState> = {}): void {
   commit(replaceDoc(state.project, doc), extra);
 }
 
+/** Commands that only show things (no half-made change), so Undo and Redo keep working while they are open. */
+const PASSIVE = new Set<Command['t']>(['place', 'clearance', 'scenes']);
+/** Is a command in the way of Undo and Redo? */
+export const blocksUndo = (cmd: Command | null): boolean => !!cmd && !PASSIVE.has(cmd.t);
+
 export function undo(): void {
-  if (!state.past.length || state.sketch || state.cmd) return;
+  if (!state.past.length || state.sketch || (state.cmd && !PASSIVE.has(state.cmd.t))) return;
   const prev = state.past[state.past.length - 1];
   const ids = new Set(prev.docs.map((d) => d.id));
   const open = state.open.filter((id) => ids.has(id));
@@ -379,7 +397,7 @@ export function undo(): void {
 }
 
 export function redo(): void {
-  if (!state.future.length || state.sketch || state.cmd) return;
+  if (!state.future.length || state.sketch || (state.cmd && !PASSIVE.has(state.cmd.t))) return;
   const next = state.future[0];
   const solved = solveAll(next);
   setState({ project: solved.project, mateStatus: solved.status, past: [...state.past, state.project], future: state.future.slice(1), sel: [] });
@@ -401,7 +419,8 @@ export function loadProject(project: Project): void {
     active: first?.id ?? null,
     dialog: first ? null : 'new',
     leftTab: 'tree',
-    tab: first?.kind === 'assembly' ? 'Assembly' : first?.kind === 'drawing' ? 'Drawing' : 'Features',
+    tab: first?.kind === 'assembly' ? (first.room ? 'Room' : 'Assembly') : first?.kind === 'drawing' ? 'Drawing' : 'Features',
+    walk: false,
   });
 }
 

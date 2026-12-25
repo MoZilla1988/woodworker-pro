@@ -1,0 +1,125 @@
+/* Room mode: the New Room form, the lists in its PropertyManagers and the labels in the view. */
+
+.new-grid.four {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.new-room {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 320px;
+}
+
+.new-room-buttons {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.new-room-buttons .primary {
+  background: var(--blue, #2f6fd0);
+  border-color: var(--blue, #2f6fd0);
+  color: #fff;
+  font-weight: 600;
+}
+
+.room-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.room-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 2px 4px;
+  font-size: 12px;
+  text-align: left;
+}
+
+.room-row b {
+  white-space: nowrap;
+}
+
+.room-row.touch b {
+  color: var(--muted);
+  font-weight: 400;
+}
+
+button.room-row.clash {
+  justify-content: flex-start;
+  border: 1px solid #e6d98a;
+  background: #fffbe1;
+  border-radius: 3px;
+  line-height: 1.3;
+}
+
+button.room-row.clash.hard {
+  border-color: #e3a3a3;
+  background: #fdeeee;
+}
+
+.room-row.scene .scene-go {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+}
+
+.room-row.scene input {
+  flex: 1;
+  min-width: 0;
+  user-select: text;
+}
+
+.room-on {
+  background: var(--sel);
+  border-color: #5b9be6;
+  font-weight: 600;
+}
+
+.pm-message.room-bad {
+  background: #fdeeee;
+  border-color: #e3a3a3;
+}
+
+.room-tag,
+.room-gap {
+  font-size: 12px;
+  white-space: nowrap;
+  padding: 1px 6px;
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.92);
+  border: 1px solid #9aa6b5;
+  color: #34495e;
+  pointer-events: none;
+  user-select: none;
+}
+
+.room-tag.on {
+  background: #1a9a3c;
+  border-color: #1a9a3c;
+  color: #fff;
+  font-weight: 600;
+}
+
+.room-gap {
+  border-color: #2f6fd0;
+  color: #1d4fa3;
+  font-weight: 600;
+}
+
+.room-gap.tight {
+  border-color: #d02c2c;
+  color: #b02020;
+}
+
+.walk-button.on {
+  background: var(--sel);
+  border-color: #5b9be6;
+}

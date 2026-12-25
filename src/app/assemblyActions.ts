@@ -7,6 +7,7 @@ import { collides } from '../lib/interference';
 import type { Quat, Vec3 } from '../lib/quat';
 import { getBuilt } from './built';
 import { checkPick, endsFromPicks, MATE_SPECS, needsRef, picksOf } from '../lib/mateSpecs';
+import { roomInsertPose } from './roomActions';
 import { commit, commitDoc, commitFrom, DEFAULT_MATE_OPTS, getState, replaceDoc, setSolveDriver, setState, toast, transient, type MateOpts, type Sel } from './store';
 
 const asmOf = (): AssemblyDoc | null => {
@@ -51,6 +52,12 @@ export function insertComponent(refId: Id, configId?: Id): void {
     pos = [(box?.max[0] ?? 100) + gap - (own?.min[0] ?? 0), 0, 0];
   }
   const comp: Component = { id: newId('c'), ref: refId, pos, quat: [0, 0, 0, 1], ...(configId ? { config: configId } : {}), ...(first ? { fixed: true } : {}) };
+  if (asm.room) {
+    // In a room a new piece lands in the middle of the floor, ready to be slid to a wall.
+    const next = { ...asm, components: [...asm.components, comp] };
+    const at = roomInsertPose(replaceDoc(s.project, next), next, comp);
+    if (at) comp.pos = at;
+  }
   commitDoc({ ...asm, components: [...asm.components, comp] }, { sel: [{ k: 'comp', path: [comp.id] }] });
 }
 
@@ -63,6 +70,10 @@ export function patchComponent(id: Id, patch: Partial<Component>): void {
 export function deleteComponent(id: Id): void {
   const asm = asmOf();
   if (!asm) return;
+  if (asm.room?.walls === id) {
+    toast('These are the walls of the room. To change them use Edit Floor Plan or Walls on the Room tab.');
+    return;
+  }
   commitDoc(
     {
       ...asm,

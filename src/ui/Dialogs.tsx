@@ -18,6 +18,7 @@ import { fLocal } from '../lib/sheetmetal';
 import { setDimension } from '../lib/sketch/solver';
 import { formatForInput, formatLength, parseLength, type UnitSystem } from '../lib/units';
 import { solveEquations } from '../lib/equations';
+import { NewRoomForm } from './RoomPM';
 import { Icon } from './icons';
 import { WelcomeProjects } from './ProjectUI';
 import { NestingDialog } from './NestingDialog';
@@ -43,9 +44,16 @@ export function Modal({ title, children, wide }: { title: string; children: Reac
 function NewDialog() {
   const docs = useApp((s) => s.project.docs);
   const [size, setSize] = useState<SheetSize>('A3');
+  const [room, setRoom] = useState(false);
+  if (room)
+    return (
+      <Modal title="New Room">
+        <NewRoomForm onBack={() => setRoom(false)} />
+      </Modal>
+    );
   return (
     <Modal title="New Liquidworks Document">
-      <div className="new-grid">
+      <div className="new-grid four">
         <button onClick={() => createDoc('part')}>
           <Icon name="part" size={56} />
           <b>Part</b>
@@ -60,6 +68,11 @@ function NewDialog() {
           <Icon name="drawing" size={56} />
           <b>Drawing</b>
           <span>a 2D engineering drawing, typically of a part or assembly</span>
+        </button>
+        <button onClick={() => setRoom(true)}>
+          <Icon name="room" size={56} />
+          <b>Room</b>
+          <span>walls, doors and windows to fit your furniture into</span>
         </button>
       </div>
       <label className="new-size">
@@ -449,7 +462,9 @@ function MassDialog() {
     doc?.kind === 'part'
       ? [{ part: doc, built: getBuilt(doc), pose: null as null | { pos: Vec3; quat: Quat } }]
       : doc?.kind === 'assembly'
-        ? instances(project, doc).map((i) => ({ part: i.part, built: getBuilt(i.part, i.configId), pose: i.pose as { pos: Vec3; quat: Quat } }))
+        ? instances(project, doc)
+            .filter((i) => !i.part.room)
+            .map((i) => ({ part: i.part, built: getBuilt(i.part, i.configId), pose: i.pose as { pos: Vec3; quat: Quat } }))
         : [];
   let volume = 0;
   let area = 0;

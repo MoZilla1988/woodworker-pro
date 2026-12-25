@@ -8,6 +8,7 @@ import { cancelAppearance, okAppearance } from './appearanceActions';
 import { cancelJoint, deleteJoint, okJoint } from './joineryActions';
 import { deleteSelectedDrawing } from './drawingActions';
 import { cancelOffset, deleteSelected as deleteSketchSelection, okOffset } from './sketchActions';
+import { cancelRoomEdit, okRoomEdit } from './roomActions';
 import { activeDoc, commit, getState, setState, toast } from './store';
 
 export function startMove(rotate: boolean): void {
@@ -58,6 +59,7 @@ export function confirmCommand(): void {
   else if (c.t === 'joint') okJoint();
   else if (c.t === 'offsetEntities') okOffset();
   else if (c.t === 'appearance') okAppearance();
+  else if (c.t === 'roomWalls' || c.t === 'opening') okRoomEdit();
 }
 
 /** Esc: leave the running command. */
@@ -71,6 +73,7 @@ export function escapeCommand(): void {
   else if (c.t === 'joint') cancelJoint();
   else if (c.t === 'offsetEntities') cancelOffset();
   else if (c.t === 'appearance') cancelAppearance();
+  else if (c.t === 'roomWalls' || c.t === 'opening') cancelRoomEdit();
   else cancelCommand();
 }
 
