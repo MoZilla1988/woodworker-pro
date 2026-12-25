@@ -12,6 +12,7 @@ import type { Vec3 } from '../lib/quat';
 import { appearanceKey, matchFaces, type Appearance } from '../lib/appearance';
 import { disposeMaterial, makeMaterial } from './appearanceMaterials';
 import { edgeIndex, faceIndex, sketchPolylines, type ShownPart, type ShownPlane, type ShownSketch } from './scene';
+import type { Skip } from './roomView';
 
 const geoCache = new WeakMap<BuiltPart, { mesh: THREE.BufferGeometry; edges: THREE.BufferGeometry }>();
 const uvCache = new WeakMap<BuiltPart, Map<number, THREE.BufferAttribute>>();
@@ -43,13 +44,14 @@ function grainUv(b: BuiltPart, axis: number): THREE.BufferAttribute {
 }
 
 /** The part's mesh split into runs of faces that share an appearance. `looks[0]` is the part's own (null = plain colour). */
-function texturedGeometry(b: BuiltPart, axis: number, faceLook: Map<number, number>): THREE.BufferGeometry {
+function texturedGeometry(b: BuiltPart, axis: number, faceLook: Map<number, number>, hidden?: Set<number>): THREE.BufferGeometry {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(b.positions, 3));
   g.setAttribute('normal', new THREE.BufferAttribute(b.normals, 3));
   g.setAttribute('uv', grainUv(b, axis));
   g.setIndex(new THREE.BufferAttribute(b.indices, 1));
-  const runs = b.faces.map((f, i) => ({ start: f.start, count: f.count, m: faceLook.get(i) ?? 0 })).sort((p, q) => p.start - q.start);
+  // Faces the room cutaway hides are left out altogether.
+  const runs = b.faces.map((f, i) => ({ start: f.start, count: f.count, m: hidden?.has(i) ? -1 : (faceLook.get(i) ?? 0) })).sort((p, q) => p.start - q.start);
   let at = 0;
   let open: { start: number; count: number; m: number } | null = null;
   const push = (start: number, count: number, m: number) => {
@@ -62,7 +64,7 @@ function texturedGeometry(b: BuiltPart, axis: number, faceLook: Map<number, numb
   };
   for (const r of runs) {
     if (r.start > at) push(at, r.start - at, 0);
-    push(r.start, r.count, r.m);
+    if (r.m >= 0) push(r.start, r.count, r.m);
     at = Math.max(at, r.start + r.count);
   }
   if (at < b.indices.length) push(at, b.indices.length - at, 0);
@@ -73,9 +75,10 @@ function texturedGeometry(b: BuiltPart, axis: number, faceLook: Map<number, numb
 /** The shaded mesh of a part that has an appearance on it or on some of its faces. */
 function TexturedMesh({ sp, clip }: { sp: ShownPart; clip?: THREE.Plane[] }) {
   const gl = useThree((s) => s.gl);
-  const key = `${appearanceKey(sp.look)}/${sp.color}/${sp.faceLooks.map((f) => appearanceKey(f.app)).join(',')}`;
+  const key = `${appearanceKey(sp.look)}/${sp.color}/${sp.faceLooks.map((f) => appearanceKey(f.app)).join(',')}/${sp.defaults ? 'room' : ''}/${sp.skip?.key ?? ''}`;
   const { geo, mats } = useMemo(() => {
-    const byFace = matchFaces(sp.built.faces, sp.faceLooks);
+    // A room's own floor and trim looks sit under whatever was painted on single faces.
+    const byFace = new Map([...(sp.defaults ?? []), ...matchFaces(sp.built.faces, sp.faceLooks)]);
     const looks: (Appearance | undefined)[] = [sp.look];
     const keys = [appearanceKey(sp.look)];
     const faceLook = new Map<number, number>();
@@ -92,7 +95,7 @@ function TexturedMesh({ sp, clip }: { sp: ShownPart; clip?: THREE.Plane[] }) {
     const mats = looks.map((a) =>
       a ? makeMaterial(a, { clip, gl }) : new THREE.MeshStandardMaterial({ color: sp.color, roughness: 0.75, metalness: 0.02, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1, side: THREE.DoubleSide, clippingPlanes: clip ?? null }),
     );
-    return { geo: texturedGeometry(sp.built, sp.grainAxis, faceLook), mats };
+    return { geo: texturedGeometry(sp.built, sp.grainAxis, faceLook, sp.skip?.faces), mats };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sp.built, sp.grainAxis, key, clip, gl]);
   useEffect(
@@ -120,6 +123,35 @@ function geometries(b: BuiltPart) {
   g = { mesh, edges };
   geoCache.set(b, g);
   return g;
+}
+
+const cutCache = new WeakMap<BuiltPart, { key: string; mesh: THREE.BufferGeometry; edges: THREE.BufferGeometry }>();
+
+/** The mesh and edges of a room's walls without what the cutaway hides. */
+function cutGeometries(b: BuiltPart, skip: Skip): { mesh: THREE.BufferGeometry; edges: THREE.BufferGeometry } {
+  const hit = cutCache.get(b);
+  if (hit && hit.key === skip.key) return hit;
+  hit?.mesh.dispose();
+  hit?.edges.dispose();
+  const idx: number[] = [];
+  b.faces.forEach((f, i) => {
+    if (skip.faces.has(i)) return;
+    for (let k = f.start; k < f.start + f.count; k++) idx.push(b.indices[k]);
+  });
+  const mesh = new THREE.BufferGeometry();
+  mesh.setAttribute('position', new THREE.BufferAttribute(b.positions, 3));
+  mesh.setAttribute('normal', new THREE.BufferAttribute(b.normals, 3));
+  mesh.setIndex(idx);
+  const seg: number[] = [];
+  for (const e of b.edges) {
+    if (skip.point(e.sig.m)) continue;
+    for (let i = 0; i + 5 < e.pts.length; i += 3) seg.push(e.pts[i], e.pts[i + 1], e.pts[i + 2], e.pts[i + 3], e.pts[i + 4], e.pts[i + 5]);
+  }
+  const edges = new THREE.BufferGeometry();
+  edges.setAttribute('position', new THREE.Float32BufferAttribute(seg, 3));
+  const out = { key: skip.key, mesh, edges };
+  cutCache.set(b, out);
+  return out;
 }
 
 function FaceOverlay({ built, index, color, opacity }: { built: BuiltPart; index: number; color: string; opacity: number }) {
@@ -185,7 +217,7 @@ interface PartProps {
 }
 
 export function PartView({ sp, display, sel, hover, marks, mmPerPx, viewQuat, tint, clip, bodies }: PartProps) {
-  const g = geometries(sp.built);
+  const g = sp.skip ? cutGeometries(sp.built, sp.skip) : geometries(sp.built);
   const shaded = display === 'shadedEdges' || display === 'shaded';
   const showMesh = display !== 'wireframe';
   const showEdges = display !== 'shaded';
@@ -198,7 +230,7 @@ export function PartView({ sp, display, sel, hover, marks, mmPerPx, viewQuat, ti
   return (
     <group position={sp.pose.pos} quaternion={sp.pose.quat}>
       {showMesh &&
-        (shaded && !tint && !sp.ghost && (sp.look || sp.faceLooks.length) ? (
+        (shaded && !tint && !sp.ghost && (sp.look || sp.faceLooks.length || sp.defaults) ? (
           <TexturedMesh sp={sp} clip={clip} />
         ) : shaded ? (
           <mesh geometry={g.mesh}>

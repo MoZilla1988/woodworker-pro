@@ -97,6 +97,20 @@ const P: Record<string, string> = {
   cutWith: 'M3 14h18v6H3zM9 4h6v10H9zM9 14v3h6v-3',
   // evaluate
   appearance: 'M12 12m-9 0a9 9 0 1 0 18 0a9 9 0 1 0-18 0M3 12c3-3 6 3 9 0s6-3 9 0M5.5 6.5c2-1.5 4 1.5 6.5 0s4.5-1.5 6.5 0M5.5 17.5c2-1.5 4 1.5 6.5 0s4.5-1.5 6.5 0',
+  // room
+  room: 'M3 9l9-5 9 5v10H3zM3 19h18M9 19v-6h4v6M15 11h3v3h-3z',
+  floorPlan: 'M4 4h16v16H4zM4 12h7M11 12v-3M15 20v-6h5M11 4v2',
+  walls: 'M3 18V7l9-3v11zM12 4l9 3v11l-9-3M3 18l9 3 9-3',
+  door: 'M6 21V3h12v18M4 21h16M14.5 12h.01M6 3l8 3v15',
+  window: 'M4 4h16v16H4zM12 4v16M4 12h16',
+  place: 'M4 20h16M4 20V5M8 20v-9h9v9M8 14h9M19 8l-3-3M19 8l-3 3M19 8h-7',
+  snapWall: 'M4 3v18M8 7h9v10H8zM21 12h-4M19 10l-2 2 2 2',
+  snapCorner: 'M4 3v17h17M7 8h9v9H7zM20 5l-4 4M16 5v4h4',
+  snapFloor: 'M3 20h18M7 8h10v9H7zM12 2v5M10 5l2 2 2-2',
+  walk: 'M13 4m-1.6 0a1.6 1.6 0 1 0 3.2 0a1.6 1.6 0 1 0-3.2 0M12 8l-3 4 3 2v6M12 8l4 3 3 1M9 12l-2 1M10 16l-3 4',
+  scene: 'M3 7h4l2-3h6l2 3h4v12H3zM12 13m-3.5 0a3.5 3.5 0 1 0 7 0a3.5 3.5 0 1 0-7 0',
+  clearance: 'M3 4v16M21 4v16M9 8h6v8H9zM3 12h6M15 12h6M5 10l-2 2 2 2M19 10l2 2-2 2',
+  cutaway: 'M3 18V8l9-4 9 4v10M3 18l9 3 9-3M12 4v5M12 13v8M12 11h.01',
   measure: 'M3 15L15 3l6 6L9 21zM7 13l2 2M10 10l2 2M13 7l2 2',
   mass: 'M12 4m-2 0a2 2 0 1 0 4 0a2 2 0 1 0-4 0M7 8h10l3 12H4z',
   cutlist: 'M4 4h16v16H4zM4 9h16M4 14h16M10 4v16',
@@ -145,6 +159,7 @@ const P: Record<string, string> = {
 const ACCENT: Record<string, string> = {
   extrude: '#d9a441', cut: '#d9a441', revolve: '#d9a441', sweep: '#d9a441', loft: '#d9a441', shell: '#d9a441', fillet: '#d9a441', chamfer: '#d9a441',
   thin: '#d9a441', joint: '#d9a441', cutWith: '#d9a441', part: '#d9a441', assembly: '#d9a441', insert: '#d9a441', hole: '#d9a441', import: '#d9a441', editPart: '#d9a441',
+  room: '#9bb8d6', walls: '#9bb8d6', door: '#d9a441', window: '#8ecbe8', place: '#d9a441',
   check: '#1a9a3c', x: '#d02c2c', warn: '#d02c2c', plane: '#7a8fd6',
 };
 

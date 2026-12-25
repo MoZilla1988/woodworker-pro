@@ -12,6 +12,7 @@ import { qRotate, sub, type Quat, type Vec3 } from '../lib/quat';
 import { segPoints, sketchProfiles } from '../lib/sketch/profiles';
 import { assemblyOverride, faceAppearances, materialAppearance, partAppearance, type Appearance, type FaceAppearance } from '../lib/appearance';
 import type { ViewApi } from './viewApi';
+import { roomLooks, type Skip } from './roomView';
 
 /** Along the grain: the side set on the part, else its longest side. */
 function grainAxisOf(part: PartDoc, built: BuiltPart): number {
@@ -23,9 +24,10 @@ function grainAxisOf(part: PartDoc, built: BuiltPart): number {
 }
 
 /** How a part looks: what an assembly forces on it, else its own appearance and faces, else its material. */
-function looksOf(s: AppState, part: PartDoc, built: BuiltPart, forced?: Appearance): Pick<ShownPart, 'color' | 'look' | 'faceLooks' | 'grainAxis'> {
-  const color = materialFor(s.project, part.material).color;
+function looksOf(s: AppState, part: PartDoc, built: BuiltPart, forced?: Appearance): Pick<ShownPart, 'color' | 'look' | 'faceLooks' | 'grainAxis' | 'defaults'> {
+  const color = part.room ? '#ece9e1' : materialFor(s.project, part.material).color;
   return {
+    defaults: part.room && !forced ? roomLooks(part, built) : undefined,
     color,
     look: forced ?? partAppearance(s.project, part.id) ?? materialAppearance(part.material, color),
     faceLooks: forced ? [] : faceAppearances(s.project, part.id),
@@ -50,6 +52,10 @@ export interface ShownPart {
   ghost: boolean;
   /** This is the part being modelled (its planes and sketches show). */
   work: boolean;
+  /** Room walls: the look of the floor and trim until someone paints them (face index -> appearance). */
+  defaults?: Map<number, Appearance>;
+  /** Room walls: what the cutaway hides right now. Set by the view as the camera turns. */
+  skip?: Skip | null;
 }
 
 export interface ShownPlane {
@@ -226,7 +232,9 @@ export function pick(api: ViewApi, shown: Shown, x: number, y: number, opts: Pic
     let bestT = Infinity;
     let bestTri = -1;
     const idx = b.indices;
+    const hiddenFaces = sp.skip?.faces;
     for (let t = 0; t < idx.length; t += 3) {
+      if (hiddenFaces?.has(b.triFace[t / 3])) continue;
       const hit = rayTriangle(lo, ld, b.positions, idx[t], idx[t + 1], idx[t + 2]);
       if (hit !== null && hit < bestT) {
         bestT = hit;
@@ -250,6 +258,7 @@ export function pick(api: ViewApi, shown: Shown, x: number, y: number, opts: Pic
       const b = sp.built;
       if (opts.filter !== 'edge')
         for (const v of b.vertices) {
+          if (sp.skip?.point(v)) continue;
           const w = poseApply(sp.pose, v);
           const [sx, sy, depth] = camDepth(w);
           const dist = Math.hypot(sx - x, sy - y);
@@ -260,6 +269,7 @@ export function pick(api: ViewApi, shown: Shown, x: number, y: number, opts: Pic
         }
       if (opts.filter !== 'vertex')
         for (const e of b.edges) {
+          if (sp.skip?.point(e.sig.m)) continue;
           let prev: [number, number, number] | null = null;
           let prevW: Vec3 | null = null;
           for (let i = 0; i < e.pts.length; i += 3) {
@@ -332,8 +342,8 @@ export function pick(api: ViewApi, shown: Shown, x: number, y: number, opts: Pic
 /** Depth from `project` that matches a distance along the pick ray (they share the view direction). */
 function limitDepth(api: ViewApi, rayT: number): number {
   if (!Number.isFinite(rayT)) return Infinity;
-  // The ray starts on the near plane, 1 mm in front of the camera position along the view.
-  return rayT + api.camera.near;
+  // In the parallel view the ray starts on the near plane, 1 mm in front of the camera position along the view.
+  return api.depthAlongRay(rayT);
 }
 
 /** A sketch's lines as 3D polylines (in the part's space). */

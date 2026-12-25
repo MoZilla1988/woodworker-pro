@@ -31,6 +31,8 @@ import { isMoreFeature } from './more';
 import { buildMoreFeature, draftSolid, mergeTopo, solidsOf, type SurfBody } from './morebuild';
 import { buildWeldFeature, weldRefresh, type WeldState } from './weldbuild';
 import { isWeldFeature } from './weldment';
+import { isRoomFeature } from './room';
+import { buildRoomFeature } from './roombuild';
 
 export interface FaceInfo {
   sig: FaceSig;
@@ -564,6 +566,10 @@ function buildFeature(ctx: Ctx, f: Feature): void {
   }
   if (isWeldFeature(f)) {
     buildWeldFeature(ctx, f);
+    return;
+  }
+  if (isRoomFeature(f)) {
+    buildRoomFeature(ctx, f);
     return;
   }
   switch (f.type) {

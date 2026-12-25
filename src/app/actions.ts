@@ -29,7 +29,7 @@ import { abandonCommand, activeDoc, commit, commitDoc, getState, replaceDoc, set
 
 // ---------------------------------------------------------------- documents
 
-const tabFor = (doc: Doc | null | undefined): string => (doc?.kind === 'assembly' ? 'Assembly' : doc?.kind === 'drawing' ? 'Drawing' : 'Features');
+export const tabFor = (doc: Doc | null | undefined): string => (doc?.kind === 'assembly' ? (doc.room ? 'Room' : 'Assembly') : doc?.kind === 'drawing' ? 'Drawing' : 'Features');
 
 export function createDoc(kind: Doc['kind'], size?: SheetSize): Doc {
   abandonCommand();
@@ -48,7 +48,7 @@ export function openDoc(id: Id): void {
   if (getState().sketch) exitSketch(true);
   const s = getState();
   const doc = findDoc(s.project, id);
-  setState({ open: s.open.includes(id) ? s.open : [...s.open, id], active: id, sel: [], cmd: null, context: null, leftTab: 'tree', tab: tabFor(doc), explodeT: 0 });
+  setState({ open: s.open.includes(id) ? s.open : [...s.open, id], active: id, sel: [], cmd: null, context: null, leftTab: 'tree', tab: tabFor(doc), explodeT: 0, walk: false });
 }
 
 export function closeDoc(id: Id): void {
@@ -57,7 +57,7 @@ export function closeDoc(id: Id): void {
   const s = getState();
   const open = s.open.filter((x) => x !== id);
   const active = s.active === id ? (open[open.length - 1] ?? null) : s.active;
-  setState({ open, active, sel: [], cmd: null, context: null, tab: tabFor(findDoc(s.project, active)) });
+  setState({ open, active, sel: [], cmd: null, context: null, tab: tabFor(findDoc(s.project, active)), walk: false });
 }
 
 /** Documents that use this one (assemblies that hold it, drawings that show it). */
@@ -367,11 +367,17 @@ export function exitSketch(keep: boolean): void {
   const tab = s.context ? 'Assembly' : 'Features';
   if (!keep || (empty && isNew)) {
     // Put the part back the way it was, without an undo step.
-    setState({ project: replaceDoc(s.project, ses.before), sketch: null, sel: [], cmd: null, tab, leftTab: 'tree' });
+    setState({ project: replaceDoc(s.project, ses.before), sketch: null, sel: [], cmd: null, tab: part.room && s.context ? 'Room' : tab, leftTab: 'tree', ...(part.room && s.context ? { context: null } : {}) });
     return;
   }
   // One undo step for the whole sketch session.
   setState({ project: replaceDoc(s.project, ses.before), sketch: null, cmd: null });
+  if (part.room && s.context) {
+    // The floor plan of a room: back to the room, with the walls rebuilt on the new plan.
+    commit(replaceDoc(getState().project, part), { sel: [], tab: 'Room', leftTab: 'tree', context: null });
+    viewBus.emit({ t: 'orient', which: 'iso' });
+    return;
+  }
   commit(replaceDoc(getState().project, part), { sel: [{ k: 'feature', id: ses.sketchId }], tab, leftTab: 'tree' });
   if (ses.then) {
     startFeature(ses.then);
@@ -532,6 +538,13 @@ export function editFeature(id: Id): void {
     return;
   }
   if (f.type === 'import') return;
+  if (f.type === 'roomWalls') {
+    // The walls of a room are set from the room itself, where the furniture shows too.
+    const s = getState();
+    if (s.context?.partId === part.id) setState({ cmd: { t: 'roomWalls', before: s.project }, leftTab: 'pm', sel: [] });
+    else toast('Open the room this part belongs to and use Walls on the Room tab to change the walls.');
+    return;
+  }
   if (f.type === 'joint') {
     toast(`${f.name} is half of a joint made in the assembly. To change it, open the assembly and double-click the joint in its Joints folder.`);
     return;

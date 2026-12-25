@@ -14,6 +14,7 @@ import { startPlaceView } from './DrawingPanels';
 import { Icon } from './icons';
 import { exportFlatDxf, isFlattened, toggleFlatten } from '../app/sheetActions';
 import { weldGroups } from './WeldmentPM';
+import { roomGroups } from './RoomPM';
 
 interface Btn {
   icon: string;
@@ -278,6 +279,7 @@ export function tabsFor(): string[] {
   const doc = activeDoc();
   if (!doc) return [];
   if (doc.kind === 'drawing') return ['Drawing', 'Evaluate'];
+  if (doc.kind === 'assembly' && doc.room) return getState().context ? ['Room', 'Assembly', 'Features', 'Surfaces', 'Sheet Metal', 'Weldments', 'Sketch', 'Evaluate'] : ['Room', 'Assembly', 'Evaluate'];
   if (doc.kind === 'assembly') return getState().context ? ['Assembly', 'Features', 'Surfaces', 'Sheet Metal', 'Weldments', 'Sketch', 'Evaluate'] : ['Assembly', 'Evaluate'];
   return ['Features', 'Surfaces', 'Sheet Metal', 'Weldments', 'Sketch', 'Evaluate'];
 }
@@ -289,6 +291,8 @@ export function CommandManager() {
   useApp((s) => s.active);
   useApp((s) => s.context);
   useApp((s) => s.section);
+  useApp((s) => s.walk);
+  useApp((s) => s.project);
   const tabs = tabsFor();
   const doc = activeDoc();
   const cur = tabs.includes(tab) ? tab : tabs[0];
@@ -299,6 +303,7 @@ export function CommandManager() {
   else if (cur === 'Sheet Metal' && part) groups = sheetGroups();
   else if (cur === 'Surfaces' && part) groups = surfaceGroups();
   else if (cur === 'Weldments' && part) groups = weldGroups();
+  else if (cur === 'Room') groups = roomGroups();
   else if (cur === 'Assembly') groups = assemblyGroups();
   else if (cur === 'Drawing') groups = drawingGroups();
   else if (cur === 'Evaluate') groups = doc?.kind === 'drawing' ? [] : evaluateGroups();

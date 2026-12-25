@@ -2,6 +2,8 @@
 // in the order it was made (with the rollback bar), the components and mates
 // of an assembly, or the sheets and views of a drawing.
 
+import { deleteOpening, deleteScene, editFloorPlan, editOpening, roomIn, showScene, startWalls, updateScene } from '../app/roomActions';
+import { openingProblem, wallName } from '../lib/room';
 import { addAppearancePick } from '../app/appearanceActions';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { deleteFeature, editFeature, editSketch, moveFeature, openDoc, ownerOfSketch, patchFeature, renameDoc, renameFeature as renameFeatureAction, setRollback, toggleSuppress, viewBus } from '../app/actions';
@@ -34,6 +36,8 @@ export const FEATURE_ICON = (f: Feature): string => {
       return f.name.startsWith('Tab') ? 'tab' : 'baseFlange';
     case 'circularPattern':
       return 'cpattern';
+    case 'roomWalls':
+      return 'walls';
     default:
       return f.type;
   }
@@ -402,6 +406,8 @@ function AssemblyTree({ asm, project }: { asm: AssemblyDoc; project: Project }) 
   const [menu, setMenu] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
   const [renaming, setRenaming] = useState(false);
   const labels = instanceLabels(project, asm);
+  const cmd = useApp((s) => s.cmd);
+  const room = asm.room ? roomIn(project, asm.id) : null;
   const compSel = (id: Id) => sel.some((s) => (s.k === 'comp' || s.k === 'geo') && s.path[0] === id);
 
   const compMenu = (c: Component, e: React.MouseEvent) => {
@@ -409,6 +415,7 @@ function AssemblyTree({ asm, project }: { asm: AssemblyDoc; project: Project }) 
     select({ k: 'comp', path: [c.id] });
     const doc = findDoc(project, c.ref);
     const items: MenuItem[] = [];
+    if (asm.room?.walls === c.id) items.push({ label: 'Edit Floor Plan', icon: 'floorPlan', run: editFloorPlan }, { label: 'Walls…', icon: 'walls', run: startWalls });
     if (doc?.kind === 'part') items.push({ label: 'Edit Part', icon: 'editPart', run: () => setState({ context: { asmId: asm.id, path: [c.id], partId: doc.id }, tab: 'Features', sel: [] }) });
     items.push({ label: doc?.kind === 'assembly' ? 'Open Assembly' : 'Open Part', icon: 'open', run: () => openDoc(c.ref) });
     items.push({ label: c.fixed ? 'Float' : 'Fix', icon: 'fix', run: () => patchComponent(c.id, { fixed: !c.fixed }) });
@@ -460,6 +467,62 @@ function AssemblyTree({ asm, project }: { asm: AssemblyDoc; project: Project }) 
       ))}
       <Row icon="origin" depth={1} label="Origin" onClick={(e) => e.stopPropagation()} />
       {compRows(asm, 1, labels, true)}
+      {room && (
+        <>
+          <Row icon="door" depth={1} label="Doors and Windows" expand={open.openings !== false} onExpand={() => setOpen({ ...open, openings: open.openings === false })} onClick={(e) => (e.stopPropagation(), setOpen({ ...open, openings: open.openings === false }))} />
+          {open.openings !== false &&
+            room.model.openings.map((o) => {
+              const w = room.model.walls.find((x) => x.id === o.wall);
+              return (
+                <Row
+                  key={o.id}
+                  icon={o.kind}
+                  depth={2}
+                  testId={o.name}
+                  selected={cmd?.t === 'opening' && cmd.id === o.id}
+                  bad={openingProblem(o, room.model.walls, room.model.height) ?? undefined}
+                  label={`${o.name} (${w ? wallName(w) : 'no wall'})`}
+                  onClick={(e) => e.stopPropagation()}
+                  onDoubleClick={() => !getState().cmd && editOpening(o.id)}
+                  onContext={(e) => {
+                    if (getState().cmd) return;
+                    setMenu({
+                      x: e.clientX,
+                      y: e.clientY,
+                      items: [
+                        { label: 'Edit Feature', icon: o.kind, run: () => editOpening(o.id) },
+                        { label: 'Delete', icon: 'trash', run: () => deleteOpening(o.id) },
+                      ],
+                    });
+                  }}
+                />
+              );
+            })}
+          <Row icon="scene" depth={1} label="Scenes" expand={open.scenes !== false} onExpand={() => setOpen({ ...open, scenes: open.scenes === false })} onClick={(e) => (e.stopPropagation(), setOpen({ ...open, scenes: open.scenes === false }))} />
+          {open.scenes !== false &&
+            room.info.scenes.map((sc) => (
+              <Row
+                key={sc.id}
+                icon={sc.walk ? 'walk' : 'scene'}
+                depth={2}
+                testId={sc.name}
+                label={sc.name}
+                onClick={(e) => (e.stopPropagation(), !getState().cmd || getState().cmd?.t === 'scenes' ? showScene(sc.id) : undefined)}
+                onContext={(e) =>
+                  setMenu({
+                    x: e.clientX,
+                    y: e.clientY,
+                    items: [
+                      { label: 'Show', icon: 'eye', run: () => showScene(sc.id) },
+                      { label: 'Update to This View', icon: 'scene', run: () => updateScene(sc.id) },
+                      { label: 'Delete', icon: 'trash', run: () => deleteScene(sc.id) },
+                    ],
+                  })
+                }
+              />
+            ))}
+        </>
+      )}
       <Row icon="mate" depth={1} label="Mates" expand={!!open.mates} onExpand={() => setOpen({ ...open, mates: !open.mates })} onClick={(e) => (e.stopPropagation(), setOpen({ ...open, mates: !open.mates }))} />
       {open.mates &&
         asm.mates.map((m) => (

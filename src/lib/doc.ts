@@ -8,6 +8,7 @@ import { solveEquations, type Equation } from './equations';
 import type { Joint, JointKind, JointSolid } from './joinery';
 import { MORE_NAMES, type MoreFeature } from './more';
 import type { WeldFeature } from './weldment';
+import type { RoomInfo, RoomWallsFeature } from './room';
 
 export type Id = string;
 
@@ -624,7 +625,8 @@ export type Feature =
   | ImportFeature
   | JointFeature
   | MoreFeature
-  | WeldFeature;
+  | WeldFeature
+  | RoomWallsFeature;
 
 export type FeatureType = Feature['type'];
 
@@ -654,6 +656,8 @@ export interface PartDoc {
   grain?: 'auto' | 'x' | 'y' | 'z';
   /** Bought-in hardware (hinges, screws): listed in the BOM, never in the cut list. */
   hardware?: boolean;
+  /** The walls and floor of a room (Room mode): part of the building, so never in a BOM, cut list or sheet layout. */
+  room?: boolean;
   description?: string;
   /** Tools > Equations: global variables ("Width" = 600) and dimension equations ("D1@Sketch1" = "Width" / 2). */
   globals?: Equation[];
@@ -768,6 +772,8 @@ export interface AssemblyDoc {
   /** Showing the exploded view right now. */
   exploded?: boolean;
   description?: string;
+  /** Room mode: this assembly is a room. Its walls are one of its components; furniture is fitted into it. */
+  room?: RoomInfo;
 }
 
 // ---------------------------------------------------------------- drawings
@@ -1019,6 +1025,7 @@ const FEATURE_BASE: Record<string, string> = {
   trimExtend: 'Trim/Extend',
   endCap: 'End cap',
   gusset: 'Gusset',
+  roomWalls: 'Walls',
 };
 
 export function featureName(part: PartDoc, type: FeatureType | 'tab', op?: 'boss' | 'cut', thin?: boolean): string {
@@ -1275,6 +1282,7 @@ export function sketchesOf(f: Feature): Id[] {
     case 'surfaceExtrude':
     case 'surfaceRevolve':
     case 'surfacePlanar':
+    case 'roomWalls':
       return [f.sketchId];
     case 'surfaceTrim':
       return f.toolSketchId ? [f.toolSketchId] : [];
