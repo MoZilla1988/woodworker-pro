@@ -176,7 +176,7 @@ export function exportWeldCutList(part: PartDoc): void {
   const unit = getState().unit;
   const csv = weldCutListCsv(weldRows(part), (v) => formatLength(v, unit), part.material);
   const a = document.createElement('a');
-  a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+  a.href = URL.createObjectURL(new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8' }));
   a.download = `${part.name.replace(/[\\/:*?"<>|]+/g, '_')} weldment cut list.csv`;
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);

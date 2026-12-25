@@ -6,14 +6,15 @@ import { deleteOpening, deleteScene, editFloorPlan, editOpening, roomIn, showSce
 import { openingProblem, wallName } from '../lib/room';
 import { addAppearancePick } from '../app/appearanceActions';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { deleteFeature, editFeature, editSketch, moveFeature, openDoc, ownerOfSketch, patchFeature, renameDoc, setRollback, toggleSuppress, viewBus } from '../app/actions';
+import { deleteFeature, editFeature, editSketch, moveFeature, openDoc, ownerOfSketch, patchFeature, renameDoc, renameFeature as renameFeatureAction, setRollback, toggleSuppress, viewBus } from '../app/actions';
 import { deleteComponent, deleteMate, editMate, patchComponent, patchMate } from '../app/assemblyActions';
 import { getBuilt, getBuiltBase } from '../app/built';
 import { addJointPick, deleteJoint, editJoint, patchJoint } from '../app/joineryActions';
 import { evalJoint } from '../lib/joinery';
 import { deleteView } from '../app/drawingActions';
 import { handlePick, treePick } from '../app/picking';
-import { activeDoc, commitDoc, getState, select, setState, toast, useApp, workPart, type Sel } from '../app/store';
+import { activeDoc, commitDoc, getState, select, setState, useApp, workPart, type Sel } from '../app/store';
+import { editSelectedComponent } from '../app/commands';
 import { instanceLabels, mateLabel } from '../lib/assembly';
 import { activeConfig, findDoc, sketchesOf, type AssemblyDoc, type Component, type DrawingDoc, type Feature, type Id, type PartDoc, type Project } from '../lib/doc';
 import { sketchStatus } from '../view3d/SketchLayer';
@@ -199,11 +200,7 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
     setRenaming(null);
     const name = v?.trim();
     if (!name || name === f.name) return;
-    if (part.features.some((x) => x.name === name)) {
-      toast(`Another feature is already called "${name}". Pick a different name.`);
-      return;
-    }
-    patchFeature(f.id, { name });
+    renameFeatureAction(f.id, name);
   };
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -311,7 +308,7 @@ function PartTree({ part, project }: { part: PartDoc; project: Project }) {
       {context && (
         <div className="tree-context">
           Editing {part.name} inside the assembly
-          <button onClick={() => setState({ context: null, sel: [], cmd: null, tab: 'Assembly' })}>Done</button>
+          <button onClick={editSelectedComponent}>Done</button>
         </div>
       )}
       <Row

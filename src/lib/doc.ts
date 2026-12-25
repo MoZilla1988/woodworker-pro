@@ -1296,6 +1296,73 @@ export function sketchesOf(f: Feature): Id[] {
   }
 }
 
+/** Why a feature cannot take this name (null = it can). Names are part of dimension names like "D1@Sketch1". */
+export function featureNameProblem(part: PartDoc, id: Id, name: string): string | null {
+  if (!name.trim()) return 'A feature needs a name.';
+  if (/[@"]/.test(name)) return 'A feature name cannot contain @ or a double quote: they are used in dimension names such as "D1@Sketch1".';
+  if (part.features.some((f) => f.id !== id && f.name === name)) return `Another feature is already called "${name}". Pick a different name.`;
+  return null;
+}
+
+/** Swap the feature name inside quoted dimension names ("D1@Old") in an equation. */
+const renameInExpr = (expr: string, rekey: (k: string) => string): string => expr.replace(/"([^"]*)"/g, (_m, n: string) => `"${rekey(n)}"`);
+
+/**
+ * Rename a feature and everything that points at its dimensions by name:
+ * configuration values ("D1@Sketch1" in a design table), equations, and
+ * model dimensions hidden in drawing views. Without this a rename silently
+ * drops those.
+ */
+export function renameFeature(project: Project, partId: Id, featureId: Id, name: string): Project {
+  const part = project.docs.find((d) => d.id === partId);
+  if (part?.kind !== 'part') return project;
+  const f = part.features.find((x) => x.id === featureId);
+  if (!f || f.name === name || featureNameProblem(part, featureId, name)) return project;
+  const tail = `@${f.name}`;
+  const rekey = (k: string): string => (k.endsWith(tail) && k.length > tail.length ? `${k.slice(0, -f.name.length)}${name}` : k);
+  const next: PartDoc = {
+    ...part,
+    features: part.features.map((x) => (x.id === featureId ? ({ ...x, name } as Feature) : x)),
+    configs: part.configs.map((c) => (Object.keys(c.dims).some((k) => rekey(k) !== k) ? { ...c, dims: Object.fromEntries(Object.entries(c.dims).map(([k, v]) => [rekey(k), v])) } : c)),
+    ...(part.globals ? { globals: part.globals.map((e) => ({ ...e, expr: renameInExpr(e.expr, rekey) })) } : {}),
+    ...(part.equations ? { equations: part.equations.map((e) => ({ ...e, name: rekey(e.name), expr: renameInExpr(e.expr, rekey) })) } : {}),
+  };
+  return {
+    ...project,
+    docs: project.docs.map((d) => {
+      if (d.id === partId) return next;
+      if (d.kind !== 'drawing') return d;
+      let touched = false;
+      const sheets = d.sheets.map((sh) => ({
+        ...sh,
+        views: sh.views.map((v) => {
+          if (v.model !== partId || !v.hiddenDims?.some((k) => rekey(k) !== k)) return v;
+          touched = true;
+          return { ...v, hiddenDims: v.hiddenDims.map(rekey) };
+        }),
+      }));
+      return touched ? { ...d, sheets } : d;
+    }),
+  };
+}
+
+/**
+ * Rename a global variable and every equation that uses it. Nothing is rewritten when the new
+ * name is empty or already taken, so typing through another variable's name cannot merge the two.
+ */
+export function renameGlobal(part: PartDoc, index: number, name: string): PartDoc {
+  const globals = part.globals ?? [];
+  const g = globals[index];
+  if (!g || g.name === name) return part;
+  const clash = !name || !g.name || globals.some((x, i) => i !== index && (x.name === name || x.name === g.name));
+  const rekey = (k: string): string => (!clash && k === g.name ? name : k);
+  return {
+    ...part,
+    globals: globals.map((e, i) => (i === index ? { ...e, name, expr: renameInExpr(e.expr, rekey) } : { ...e, expr: renameInExpr(e.expr, rekey) })),
+    ...(part.equations ? { equations: part.equations.map((e) => ({ ...e, expr: renameInExpr(e.expr, rekey) })) } : {}),
+  };
+}
+
 export function isProject(value: unknown): value is Project {
   const p = value as Project;
   return !!p && p.version === 2 && Array.isArray(p.docs) && Array.isArray(p.materials);

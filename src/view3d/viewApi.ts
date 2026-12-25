@@ -206,6 +206,24 @@ export class ViewApi {
     return [r.left + ((v.x + 1) / 2) * r.width, r.top + ((1 - v.y) / 2) * r.height, depth];
   }
 
+  /**
+   * The same as `project`, for many points at one view: the canvas is measured once instead of once
+   * per point (measuring makes the browser redo its layout, which adds up over every edge of a model
+   * on every mouse move).
+   */
+  projector(): (p: Vec3) => [number, number, number] {
+    const r = this.rect;
+    const fwd = new THREE.Vector3(0, 0, -1).applyQuaternion(this.camera.quaternion);
+    const cam = this.camera.position;
+    const v = new THREE.Vector3();
+    return (p) => {
+      v.set(p[0], p[1], p[2]);
+      const depth = (v.x - cam.x) * fwd.x + (v.y - cam.y) * fwd.y + (v.z - cam.z) * fwd.z;
+      v.project(this.camera);
+      return [r.left + ((v.x + 1) / 2) * r.width, r.top + ((1 - v.y) / 2) * r.height, depth];
+    };
+  }
+
   /** Where a screen point meets a plane, in the plane's own x, y. */
   onFrame(clientX: number, clientY: number, f: Frame): [number, number] | null {
     const ray = this.ray(clientX, clientY);

@@ -10,7 +10,7 @@ import { activeDoc, commit, commitDoc, getState, setState, useApp, workPart } fr
 import { instances } from '../lib/assembly';
 import { bomRows, cutSummary } from '../lib/bom';
 import { jointHardware } from '../lib/joinery';
-import { densityOf, materialFor, partDimensions, type Feature, type Id, type Material, type PartDoc, type SheetSize } from '../lib/doc';
+import { densityOf, materialFor, partDimensions, renameGlobal, type Feature, type Id, type Material, type PartDoc, type SheetSize } from '../lib/doc';
 import { HARDWARE } from '../lib/hardware';
 import { faceArea, meshMass } from '../lib/measure';
 import { add, qRotate, type Quat, type Vec3 } from '../lib/quat';
@@ -353,6 +353,36 @@ function DesignTableDialog() {
   );
 }
 
+/**
+ * A text box that applies when you press Enter or leave it, not on every key: each change is one
+ * undo step and one rebuild of the part, instead of one per letter typed.
+ */
+function TextCell({ value, label, className, placeholder, onChange }: { value: string; label: string; className?: string; placeholder?: string; onChange: (v: string) => void }) {
+  const [text, setText] = useState<string | null>(null);
+  const apply = () => {
+    if (text === null) return;
+    setText(null);
+    if (text !== value) onChange(text);
+  };
+  return (
+    <input
+      aria-label={label}
+      className={className}
+      placeholder={placeholder}
+      value={text ?? value}
+      onChange={(e) => setText(e.target.value)}
+      onBlur={apply}
+      onKeyDown={(e) => {
+        if (e.key === 'Enter') (e.target as HTMLInputElement).blur();
+        if (e.key === 'Escape') {
+          e.stopPropagation();
+          setText(null);
+        }
+      }}
+    />
+  );
+}
+
 function EquationsDialog() {
   useApp((s) => s.project);
   const unit = useApp((s) => s.unit);
@@ -375,9 +405,9 @@ function EquationsDialog() {
     const set = (patch: Partial<typeof e>) => save({ [which]: list.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
     return (
       <tr key={`${which}${i}`} className={res.errors[e.name] ? 'bad' : ''}>
-        <td>{which === 'globals' ? <input aria-label="Name" value={e.name} onChange={(ev) => set({ name: ev.target.value.replace(/"/g, '') })} /> : <code>"{e.name}"</code>}</td>
+        <td>{which === 'globals' ? <TextCell label="Name" value={e.name} onChange={(v) => commitDoc(renameGlobal({ ...part, eqUnit }, i, v.replace(/"/g, '').trim()))} /> : <code>"{e.name}"</code>}</td>
         <td>
-          = <input aria-label="Value / Equation" className="expr" value={e.expr} onChange={(ev) => set({ expr: ev.target.value })} placeholder='e.g. "Width" / 2 - 18' />
+          = <TextCell label="Value / Equation" className="expr" value={e.expr} onChange={(v) => set({ expr: v })} placeholder='e.g. "Width" / 2 - 18' />
         </td>
         <td title={res.errors[e.name]}>{res.errors[e.name] ? `⚠ ${res.errors[e.name]}` : which === 'globals' ? String(Math.round((value ?? 0) * 10000) / 10000) : show(e.name, value)}</td>
         <td>
@@ -448,7 +478,7 @@ function EquationsDialog() {
           </tr>
         </tbody>
       </table>
-      <p className="hint">Dimensions set by an equation follow it: change the global variable and the part rebuilds.</p>
+      <p className="hint">Press Enter or click away to apply what you typed. Dimensions set by an equation follow it: change the global variable and the part rebuilds. Renaming a global variable renames it in the equations that use it.</p>
     </Modal>
   );
 }

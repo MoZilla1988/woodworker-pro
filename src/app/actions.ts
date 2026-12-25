@@ -1,6 +1,7 @@
 // What the buttons and menus do: documents, sketches, features.
 import { copyPartAppearance } from '../lib/appearance';
 
+import { featureNameProblem, renameFeature as renameFeatureIn } from '../lib/doc';
 import {
   featureName,
   findDoc,
@@ -24,13 +25,14 @@ import { deleteJointOfFeature } from './joineryActions';
 import { finishWeldFeature, weldDraft, WELD_KINDS, WELD_SLOT, type WeldKind } from './weldActions';
 import { editDraft, finishSheetFeature, isFlattened, isSheetPart, sheetDraft, sheetFeature, SHEET_KINDS, SHEET_SLOT, SHEET_STARTERS, SKETCH_SHEET, type SheetKind } from './sheetActions';
 import { MORE_KINDS, MORE_SLOT, moreDraft, moreStartSlot, SKETCH_MORE, type MoreKind } from './moreActions';
-import { activeDoc, commit, commitDoc, getState, replaceDoc, setState, toast, workPart, type FeatureKind, type Sel, type SketchTool } from './store';
+import { abandonCommand, activeDoc, commit, commitDoc, getState, replaceDoc, setState, toast, workPart, type FeatureKind, type Sel, type SketchTool } from './store';
 
 // ---------------------------------------------------------------- documents
 
 export const tabFor = (doc: Doc | null | undefined): string => (doc?.kind === 'assembly' ? (doc.room ? 'Room' : 'Assembly') : doc?.kind === 'drawing' ? 'Drawing' : 'Features');
 
 export function createDoc(kind: Doc['kind'], size?: SheetSize): Doc {
+  abandonCommand();
   const s = getState();
   const doc: Doc = kind === 'part' ? newPart(s.project) : kind === 'assembly' ? newAssembly(s.project) : newDrawing(s.project, size);
   commit(
@@ -41,16 +43,18 @@ export function createDoc(kind: Doc['kind'], size?: SheetSize): Doc {
 }
 
 export function openDoc(id: Id): void {
+  if (!findDoc(getState().project, id)) return;
+  abandonCommand();
+  if (getState().sketch) exitSketch(true);
   const s = getState();
   const doc = findDoc(s.project, id);
-  if (!doc) return;
-  if (s.sketch) exitSketch(true);
   setState({ open: s.open.includes(id) ? s.open : [...s.open, id], active: id, sel: [], cmd: null, context: null, leftTab: 'tree', tab: tabFor(doc), explodeT: 0, walk: false });
 }
 
 export function closeDoc(id: Id): void {
+  abandonCommand();
+  if (getState().sketch) exitSketch(true);
   const s = getState();
-  if (s.sketch) exitSketch(true);
   const open = s.open.filter((x) => x !== id);
   const active = s.active === id ? (open[open.length - 1] ?? null) : s.active;
   setState({ open, active, sel: [], cmd: null, context: null, tab: tabFor(findDoc(s.project, active)), walk: false });
@@ -64,12 +68,14 @@ export function usersOf(id: Id): Doc[] {
 }
 
 export function deleteDoc(id: Id): void {
-  const s = getState();
   const users = usersOf(id);
   if (users.length) {
     toast(`It is used in ${users.map((u) => u.name).join(', ')}. Remove it there first.`);
     return;
   }
+  abandonCommand();
+  if (getState().sketch) exitSketch(true);
+  const s = getState();
   const open = s.open.filter((x) => x !== id);
   commit({ ...s.project, docs: s.project.docs.filter((d) => d.id !== id) }, { open, active: s.active === id ? (open[0] ?? null) : s.active, sel: [], cmd: null });
 }
@@ -151,6 +157,18 @@ export function patchFeature(id: Id, patch: Partial<Feature>): void {
   const part = partOf();
   if (!part) return;
   updatePart({ ...part, features: part.features.map((f) => (f.id === id ? ({ ...f, ...patch } as Feature) : f)) });
+}
+
+/** Rename a feature, taking its dimension names ("D1@Sketch1") along in configurations, equations and drawings. */
+export function renameFeature(id: Id, name: string): void {
+  const part = partOf();
+  if (!part) return;
+  const problem = featureNameProblem(part, id, name);
+  if (problem) {
+    toast(problem);
+    return;
+  }
+  commit(renameFeatureIn(getState().project, part.id, id, name));
 }
 
 export function toggleSuppress(id: Id): void {

@@ -10,7 +10,8 @@ import { kernel } from '../lib/kernel';
 import { insertComponent } from './assemblyActions';
 import { getBuilt } from './built';
 import { download, pickFile, safeName } from './files';
-import { activeDoc, commit, getState, setState, toast } from './store';
+import { exitSketch } from './actions';
+import { abandonCommand, activeDoc, commit, getState, setState, toast } from './store';
 
 // Saving and opening projects lives in projectFiles.ts; these names are kept so the rest of the app can keep importing them from here.
 export { openProject, saveProject, saveProjectAs, startNewProject } from './projectFiles';
@@ -21,6 +22,8 @@ export async function importStep(): Promise<void> {
   if (!file) return;
   try {
     const shape = await kernel().importSTEP(file);
+    abandonCommand();
+    if (getState().sketch) exitSketch(true);
     const s = getState();
     const base = newPart(s.project, file.name.replace(/\.(step|stp)$/i, ''));
     const part = { ...base, features: [{ type: 'import' as const, id: newId('f'), name: featureName(base, 'import'), brep: shape.serialize() }] };

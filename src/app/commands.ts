@@ -9,7 +9,7 @@ import { cancelJoint, deleteJoint, okJoint } from './joineryActions';
 import { deleteSelectedDrawing } from './drawingActions';
 import { cancelOffset, deleteSelected as deleteSketchSelection, okOffset } from './sketchActions';
 import { cancelRoomEdit, okRoomEdit } from './roomActions';
-import { activeDoc, commit, getState, setState, toast } from './store';
+import { abandonCommand, onAbandonCommand, activeDoc, commit, getState, setState, toast } from './store';
 
 export function startMove(rotate: boolean): void {
   setState({ cmd: { t: 'move', collision: false, stop: true, rotate }, leftTab: 'pm', sel: [] });
@@ -36,7 +36,8 @@ export function editSelectedComponent(): void {
   const asm = activeDoc();
   if (asm?.kind !== 'assembly') return;
   if (s.context) {
-    if (s.sketch) exitSketch(true);
+    abandonCommand();
+    if (getState().sketch) exitSketch(true);
     setState({ context: null, sel: [], cmd: null, tab: 'Assembly' });
     return;
   }
@@ -76,6 +77,8 @@ export function escapeCommand(): void {
   else if (c.t === 'roomWalls' || c.t === 'opening') cancelRoomEdit();
   else cancelCommand();
 }
+
+onAbandonCommand(escapeCommand);
 
 /** Delete key: remove what is selected. */
 export function deleteSelection(): void {
