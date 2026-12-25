@@ -28,6 +28,7 @@ import { WeldForm, WELD_TITLES } from './WeldmentPM';
 import { isWeldDraft } from '../app/weldActions';
 import { Icon } from './icons';
 import { NumInput } from './LengthInput';
+import { isRoomCommand, RoomPM } from './RoomPM';
 
 export function Section({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -976,7 +977,7 @@ export function PropertyManager() {
         </div>
       );
     default:
-      return <DrawingPM cmd={cmd} />;
+      return isRoomCommand(cmd) ? <RoomPM cmd={cmd} unit={unit} /> : <DrawingPM cmd={cmd} />;
   }
 }
 

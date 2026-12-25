@@ -10,7 +10,7 @@ import { deleteDoc, deleteSelection, rebuild, startExplode, startInterference, s
 import { exportDxf, exportPartDxf, exportPdf } from '../app/drawingActions';
 import { exportCutList, exportModel, importStep, openProject, saveProject, saveProjectAs, startNewProject } from '../app/io';
 import { fileStatus, openRecent, setFilePrompt, useFiles } from '../app/projectFiles';
-import { activeDoc, getState, redo, setState, undo, useApp, workPart, type DisplayMode } from '../app/store';
+import { activeDoc, blocksUndo, getState, redo, setState, undo, useApp, workPart, type DisplayMode } from '../app/store';
 import { sketchStatus } from '../view3d/SketchLayer';
 import { MOD } from './Dialogs';
 import { Icon } from './icons';
@@ -31,7 +31,7 @@ const undoNow = (): void => void (inSketch() ? undoSketch() : undo());
 const redoNow = (): void => void (inSketch() ? redoSketch() : redo());
 const undoState = (): { canUndo: boolean; canRedo: boolean } => {
   const s = getState();
-  return inSketch() ? { canUndo: canUndoSketch(), canRedo: canRedoSketch() } : { canUndo: s.past.length > 0 && !s.sketch && !s.cmd, canRedo: s.future.length > 0 && !s.sketch && !s.cmd };
+  return inSketch() ? { canUndo: canUndoSketch(), canRedo: canRedoSketch() } : { canUndo: s.past.length > 0 && !s.sketch && !blocksUndo(s.cmd), canRedo: s.future.length > 0 && !s.sketch && !blocksUndo(s.cmd) };
 };
 
 function menus(): Record<string, Item[]> {

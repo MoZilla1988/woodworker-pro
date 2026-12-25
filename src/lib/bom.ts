@@ -101,6 +101,8 @@ const configName = (part: PartDoc, configId?: Id): string => {
 export function bomRows(project: Project, doc: AssemblyDoc | PartDoc, getBuilt: GetBuilt, mode: 'top' | 'parts' = 'parts'): BomRow[] {
   const rows = new Map<string, BomRow>();
   const addPart = (part: PartDoc, configId?: Id) => {
+    // The walls of a room are not something to cut: they never go on the cut list.
+    if (part.room) return;
     const cfg = configId ?? part.activeConfig;
     const key = `${part.id}:${cfg}`;
     const row = rows.get(key);

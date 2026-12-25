@@ -12,6 +12,7 @@ import { addMatePick } from './assemblyActions';
 import { sheetPick } from './sheetActions';
 import { addJointPick } from './joineryActions';
 import { addAppearancePick, appearanceMarks } from './appearanceActions';
+import { openingPick } from './roomActions';
 import { moreMarks, morePick } from './moreActions';
 import { isWeldDraft, weldMarks, weldPick, weldTreePick } from './weldActions';
 import { getState, replaceDoc, sameSel, select, setState, toast, workPart, type Sel } from './store';
@@ -82,7 +83,10 @@ export function handlePick(sel: Sel | null, additive: boolean): void {
     select(sel, additive);
     return;
   }
-  if (!sel) return;
+  if (!sel) {
+    if (!additive && (cmd.t === 'place' || cmd.t === 'clearance' || cmd.t === 'scenes')) select(null);
+    return;
+  }
   switch (cmd.t) {
     case 'sketchPlane': {
       const plane = onWorkPart(sel) ? planeOf(sel) : null;
@@ -98,6 +102,15 @@ export function handlePick(sel: Sel | null, additive: boolean): void {
       return;
     case 'appearance':
       addAppearancePick(sel);
+      return;
+    case 'opening':
+      openingPick(sel);
+      return;
+    case 'place':
+    case 'clearance':
+    case 'scenes':
+      // These stay open while pieces are picked and moved.
+      select(sel, additive);
       return;
     case 'measure':
       if (sel.k === 'geo') {

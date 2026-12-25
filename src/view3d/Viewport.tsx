@@ -23,6 +23,9 @@ import { ClosedSketch, OriginMark, PartView, PlaneView } from './Model';
 import { computeShown, pick, type Hit, type Shown } from './scene';
 import { SketchLayer, type SketchHandlers } from './SketchLayer';
 import { ViewApi, type StdView } from './viewApi';
+import { cancelRoomEdit, okRoomEdit, openRoom, roomDrag, roomReport, setRoomCamera, toggleWalk, walkStart } from '../app/roomActions';
+import { RoomLayer } from './RoomLayer';
+import { roomSkip } from './roomView';
 
 declare global {
   interface Window {
@@ -31,12 +34,19 @@ declare global {
 }
 
 function Rig({ onApi }: { onApi: (api: ViewApi) => void }) {
-  const { camera, gl, invalidate, size } = useThree();
+  const { gl, invalidate, size } = useThree();
+  const set = useThree((s) => s.set);
+  // The camera the canvas starts with is the parallel one; walking swaps in the view's own perspective camera.
+  const first = useRef<THREE.OrthographicCamera | null>(null);
+  const camera = useThree((s) => s.camera);
+  if (!first.current && (camera as THREE.OrthographicCamera).isOrthographicCamera) first.current = camera as THREE.OrthographicCamera;
   const api = useMemo(() => {
-    const a = new ViewApi(camera as THREE.OrthographicCamera, gl.domElement);
+    const a = new ViewApi(first.current!, gl.domElement);
     a.invalidate = invalidate;
+    a.onCamera = (c) => set({ camera: c as THREE.OrthographicCamera });
     return a;
-  }, [camera, gl, invalidate]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gl, invalidate]);
   const light = useRef<THREE.DirectionalLight>(null);
   useEffect(() => {
     onApi(api);
@@ -49,8 +59,8 @@ function Rig({ onApi }: { onApi: (api: ViewApi) => void }) {
     // A headlight up and to the left of the camera, so faces are always lit.
     if (light.current) {
       const off = new THREE.Vector3(-0.5, 0.8, 1).applyQuaternion(api.quat);
-      light.current.position.copy(api.target).addScaledVector(off, 1000);
-      light.current.target.position.copy(api.target);
+      light.current.position.copy(api.focus).addScaledVector(off, 1000);
+      light.current.target.position.copy(api.focus);
       light.current.target.updateMatrixWorld();
     }
   });
@@ -146,8 +156,64 @@ export function Viewport() {
   const drag = useRef<
     | null
     | { mode: 'orbit' | 'pan' | 'click' | 'sketch' | 'handle'; x: number; y: number; moved: boolean; hit: Hit | null; button: number }
-    | { mode: 'comp'; x: number; y: number; moved: boolean; hit: Hit; button: number; compId: string; pos: Vec3; quat: Quat; before: Project; centre: Vec3; rotate: boolean; good?: { pos: Vec3; quat: Quat } }
+    | { mode: 'comp'; x: number; y: number; moved: boolean; hit: Hit; button: number; compId: string; pos: Vec3; quat: Quat; before: Project; centre: Vec3; rotate: boolean; good?: { pos: Vec3; quat: Quat }; ray: { o: Vec3; d: Vec3 } }
   >(null);
+  // Room mode: the open assembly, when it is a room.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const room = useMemo(() => openRoom(state), [project, active, state.context]);
+  const rayAt = (x: number, y: number): { o: Vec3; d: Vec3 } => {
+    const r = api!.ray(x, y);
+    return { o: [r.origin.x, r.origin.y, r.origin.z], d: [r.direction.x, r.direction.y, r.direction.z] };
+  };
+
+  // Walking around a room: swap between the parallel view and the eye-level one.
+  useEffect(() => {
+    if (!api) return;
+    setRoomCamera({ capture: () => api.capture(), show: (sc) => api.show(sc) });
+    return () => setRoomCamera(null);
+  }, [api]);
+  useEffect(() => {
+    if (!api) return;
+    if (state.walk && !api.walk) {
+      const r = openRoom();
+      if (r) {
+        // Stand with your back to the wall the view was looking over, facing the same way, eyes a touch down.
+        const f = new THREE.Vector3(0, 0, -1).applyQuaternion(api.quat);
+        const flat = Math.hypot(f.x, f.z) > 1e-3 ? ([f.x, 0, f.z] as [number, number, number]) : null;
+        api.enterWalk(walkStart(r, flat), flat ? { yaw: Math.atan2(-flat[0], -flat[2]), pitch: -0.14 } : undefined);
+      }
+      else setState({ walk: false });
+    } else if (!state.walk && api.walk) api.exitWalk();
+  }, [api, state.walk]);
+  const eye = room?.info.eye;
+  useEffect(() => {
+    const r = openRoom();
+    if (!api?.walk || !r) return;
+    api.walk.pos.y = walkStart(r)[1];
+    api.apply();
+  }, [api, eye]);
+  useEffect(() => {
+    if (state.walk && state.sketch) setState({ walk: false });
+  }, [state.walk, state.sketch]);
+  // Keys for walking: arrows or W A S D to move, Q and E to turn.
+  useEffect(() => {
+    if (!api || !state.walk) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement).closest('input, select, textarea') || e.metaKey || e.ctrlKey || e.altKey || !api.walk) return;
+      const k = e.key.toLowerCase();
+      const stride = e.shiftKey ? 400 : 150;
+      if (k === 'arrowup' || k === 'w') api.step(stride, 0);
+      else if (k === 'arrowdown' || k === 's') api.step(-stride, 0);
+      else if (k === 'a') api.step(0, -stride);
+      else if (k === 'd') api.step(0, stride);
+      else if (k === 'arrowleft' || k === 'q') api.orbit(18, 0);
+      else if (k === 'arrowright' || k === 'e') api.orbit(-18, 0);
+      else return;
+      e.preventDefault();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [api, state.walk]);
 
   useEffect(() => {
     window.__wwp = { api, getState, setState, shown: () => shownRef.current };
@@ -185,6 +251,11 @@ export function Viewport() {
     if (!api) return;
     return viewBus.on((e) => {
       const sh = shownRef.current;
+      // The standard views are parallel views: stop walking first.
+      if (api.walk && e.t !== 'zoom' && e.t !== 'rotate') {
+        api.exitWalk();
+        setState({ walk: false });
+      }
       if (e.t === 'orient') api.orient(e.which);
       else if (e.t === 'zoom') api.zoomAt(e.factor);
       else if (e.t === 'rotate') api.orbit(e.dx, e.dy);
@@ -281,7 +352,7 @@ export function Viewport() {
       // Right-drag turns a component in an assembly (like SolidWorks); elsewhere it pans.
       if (hit && comp && !comp.fixed) {
         const b = assemblyBoxOf(comp.id);
-        drag.current = { ...base, mode: 'comp', hit, compId: comp.id, pos: comp.pos, quat: comp.quat, before: project, centre: b, rotate: true };
+        drag.current = { ...base, mode: 'comp', hit, compId: comp.id, pos: comp.pos, quat: comp.quat, before: project, centre: b, rotate: true, ray: rayAt(e.clientX, e.clientY) };
       } else drag.current = { ...base, mode: 'pan' };
       return;
     }
@@ -296,10 +367,11 @@ export function Viewport() {
       return;
     }
     const hit = pick(api, shown, e.clientX, e.clientY, { filter: state.cmd?.t === 'appearance' ? 'face' : (weldFilter(state.cmd) ?? state.filter) });
-    if (isAssembly && hit?.part && (!cmd || cmd.t === 'move')) {
+    if (isAssembly && hit?.part && (!cmd || cmd.t === 'move' || cmd.t === 'place' || cmd.t === 'clearance' || cmd.t === 'scenes')) {
       const comp = findAssembly(project, active)?.components.find((c) => c.id === hit.part!.path[0]);
-      if (comp) {
-        drag.current = { ...base, mode: 'comp', hit, compId: comp.id, pos: comp.pos, quat: comp.quat, before: project, centre: assemblyBoxOf(comp.id), rotate: cmd?.t === 'move' && cmd.rotate };
+      // The walls of a room are not something to drag about: a drag that starts on them turns the view.
+      if (comp && comp.id !== room?.comp.id) {
+        drag.current = { ...base, mode: 'comp', hit, compId: comp.id, pos: comp.pos, quat: comp.quat, before: project, centre: assemblyBoxOf(comp.id), rotate: cmd?.t === 'move' && cmd.rotate, ray: rayAt(e.clientX, e.clientY) };
         return;
       }
     }
@@ -348,6 +420,9 @@ export function Viewport() {
           // While sketching only show hover for the dimension tool (it can pick model edges).
           if (s.sketch && s.sketch.tool !== 'dimension') return setHover(null);
           const hit = pick(api, shownRef.current, x, y, { filter: s.sketch ? 'edge' : s.cmd?.t === 'appearance' ? 'face' : (weldFilter(s.cmd) ?? s.filter), solidsOnly: !!s.sketch });
+          // The walls of a room are a backdrop: they only light up under the pointer when a command wants a pick from them.
+          const rm = s.context ? null : openRoom(s);
+          if (rm && hit?.part?.path[0] === rm.comp.id && (!s.cmd || s.cmd.t === 'place' || s.cmd.t === 'clearance' || s.cmd.t === 'scenes' || s.cmd.t === 'move')) return setHover(null);
           setHover((prev) => (hit ? (prev && sameSel(prev, hit.sel) ? prev : hit.sel) : null));
         });
       return;
@@ -382,18 +457,23 @@ export function Viewport() {
       }
       d.moved = true;
       if (d.rotate) {
-        const yaw = qFromAxisAngle([0, 1, 0], dx * 0.5);
+        // In a room furniture only turns about the upright, in steps of 5 degrees (hold Ctrl or Cmd for any angle).
+        const yaw = qFromAxisAngle([0, 1, 0], room && !(e.ctrlKey || e.metaKey) ? Math.round((dx * 0.5) / 5) * 5 : dx * 0.5);
         const right = qRotate([api.quat.x, api.quat.y, api.quat.z, api.quat.w], [1, 0, 0]);
-        const pitch = qFromAxisAngle(right, dy * 0.5);
+        const pitch = qFromAxisAngle(right, room ? 0 : dy * 0.5);
         const q = qNormalize(qMul(pitch, yaw));
         const rel: Vec3 = [d.pos[0] - d.centre[0], d.pos[1] - d.centre[1], d.pos[2] - d.centre[2]];
         const r = qRotate(q, rel);
         dragComponent(d.compId, [d.centre[0] + r[0], d.centre[1] + r[1], d.centre[2] + r[2]], qNormalize(qMul(q, d.quat)));
       } else {
-        const k = api.mmPerPx();
+        const far = api.walk ? Math.hypot(d.hit.at[0] - api.walk.pos.x, d.hit.at[1] - api.walk.pos.y, d.hit.at[2] - api.walk.pos.z) : 0;
+        const k = api.mmPerPx(far || undefined);
         const right = new THREE.Vector3(1, 0, 0).applyQuaternion(api.quat);
         const up = new THREE.Vector3(0, 1, 0).applyQuaternion(api.quat);
-        dragComponent(d.compId, [d.pos[0] + right.x * dx * k - up.x * dy * k, d.pos[1] + right.y * dx * k - up.y * dy * k, d.pos[2] + right.z * dx * k - up.z * dy * k], d.quat);
+        const move: Vec3 = [right.x * dx * k - up.x * dy * k, right.y * dx * k - up.y * dy * k, right.z * dx * k - up.z * dy * k];
+        // In a room a piece slides on the floor and snaps to walls and its neighbours; Shift lifts it, Ctrl or Cmd turns snapping off.
+        const inRoom = room ? roomDrag(d.compId, { pos: d.pos, quat: d.quat, grab: d.hit.at, ...d.ray }, rayAt(e.clientX, e.clientY), move, e.shiftKey, e.ctrlKey || e.metaKey, 12 * k) : null;
+        dragComponent(d.compId, inRoom ?? [d.pos[0] + move[0], d.pos[1] + move[1], d.pos[2] + move[2]], d.quat);
       }
       // Move Component with Collision Detection: warn, or stop where the parts touch.
       const mv = getState().cmd;
@@ -433,6 +513,8 @@ export function Viewport() {
     if (d.mode === 'comp') {
       if (d.moved) {
         commitFrom(d.before);
+        // In a room the piece you just moved is the one the snap buttons and the clearance check work on.
+        if (room && d.compId) setState({ sel: [{ k: 'comp', path: [d.compId] }] });
         return;
       }
       if (d.button === 0) handlePick(d.hit.sel, e.shiftKey || e.ctrlKey || e.metaKey);
@@ -459,6 +541,19 @@ export function Viewport() {
       sketchHandlers.current?.dbl(e.nativeEvent);
       return;
     }
+    // Walking: double-click a spot to go and stand there (or in front of it, when it is a wall or a piece).
+    if (api.walk) {
+      const to = pick(api, shown, e.clientX, e.clientY, { filter: 'face', solidsOnly: true });
+      if (to) {
+        const up = to.sel.k === 'geo' && to.sel.ref.t === 'face' && to.sel.ref.sig.kind === 'plane' && Math.abs(qRotate(to.part?.pose.quat ?? [0, 0, 0, 1], to.sel.ref.sig.n)[1]) > 0.9;
+        const dx = to.at[0] - api.walk.pos.x;
+        const dz = to.at[2] - api.walk.pos.z;
+        const l = Math.hypot(dx, dz) || 1;
+        const back = up ? 0 : Math.min(l, 900);
+        api.walkTo(to.at[0] - (dx / l) * back, to.at[2] - (dz / l) * back);
+      }
+      return;
+    }
     if (cmd) return;
     // Double-click a sketch to open it, like SolidWorks.
     const hit = pick(api, shown, e.clientX, e.clientY, {});
@@ -481,6 +576,16 @@ export function Viewport() {
 
   const mmPerPx = api?.mmPerPx() ?? 1;
   const quat = api?.quat ?? new THREE.Quaternion();
+  // Room cutaway: leave out the walls that stand between the camera and the room (not while walking inside it).
+  const looking = new THREE.Vector3(0, 0, -1).applyQuaternion(quat);
+  for (const sp of shown.parts) {
+    if (!sp.part.room) continue;
+    const cut = !!room && room.info.cutaway !== false && !state.walk && !sp.ghost;
+    const inv: Quat = [-sp.pose.quat[0], -sp.pose.quat[1], -sp.pose.quat[2], sp.pose.quat[3]];
+    sp.skip = cut ? roomSkip(sp.part, sp.built, qRotate(inv, [looking.x, looking.y, looking.z])) : null;
+  }
+  // Clearance check: pieces that run into something are lit up red.
+  const clashing = room && (cmd?.t === 'clearance' || cmd?.t === 'place') ? new Set((roomReport(state)?.clashes ?? []).filter((c) => c.hard).flatMap((c) => [c.id, ...(c.other ? [c.other] : [])])) : null;
   const clip = useMemo(() => {
     if (!state.section) return undefined;
     const box = modelBox(project, shown);
@@ -516,7 +621,9 @@ export function Viewport() {
         ? { ok: () => okMate(cmd.picks.length < 2), cancel: cancelMate, okTitle: 'OK: add the mate', cancelTitle: 'Cancel', sketch: false }
         : cmd?.t === 'appearance'
           ? { ok: okAppearance, cancel: cancelAppearance, okTitle: 'OK: keep the appearance', cancelTitle: 'Cancel', sketch: false }
-          : null;
+          : cmd?.t === 'roomWalls' || cmd?.t === 'opening'
+            ? { ok: okRoomEdit, cancel: cancelRoomEdit, okTitle: 'OK: keep the change', cancelTitle: 'Cancel', sketch: false }
+            : null;
 
   // Axis triad in the corner: where X, Y and Z point right now.
   const triad = (['x', 'y', 'z'] as const).map((a, i) => {
@@ -554,9 +661,10 @@ export function Viewport() {
                   viewQuat={quat}
                   clip={clip}
                   bodies={sp.built === bodyBuilt ? bodyLights : undefined}
-                  tint={selComp.some((p) => samePath(p, sp.path.slice(0, p.length))) ? '#9cc8ff' : null}
+                  tint={selComp.some((p) => samePath(p, sp.path.slice(0, p.length))) ? '#9cc8ff' : clashing?.has(sp.path[0]) ? '#f2a3a3' : null}
                 />
               ))}
+              {room && !state.context && <RoomLayer room={room} state={state} shown={shown} />}
               {shown.planes.map((p) => (
                 <PlaneView key={JSON.stringify(p.ref)} p={p} selected={selPlane(p.ref)} hover={hovPlane(p.ref)} />
               ))}
@@ -654,6 +762,11 @@ export function Viewport() {
         <button title="Section View: cut the model in half to see inside" className={state.section ? 'active' : ''} onClick={() => setState({ section: !state.section })}>
           ◧ Section
         </button>
+        {room && (
+          <button title="Walk Around: stand in the room at eye level. Drag to look, scroll or use the arrow keys to move, double-click a spot to walk there" className={state.walk ? 'active' : ''} onClick={toggleWalk}>
+            ⚑ {state.walk ? 'Stop Walking' : 'Walk'}
+          </button>
+        )}
       </div>
 
       {other && (
