@@ -882,8 +882,12 @@ export function buildPart(part: PartDoc, opts: BuildOptions = {}): BuiltPart {
     next.push({ key, ...ctx });
   });
   // Previews are not kept, so the saved model's cache stays warm.
-  if (!opts.preview) stageCache.set(cacheKey, next);
-  else stageCache.set(cacheKey, next.slice(0, Math.max(0, next.length - opts.preview.length)));
+  // A shorter build that reused every stage (editing a sketch part-way up the tree, a preview) keeps the
+  // later stages too: each one is checked against its feature before it is used again, so nothing stale
+  // can come back, and the rest of the part does not have to be rebuilt from scratch afterwards.
+  const kept = opts.preview ? next.slice(0, Math.max(0, next.length - opts.preview.length)) : next;
+  const prefix = stages.length > kept.length && kept.every((st, i) => stages[i] === st);
+  stageCache.set(cacheKey, prefix ? stages : kept);
   const base = { errors: ctx.errors, planes: ctx.planes, sketches: ctx.sketches, sheet: ctx.sm, weld: ctx.weld };
   // Hidden surface features do not show; the rest are drawn and picked along with the solid.
   const hidden = new Set(feats.filter((f) => f.hidden).map((f) => f.id));

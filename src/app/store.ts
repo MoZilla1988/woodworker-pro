@@ -19,6 +19,7 @@ import {
   type Project,
 } from '../lib/doc';
 import { kernelReady } from '../lib/kernel';
+import { normalizeProject } from '../lib/projectFile';
 import type { Vec3 } from '../lib/quat';
 import type { UnitSystem } from '../lib/units';
 import { syncJoints, type JointKind, type JointParams } from '../lib/joinery';
@@ -158,6 +159,16 @@ export interface AppState {
 
 const STORAGE_KEY = 'woodworker-pro:v2';
 const UNIT_KEY = 'woodworker-pro:unit';
+const OVERFLOW_KEY = 'woodworker-pro:v2-overflow';
+
+/** The project no longer fits in the quick autosave: its newest copy is the one in the browser's project list. */
+export function autosaveOverflowed(): boolean {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem(OVERFLOW_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
 const HISTORY = 80;
 
 function loadSaved(): { project: Project; open: Id[]; active: Id | null } {
@@ -166,9 +177,11 @@ function loadSaved(): { project: Project; open: Id[]; active: Id | null } {
     if (raw) {
       const data = JSON.parse(raw);
       if (isProject(data.project)) {
-        const ids = new Set(data.project.docs.map((d: Doc) => d.id));
+        // The same tidy-up a project file gets when it is opened, so an autosave from an older version cannot trip the screen up.
+        const project = normalizeProject(data.project as unknown as Record<string, unknown>);
+        const ids = new Set(project.docs.map((d: Doc) => d.id));
         const open = (data.open as Id[] | undefined)?.filter((id) => ids.has(id)) ?? [];
-        return { project: data.project, open, active: open.includes(data.active) ? data.active : (open[0] ?? null) };
+        return { project, open, active: open.includes(data.active) ? data.active : (open[0] ?? null) };
       }
     }
   } catch {
@@ -231,8 +244,17 @@ function autosave(): void {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify({ project: state.project, open: state.open, active: state.active }));
       localStorage.setItem(UNIT_KEY, state.unit);
+      if (autosaveOverflowed()) localStorage.removeItem(OVERFLOW_KEY);
     } catch {
-      // storage full or blocked: the Save button still works
+      // Storage full (a big project) or blocked. An older copy left here would come back after a reload
+      // and then overwrite the newer one in the browser's project list, so take it away and leave a note
+      // to load from that list instead. The Save button still works.
+      try {
+        localStorage.removeItem(STORAGE_KEY);
+        localStorage.setItem(OVERFLOW_KEY, '1');
+      } catch {
+        // storage blocked altogether
+      }
     }
   }, 300);
 }
@@ -403,6 +425,20 @@ export function loadProject(project: Project): void {
     leftTab: 'tree',
     tab: first?.kind === 'assembly' ? 'Assembly' : first?.kind === 'drawing' ? 'Drawing' : 'Features',
   });
+}
+
+let abandonHook: (() => void) | null = null;
+/** Say how an open command is cancelled (set once by the command code, which this file cannot import). */
+export function onAbandonCommand(fn: () => void): void {
+  abandonHook = fn;
+}
+/**
+ * Cancel the open command properly before leaving the document it belongs to. Just clearing it would
+ * leave its half-made work behind: a draft mate with no undo step, a selection filter stuck on faces,
+ * a previewed appearance.
+ */
+export function abandonCommand(): void {
+  if (state.cmd) abandonHook?.();
 }
 
 export const activeDoc = (s: AppState = state): Doc | null => s.project.docs.find((d) => d.id === s.active) ?? null;

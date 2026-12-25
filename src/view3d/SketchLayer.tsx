@@ -655,7 +655,11 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
       drag.current = null;
       const start = downAt.current;
       downAt.current = null;
-      if (d) return;
+      if (d) {
+        // Dragging a point or a line is one sketch undo step.
+        if (d.moved) commitSketchStep(d.base);
+        return;
+      }
       // Press, drag, release also works for two-click shapes (rectangle, circle, line).
       if (start && draft.length >= 1 && Math.hypot(e.clientX - start.x, e.clientY - start.y) > 8 && !['select', 'dimension', 'trim', 'spline', 'point'].includes(tool)) {
         const p = at2(e);

@@ -13,10 +13,10 @@
 // purpose so earlier work is still found.
 
 import { useSyncExternalStore } from 'react';
-import { newId, newProject, type Id, type Project } from '../lib/doc';
-import { fileNameFor, nameFromFile, parseProjectFile, readProject, serializeProject } from '../lib/projectFile';
+import { isProject, newId, newProject, type Id, type Project } from '../lib/doc';
+import { fileNameFor, nameFromFile, normalizeProject, parseProjectFile, readProject, serializeProject } from '../lib/projectFile';
 import { download, pickFile } from './files';
-import { getState, loadProject, setState, subscribe, toast } from './store';
+import { autosaveOverflowed, getState, loadProject, setState, subscribe, toast } from './store';
 
 // ---------------------------------------------------------------- browser file access (Chrome, Edge)
 
@@ -155,6 +155,7 @@ function writeSession(): void {
 }
 
 let persistTimer: ReturnType<typeof setTimeout> | null = null;
+let warnedNoBackup = false;
 /** Store the open project in this browser's project list now. */
 export async function persistNow(): Promise<void> {
   if (persistTimer) clearTimeout(persistTimer);
@@ -163,7 +164,14 @@ export async function persistNow(): Promise<void> {
   const project = getState().project;
   if (!project.docs.length) return;
   const d = await db();
-  if (!d) return;
+  if (!d) {
+    // No project list in this browser and the quick autosave is full: only a saved file keeps the work.
+    if (autosaveOverflowed() && !warnedNoBackup) {
+      warnedNoBackup = true;
+      toast('This project is too big for the automatic backup in this browser. Use File > Save to keep your work.');
+    }
+    return;
+  }
   const meta: RecentProject = { id: status.id, name: project.name, updatedAt: Date.now(), savedAt: status.savedAt, fileName: status.fileName, dirty: isDirty(), docs: project.docs.length };
   const put = async (withHandle: boolean): Promise<boolean> =>
     new Promise((resolve) => {
@@ -423,11 +431,13 @@ let started = false;
 export function initProjectFiles(): void {
   if (started || typeof window === 'undefined') return;
   started = true;
+  let sessionClean = false;
   try {
     const s = JSON.parse(localStorage.getItem(SESSION_KEY) ?? 'null') as { id?: string; fileName?: string | null; savedAt?: number | null; dirty?: boolean } | null;
     if (s?.id) {
       status = { ...status, id: s.id, fileName: s.fileName ?? null, savedAt: s.savedAt ?? null };
-      if (!s.dirty && s.savedAt) savedRef = getState().project;
+      sessionClean = !s.dirty && !!s.savedAt;
+      if (sessionClean) savedRef = getState().project;
     }
   } catch {
     // start fresh
@@ -450,8 +460,16 @@ export function initProjectFiles(): void {
     await loadRecents();
     // Pick the link to the file back up after a reload, so Save keeps writing to the same file.
     const d = await db();
-    const rec = d ? ((await done(d.transaction('data').objectStore('data').get(status.id))) as { handle?: FileHandle | null } | undefined) : undefined;
+    const rec = d ? ((await done(d.transaction('data').objectStore('data').get(status.id))) as { handle?: FileHandle | null; project?: unknown } | undefined) : undefined;
     if (rec?.handle && !handle) handle = rec.handle;
+    // A project too big for the quick autosave lives only in the project list: bring that copy back,
+    // unless work has already started in this window.
+    if (autosaveOverflowed() && rec && isProject(rec.project) && rec.project.docs.length && !getState().project.docs.length) {
+      loadProject(normalizeProject(rec.project as unknown as Record<string, unknown>));
+      if (sessionClean) savedRef = getState().project;
+      refresh();
+      return;
+    }
     if (!adoptFirstVersionAutosave()) void persistNow();
   })();
 

@@ -1,7 +1,8 @@
 // Saving and opening files in the browser.
 
 export function download(name: string, data: string | Blob, type = 'application/octet-stream'): void {
-  const blob = typeof data === 'string' ? new Blob([data], { type }) : data;
+  // A CSV gets a byte-order mark so Excel reads it as UTF-8 (else ° and accented names come out garbled).
+  const blob = typeof data === 'string' ? new Blob(type === 'text/csv' ? ['\ufeff', data] : [data], { type: type === 'text/csv' ? 'text/csv;charset=utf-8' : type }) : data;
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;

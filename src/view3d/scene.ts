@@ -218,7 +218,6 @@ export function pick(api: ViewApi, shown: Shown, x: number, y: number, opts: Pic
   const d: Vec3 = [ray.direction.x, ray.direction.y, ray.direction.z];
   let face: Hit | null = null;
   for (const sp of shown.parts) {
-    if (sp.ghost && !opts.solidsOnly && false) continue;
     const b = sp.built;
     if (!b.bbox) continue;
     const inv = qInv(sp.pose.quat);
@@ -241,7 +240,7 @@ export function pick(api: ViewApi, shown: Shown, x: number, y: number, opts: Pic
     }
   }
   const limit = face ? face.depth + 0.6 : Infinity;
-  const camDepth = (p: Vec3) => api.project(p);
+  const camDepth = api.projector();
   let vertex: Hit | null = null;
   let vBest = 6;
   let edge: Hit | null = null;

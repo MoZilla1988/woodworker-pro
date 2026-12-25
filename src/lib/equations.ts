@@ -94,25 +94,26 @@ export function evaluate(src: string, lookup: (name: string) => number): number 
     }
   };
   const term = (): number => {
-    let v = power();
+    let v = unary();
     for (;;) {
-      if (eat('*')) v *= power();
+      if (eat('*')) v *= unary();
       else if (eat('/')) {
-        const d = power();
+        const d = unary();
         if (d === 0) throw new Error('Division by zero.');
         v /= d;
       } else return v;
     }
   };
-  const power = (): number => {
-    const b = unary();
-    if (eat('^')) return b ** power();
-    return b;
-  };
+  // A minus sign in front binds looser than ^, as in SolidWorks and Excel's VBA: -2^2 is -4.
   const unary = (): number => {
     if (eat('-')) return -unary();
     if (eat('+')) return unary();
-    return atom();
+    return power();
+  };
+  const power = (): number => {
+    const b = atom();
+    if (eat('^')) return b ** unary();
+    return b;
   };
   const atom = (): number => {
     const t = peek();
