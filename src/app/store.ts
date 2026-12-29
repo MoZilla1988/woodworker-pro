@@ -2,7 +2,7 @@
 // open, what is selected, and which command (PropertyManager) is running.
 
 import { useSyncExternalStore } from 'react';
-import { solveAssembly, type MateStatus } from '../lib/assembly';
+import { assemblyDeps, solveAssembly, type MateStatus } from '../lib/assembly';
 import {
   isProject,
   newProject,
@@ -326,6 +326,15 @@ export interface MateOpts {
 }
 export const DEFAULT_MATE_OPTS: MateOpts = { minD: 0, maxD: 50, minA: 0, maxA: 90, amount: 10, percent: 50, offset: 0, reverse: false, pitch: 2 };
 
+/**
+ * What was worked out for an assembly last time, and the documents it was worked out from. Documents are
+ * never changed in place, so "the same objects as last time" means nothing it depends on has changed and
+ * the work can be skipped: editing one part no longer re-solves every assembly in the project.
+ */
+const solvedFor = new WeakMap<AssemblyDoc, { deps: Doc[]; status: Record<Id, MateStatus> }>();
+let jointsFor: Doc[] | null = null;
+const sameDocs = (a: Doc[], b: Doc[]) => a.length === b.length && a.every((d, i) => d === b[i]);
+
 export function solveAll(project: Project, joints = true): { project: Project; status: Record<Id, Record<Id, MateStatus>> } {
   const status: Record<Id, Record<Id, MateStatus>> = {};
   if (!kernelReady()) return { project, status: state.mateStatus };
@@ -339,17 +348,33 @@ export function solveAll(project: Project, joints = true): { project: Project; s
       if (d?.kind === 'assembly') visit(d, depth + 1);
     }
     const fresh = cur.docs.find((x) => x.id === asm.id) as AssemblyDoc;
+    const deps = assemblyDeps(cur, fresh);
+    const known = solveDriver ? undefined : solvedFor.get(fresh);
+    if (known && sameDocs(known.deps, deps)) {
+      status[asm.id] = known.status;
+      return;
+    }
     const out = solveAssembly(cur, fresh, getBuiltBase, solveDriver ?? undefined);
     status[asm.id] = out.status;
+    let result = fresh;
     if (out.components !== fresh.components && out.components.some((c, i) => c !== fresh.components[i])) {
-      cur = { ...cur, docs: cur.docs.map((d) => (d.id === asm.id ? { ...fresh, components: out.components } : d)) };
+      result = { ...fresh, components: out.components };
+      cur = { ...cur, docs: cur.docs.map((d) => (d.id === asm.id ? result : d)) };
     }
+    if (!solveDriver) solvedFor.set(result, { deps: assemblyDeps(cur, result), status: out.status });
   };
   for (const d of project.docs) if (d.kind === 'assembly') visit(d, 0);
   if (joints) {
     try {
-      cur = syncJoints(cur, getBuiltBase);
+      // The joints only need looking at again when an assembly that has some, or a part in it, changed.
+      const involved = () => [...new Set(cur.docs.flatMap((d) => (d.kind === 'assembly' && d.joints?.length ? assemblyDeps(cur, d) : [])))];
+      const before = involved();
+      if (!jointsFor || !sameDocs(jointsFor, before)) {
+        cur = syncJoints(cur, getBuiltBase);
+        jointsFor = involved();
+      }
     } catch (err) {
+      jointsFor = null;
       console.error('joints could not be updated', err);
     }
   }
