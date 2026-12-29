@@ -30,7 +30,16 @@ export function getBuilt(part: PartDoc, configId?: Id): BuiltPart | null {
 }
 
 /** The part without its woodworking joints: what mates and the joints themselves are worked out from. */
-export const getBuiltBase = (part: PartDoc, configId?: Id): BuiltPart | null => getBuilt(basePart(part), configId);
+export const getBuiltBase = (part: PartDoc, configId?: Id): BuiltPart | null => {
+  const b = getBuilt(basePart(part), configId);
+  if (!b) return b;
+  // A face picked on the finished part may have been made by a joint (a tenon cheek). The joints are
+  // left out here on purpose, so "its maker is not built" must not count as "gone".
+  let loose = looseBase.get(b);
+  if (!loose) looseBase.set(b, (loose = { ...b, alive: undefined }));
+  return loose;
+};
+const looseBase = new WeakMap<BuiltPart, BuiltPart>();
 
 /** Build with a different rollback point, or with extra features on top (live previews). Not cached per part. */
 export function getBuiltWith(part: PartDoc, opts: { upTo?: number; preview?: Feature[] }): BuiltPart | null {

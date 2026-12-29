@@ -3,7 +3,7 @@
 import { geoToWorld, localGeo, type Geo, type Pose } from './assembly';
 import type { BuiltPart } from './build';
 import type { GeoRef } from './doc';
-import { bestMatch, edgeScore, faceScore } from './frames';
+import { matchEdge, matchFace } from './frames';
 import { cross, dot, len, normalize, sub, type Vec3 } from './quat';
 
 export interface Reading {
@@ -40,13 +40,13 @@ export function measureOne(built: BuiltPart | null, ref: GeoRef, pose: Pose): Re
   const out: Reading[] = [];
   if (!built) return out;
   if (ref.t === 'face') {
-    const i = bestMatch(built.faces, (f) => faceScore(ref.sig, f.sig));
+    const i = matchFace(built.faces, ref.sig, built.alive);
     if (i < 0) return out;
     out.push({ label: 'Area', value: faceArea(built, i), kind: 'area' });
     const f = built.faces[i];
     if (f.sig.kind === 'cylinder' && f.sig.r) out.push({ label: 'Diameter', value: f.sig.r * 2, kind: 'length' });
   } else if (ref.t === 'edge') {
-    const i = bestMatch(built.edges, (e) => edgeScore(ref.sig, e.sig));
+    const i = matchEdge(built.edges, ref.sig, built.alive);
     if (i < 0) return out;
     const e = built.edges[i];
     out.push({ label: e.circle ? 'Arc length' : 'Length', value: edgeLength(e.pts), kind: 'length' });

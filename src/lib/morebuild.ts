@@ -4,8 +4,8 @@
 
 import type { AnyShape, Edge, Face, Shape3D, Wire } from 'replicad';
 import type { FaceSig, Id } from './doc';
-import { loopWire, planeFrame, regionFace, sketchOf, throughDepth, topoOf, type Ctx, type Topo } from './build';
-import { bestMatch, circleFrom3, faceScore, offsetFrame, to3 } from './frames';
+import { faceAt, GONE_FACE, loopWire, planeFrame, regionFace, sketchOf, throughDepth, topoOf, type Ctx, type Topo } from './build';
+import { circleFrom3, faceScore, offsetFrame, to3 } from './frames';
 import { kernel } from './kernel';
 import type { MoreFeature } from './more';
 import { add, cross, dot, len, normalize, scale, sub, type Vec3 } from './quat';
@@ -172,7 +172,7 @@ function findFace(ctx: Ctx, sig: FaceSig, where: 'any' | 'surface' = 'any'): Fou
   let best: Found | null = null;
   const look = (shape: Shape3D, surf: number) => {
     const topo = topoOf(shape);
-    const i = bestMatch(topo.faces, (f) => faceScore(sig, f.sig));
+    const i = faceAt(topo.faces, sig);
     if (i < 0) return;
     const score = faceScore(sig, topo.faces[i].sig);
     // A surface lying on a face of the solid wins when the surface was asked for.
@@ -304,7 +304,7 @@ function buildDome(ctx: Ctx, f: Extract<MoreFeature, { type: 'dome' }>): void {
   if (!f.face) throw new Error('Pick the round flat face to dome.');
   if (!(f.distance > 0)) throw new Error('The dome height must be more than zero.');
   const topo = topoOf(ctx.body);
-  const i = bestMatch(topo.faces, (x) => faceScore(f.face!, x.sig));
+  const i = faceAt(topo.faces, f.face!);
   const face = i >= 0 ? ctx.body.faces[i] : null;
   const edges = face?.edges ?? [];
   if (!face || face.geomType !== 'PLANE' || edges.length !== 1 || edges[0].geomType !== 'CIRCLE') throw new Error('Dome works on round flat faces (the end of a cylinder, a knob or a dowel).');
@@ -526,7 +526,8 @@ export function buildMoreFeature(ctx: Ctx, f: MoreFeature): void {
       const faces: Face[] = [];
       const topo = topoOf(ctx.body);
       for (const sig of f.faces) {
-        const i = bestMatch(topo.faces, (x) => faceScore(sig, x.sig));
+        const i = faceAt(topo.faces, sig);
+        if (i < 0 && sig.by) throw new Error(GONE_FACE);
         if (i >= 0 && !faces.includes(ctx.body.faces[i])) faces.push(ctx.body.faces[i]);
       }
       if (!faces.length) throw new Error('Pick the faces to draft.');

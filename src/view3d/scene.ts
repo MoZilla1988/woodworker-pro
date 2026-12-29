@@ -7,7 +7,7 @@ import type { AppState, Sel } from '../app/store';
 import { IDENTITY_POSE, instances, poseApply, type Pose } from '../lib/assembly';
 import type { BuiltPart, PlacedSketch } from '../lib/build';
 import { findAssembly, findDoc, materialFor, sketchesOf, type Frame, type Id, type PartDoc, type PlaneRef } from '../lib/doc';
-import { bestMatch, edgeScore, faceScore, STD_FRAMES, STD_NAMES, to3 } from '../lib/frames';
+import { matchEdge, matchFace, STD_FRAMES, STD_NAMES, to3 } from '../lib/frames';
 import { qRotate, sub, type Quat, type Vec3 } from '../lib/quat';
 import { segPoints, sketchProfiles } from '../lib/sketch/profiles';
 import { assemblyOverride, faceAppearances, materialAppearance, partAppearance, type Appearance, type FaceAppearance } from '../lib/appearance';
@@ -370,12 +370,11 @@ export function sketchPolylines(placed: PlacedSketch, includeConstruction = true
 export function faceIndex(built: BuiltPart, sel: Extract<Sel, { k: 'geo' }>): number {
   if (sel.ref.t !== 'face') return -1;
   const sig = sel.ref.sig;
-  const i = bestMatch(built.faces, (f) => faceScore(sig, f.sig));
-  return i >= 0 && faceScore(sig, built.faces[i].sig) < 5 ? i : i;
+  return matchFace(built.faces, sig, built.alive);
 }
 
 export function edgeIndex(built: BuiltPart, sel: Extract<Sel, { k: 'geo' }>): number {
   if (sel.ref.t !== 'edge') return -1;
   const sig = sel.ref.sig;
-  return bestMatch(built.edges, (e) => edgeScore(sig, e.sig));
+  return matchEdge(built.edges, sig, built.alive);
 }

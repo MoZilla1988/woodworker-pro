@@ -16,7 +16,8 @@ import {
   type PlaneRef,
   type SketchFeature,
 } from './doc';
-import { bestMatch, circleFrom3, edgeScore, faceScore, frameFor, offsetFrame, STD_FRAMES, to2, to3 } from './frames';
+import { circleFrom3, edgeScore, frameFor, matchEdge, matchFace, offsetFrame, stampMakers, STD_FRAMES, to2, to3, type Makers } from './frames';
+import { boardBox, type BoardBox } from './boardSize';
 import { kernel } from './kernel';
 import { add, cross, dot, len, normalize, scale, sub, type Vec3 } from './quat';
 import { offsetLoop, thinOutline } from './sketch/offset';
@@ -62,6 +63,8 @@ export interface BodyInfo {
   firstFace: number;
   faces: number;
   bbox: { min: Vec3; max: Vec3 };
+  /** The body's own box when it does not sit square to X, Y and Z (a board drawn at an angle): the cut list uses it. */
+  board?: BoardBox;
   volume: number;
   /** Named after the last feature that added material to it, like SolidWorks' Solid Bodies folder. */
   name?: string;
@@ -88,6 +91,8 @@ export interface BuiltPart {
   bodies?: BodyInfo[];
   /** What went wrong, by feature id. */
   errors: Record<Id, string>;
+  /** The features that are built (not suppressed, rolled back or failed): a remembered face whose maker is not here is gone. */
+  alive?: ReadonlySet<Id>;
   planes: Record<Id, Frame>;
   sketches: Record<Id, PlacedSketch>;
   /** Sheet metal parts: the flanges and bends, for picking and the flat pattern. */
@@ -126,6 +131,33 @@ export interface Topo {
   bodies?: BodyInfo[];
 }
 const topoCache = new WeakMap<object, Topo>();
+
+/** Who made each face and edge of a body, by feature (see stampMakers in frames.ts). */
+const makerCache = new WeakMap<object, Makers>();
+/** Bodies with more faces than this are not tracked: their references are found by position alone, as before. */
+const MAKER_LIMIT = 1500;
+/** The features built so far in the rebuild that is running. */
+let aliveNow: Set<Id> | undefined;
+
+/** The face / edge of a body a remembered one points at during a rebuild (-1 when it is gone). */
+export const faceAt = (faces: { sig: FaceSig }[], sig: FaceSig) => matchFace(faces, sig, aliveNow);
+export const edgeAt = (edges: { sig: EdgeSig }[], sig: EdgeSig) => matchEdge(edges, sig, aliveNow);
+export const GONE_FACE = 'A face this feature uses is gone: the feature that made it was deleted, suppressed or failed. Edit this feature and pick the face again.';
+export const GONE_EDGE = 'An edge this feature uses is gone: the feature that made it was deleted, suppressed or failed. Edit this feature and pick the edge again.';
+
+function recordMakers(body: Shape3D | null, before: Shape3D | null, id: Id) {
+  if (!body || makerCache.has(body)) return;
+  try {
+    const topo = topoCache.get(body);
+    const faces = topo ? topo.faces.map((f) => f.sig) : body.faces.map((f) => faceInfo(f).sig);
+    if (faces.length > MAKER_LIMIT) return;
+    const edges = topo ? topo.edges.map((e) => e.sig) : body.edges.map((e) => edgeInfo(e, []).sig);
+    stampMakers((before && makerCache.get(before)) || null, { faces, edges }, id);
+    makerCache.set(body, { faces, edges });
+  } catch {
+    // not tracked: references on this body are found by position alone
+  }
+}
 
 const tup = (v: { x: number; y: number; z: number }): Vec3 => [v.x, v.y, v.z];
 const canon = (d: Vec3): Vec3 => {
@@ -240,13 +272,29 @@ export function topoOf(shape: Shape3D): Topo {
       } catch {
         v = 0;
       }
-      const info = { firstFace: at, faces: n, bbox: { min: [...bmin] as Vec3, max: [...bmax] as Vec3 }, volume: v };
+      const info: BodyInfo = { firstFace: at, faces: n, bbox: { min: [...bmin] as Vec3, max: [...bmax] as Vec3 }, volume: v };
       at += n;
       return info;
     });
-    if (list.length && at === sFaces.length) bodies = list;
+    if (list.length && at === sFaces.length) {
+      bodies = list;
+      for (const b of list) {
+        const board = boardBox(mesh.vertices, indices, faces.slice(b.firstFace, b.firstFace + b.faces));
+        if (board) b.board = board;
+      }
+    }
   } catch {
     // no body list: the part is treated as one piece
+  }
+  const made = makerCache.get(shape);
+  if (made && made.faces.length === faces.length) {
+    faces.forEach((f, i) => {
+      if (made.faces[i].by) f.sig.by = made.faces[i].by;
+    });
+    for (const e of edges) {
+      const from = made.edges.find((o) => edgeScore(o, e.sig) < 1e-6);
+      if (from?.by) e.sig.by = from.by;
+    }
   }
   const topo: Topo = {
     bodies,
@@ -361,8 +409,8 @@ export function planeFrame(ctx: Ctx, ref: PlaneRef): Frame {
   }
   if (!ctx.body) throw new Error('The face this was sketched on is missing.');
   const faces = topoOf(ctx.body).faces;
-  const i = bestMatch(faces, (f) => faceScore(ref.sig, f.sig));
-  if (i < 0) throw new Error('The face this was sketched on is gone.');
+  const i = faceAt(faces, ref.sig);
+  if (i < 0) throw new Error('The face this was made on is gone: the feature that made the face was deleted, suppressed or changed. Pick a new face or plane for it (Edit Sketch Plane).');
   return frameFor(faces[i].sig.p, faces[i].sig.n);
 }
 
@@ -371,7 +419,8 @@ function findFaces(body: Shape3D, sigs: FaceSig[]): Face[] {
   const all = body.faces;
   const out: Face[] = [];
   for (const s of sigs) {
-    const i = bestMatch(topo.faces, (f) => faceScore(s, f.sig));
+    const i = faceAt(topo.faces, s);
+    if (i < 0 && s.by) throw new Error(GONE_FACE);
     if (i >= 0 && !out.includes(all[i])) out.push(all[i]);
   }
   return out;
@@ -381,7 +430,8 @@ function matchEdgeSigs(body: Shape3D, sigs: EdgeSig[]): EdgeSig[] {
   const topo = topoOf(body);
   const out: EdgeSig[] = [];
   for (const s of sigs) {
-    const i = bestMatch(topo.edges, (e) => edgeScore(s, e.sig));
+    const i = edgeAt(topo.edges, s);
+    if (i < 0 && s.by) throw new Error(GONE_EDGE);
     if (i >= 0) out.push(topo.edges[i].sig);
   }
   return out;
@@ -396,7 +446,7 @@ function placeSketch(ctx: Ctx, sk: SketchFeature): PlacedSketch {
   let entities = sk.entities;
   entities = entities.map((e) => {
     if (!e.ext) return e;
-    const i = bestMatch(topo.edges, (x) => edgeScore(e.ext!, x.sig));
+    const i = edgeAt(topo.edges, e.ext!);
     if (i < 0) return e;
     const edge = topo.edges[i];
     if (e.type === 'line') {
@@ -540,14 +590,14 @@ function axisOf(ctx: Ctx, axis: FaceSig | EdgeSig | 'x' | 'y' | 'z'): { o: Vec3;
   if (!ctx.body) throw new Error('The axis for this pattern is missing.');
   const topo = topoOf(ctx.body);
   if ('p' in axis) {
-    const i = bestMatch(topo.faces, (f) => faceScore(axis, f.sig));
+    const i = faceAt(topo.faces, axis);
     const a = i >= 0 ? topo.faces[i].axis : undefined;
     if (a) return a;
     // A flat face: turn about its normal through its middle.
     if (i >= 0) return { o: topo.faces[i].sig.p, d: topo.faces[i].sig.n };
     throw new Error('The axis for this pattern is gone.');
   }
-  const i = bestMatch(topo.edges, (e) => edgeScore(axis, e.sig));
+  const i = edgeAt(topo.edges, axis);
   if (i < 0) throw new Error('The axis for this pattern is gone.');
   const e = topo.edges[i];
   if (e.circle) return { o: e.circle.c, d: e.circle.n };
@@ -583,7 +633,7 @@ function buildFeature(ctx: Ctx, f: Feature): void {
       const topo = ctx.body ? topoOf(ctx.body) : null;
       const dirOf = (e: EdgeSig | null, def: Vec3): Vec3 => {
         if (!e || !topo) return def;
-        const i = bestMatch(topo.edges, (x) => edgeScore(e, x.sig));
+        const i = edgeAt(topo.edges, e);
         if (i < 0) throw new Error('An edge of the coordinate system is gone.');
         // Point away from the origin, as SolidWorks does for an edge picked near the origin.
         const { a, b } = topo.edges[i].sig;
@@ -824,6 +874,8 @@ export function buildPart(part: PartDoc, opts: BuildOptions = {}): BuiltPart {
   let ctx: Ctx = { body: null, tools: {}, planes: {}, sketches: {}, errors: {} };
   let valid = true;
   const next: Stage[] = [];
+  const alive = new Set<Id>();
+  aliveNow = alive;
   feats.forEach((f, i) => {
     const key = JSON.stringify(f);
     const old = stages[i];
@@ -832,6 +884,7 @@ export function buildPart(part: PartDoc, opts: BuildOptions = {}): BuiltPart {
       void _k;
       ctx = rest;
       next.push(old);
+      if (!f.suppressed && !ctx.errors[f.id]) alive.add(f.id);
       return;
     }
     valid = false;
@@ -875,6 +928,8 @@ export function buildPart(part: PartDoc, opts: BuildOptions = {}): BuiltPart {
             },
           ];
         }
+        alive.add(f.id);
+        if (ctx.body !== before) recordMakers(ctx.body, before, f.id);
       } catch (err) {
         ctx.weld = weldBefore;
         ctx.weldPost = weldPostBefore;
@@ -887,6 +942,7 @@ export function buildPart(part: PartDoc, opts: BuildOptions = {}): BuiltPart {
     }
     next.push({ key, ...ctx });
   });
+  aliveNow = undefined;
   // Previews are not kept, so the saved model's cache stays warm.
   // A shorter build that reused every stage (editing a sketch part-way up the tree, a preview) keeps the
   // later stages too: each one is checked against its feature before it is used again, so nothing stale
@@ -894,7 +950,7 @@ export function buildPart(part: PartDoc, opts: BuildOptions = {}): BuiltPart {
   const kept = opts.preview ? next.slice(0, Math.max(0, next.length - opts.preview.length)) : next;
   const prefix = stages.length > kept.length && kept.every((st, i) => stages[i] === st);
   stageCache.set(cacheKey, prefix ? stages : kept);
-  const base = { errors: ctx.errors, planes: ctx.planes, sketches: ctx.sketches, sheet: ctx.sm, weld: ctx.weld };
+  const base = { errors: ctx.errors, alive, planes: ctx.planes, sketches: ctx.sketches, sheet: ctx.sm, weld: ctx.weld };
   // Hidden surface features do not show; the rest are drawn and picked along with the solid.
   const hidden = new Set(feats.filter((f) => f.hidden).map((f) => f.id));
   const surfs = (ctx.surfs ?? []).filter((s) => !hidden.has(s.id));

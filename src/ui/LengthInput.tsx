@@ -1,6 +1,6 @@
 // A box for typing a length in the current units (accepts "3/4", "1' 2 1/2", "19mm" ...), or a plain number.
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { formatExact, parseLength, type UnitSystem } from '../lib/units';
 
 interface Props {
@@ -15,6 +15,9 @@ interface Props {
   autoFocus?: boolean;
   disabled?: boolean;
 }
+
+/** How long typing has to stop before a size box applies what is in it, ms. */
+const TYPING_PAUSE = 400;
 
 const show = (v: number, kind: Props['kind'], unit: UnitSystem) => (kind === 'length' ? formatExact(v, unit) : String(Math.round(v * 1000) / 1000));
 
@@ -33,6 +36,17 @@ export function NumInput({ value, onChange, unit = 'mm', kind = 'length', min, l
     if (min !== undefined && v < min) v = min;
     if (v !== value) onChange(v);
   };
+  // Typing applies after a short pause, not on every key: "125" is one change (one undo step, one
+  // rebuild), not three, and half-typed sizes like the "1" of "125" never reach the model. Enter,
+  // Tab or clicking away applies at once.
+  const pending = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const applyRef = useRef(apply);
+  applyRef.current = apply;
+  const cancelPending = () => {
+    if (pending.current) clearTimeout(pending.current);
+    pending.current = null;
+  };
+  useEffect(() => cancelPending, []);
   return (
     <label className="num" title={title}>
       {label && <span>{label}</span>}
@@ -48,16 +62,23 @@ export function NumInput({ value, onChange, unit = 'mm', kind = 'length', min, l
         onChange={(e) => {
           setText(e.target.value);
           setEdited(true);
-          // Whole numbers typed with the arrows or quickly apply as you type, for a live preview.
-          apply(e.target.value);
+          // A live preview once the typing pauses.
+          const t = e.target.value;
+          cancelPending();
+          pending.current = setTimeout(() => {
+            pending.current = null;
+            applyRef.current(t);
+          }, TYPING_PAUSE);
         }}
         onBlur={() => {
           setFocus(false);
+          cancelPending();
           if (edited) apply(text);
           setEdited(false);
         }}
         onKeyDown={(e) => {
           if (e.key === 'Enter') {
+            cancelPending();
             if (edited) apply(text);
             (e.target as HTMLInputElement).blur();
           }

@@ -2,6 +2,7 @@ import { flatPattern } from './sheetmetal';
 // Bill of materials and the woodworker's cut list, worked out from the model.
 
 import { instances, type GetBuilt } from './assembly';
+import type { BoardBox } from './boardSize';
 import { findDoc, materialFor, type AssemblyDoc, type Id, type PartDoc, type Project, type StockKind } from './doc';
 import { joineryNote } from './joinery';
 import { formatLength, type UnitSystem } from './units';
@@ -36,10 +37,22 @@ export interface BomRow {
 
 type Size = { length: number; width: number; thickness: number };
 
-/** Finished size from a bounding box: thickness is the smallest side, length runs along the grain (the longest side unless set). */
-function boxSize(box: { min: number[]; max: number[] }, part: PartDoc): Size {
-  const d = [box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]];
+/**
+ * Finished size from a bounding box: thickness is the smallest side, length runs along the grain (the longest side unless set).
+ * A board that does not sit square to X, Y and Z comes with its own box (`board`), which is used instead so that
+ * a board drawn at an angle is listed at the size of the wood, not of the space it takes up.
+ */
+function boxSize(box: { min: number[]; max: number[] }, part: PartDoc, board?: BoardBox): Size {
   const grain = part.grain && part.grain !== 'auto' ? 'xyz'.indexOf(part.grain) : -1;
+  if (board) {
+    const s = [...board.size].sort((a, b) => b - a);
+    if (grain < 0) return { length: s[0], width: s[1], thickness: s[2] };
+    // Grain set along X, Y or Z: the length is the board's side that runs closest to it.
+    const g = [0, 1, 2].reduce((best, i) => (Math.abs(board.axes[i][grain]) > Math.abs(board.axes[best][grain]) ? i : best), 0);
+    const rest = board.size.filter((_, i) => i !== g).sort((a, b) => b - a);
+    return { length: board.size[g], width: rest[0], thickness: rest[1] };
+  }
+  const d = [box.max[0] - box.min[0], box.max[1] - box.min[1], box.max[2] - box.min[2]];
   if (grain >= 0) {
     const rest = d.filter((_, i) => i !== grain).sort((a, b) => b - a);
     return { length: d[grain], width: rest[0], thickness: rest[1] };
@@ -65,7 +78,7 @@ export function bodyRows(part: PartDoc, getBuilt: GetBuilt, configId?: Id): Body
   const rows: (BodyRow & { names: string[] })[] = [];
   const near = (a: number, b: number) => Math.abs(a - b) < 0.01;
   built.bodies.forEach((b, i) => {
-    const size = boxSize(b.bbox, part);
+    const size = boxSize(b.bbox, part, b.board);
     const name = b.name ?? `Body${i + 1}`;
     const row = rows.find((r) => near(r.length, size.length) && near(r.width, size.width) && near(r.thickness, size.thickness));
     if (row) {
@@ -86,7 +99,9 @@ export function partSize(part: PartDoc, getBuilt: GetBuilt, configId?: Id): { le
   }
   const box = built?.bbox;
   if (!box) return null;
-  return boxSize(box, part);
+  // One solid body: its own box if it is drawn at an angle. (Weldments are listed piece by piece elsewhere.)
+  const one = built.bodies?.length === 1 && !built.weld?.items.length ? built.bodies[0].board : undefined;
+  return boxSize(box, part, one);
 }
 
 const configName = (part: PartDoc, configId?: Id): string => {

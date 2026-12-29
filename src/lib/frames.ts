@@ -1,7 +1,7 @@
 // Sketch planes as frames in part space, and matching remembered faces and
 // edges ("signatures") to the faces and edges of a rebuilt part.
 
-import type { EdgeSig, FaceSig, Frame } from './doc';
+import type { EdgeSig, FaceSig, Frame, Id } from './doc';
 import { add, cross, dot, len, normalize, scale, sub, type Vec3 } from './quat';
 
 /** The three standard planes, laid out like SolidWorks (Y is up). */
@@ -89,4 +89,104 @@ export function circleFrom3(a: Vec3, b: Vec3, c: Vec3): { c: Vec3; n: Vec3; r: n
   if (n2 < 1e-12) return null;
   const toC = scale(add(scale(cross(n, ab), dot(ac, ac)), scale(cross(ac, n), dot(ab, ab))), 1 / (2 * n2));
   return { c: add(a, toC), n: normalize(n), r: len(toC) };
+}
+
+// ---- Which feature made a face or an edge ----
+// A remembered face is found again by where it is. That alone cannot tell "the face moved because a size
+// changed" from "the face is gone and another one is nearest now". So each face and edge also carries the
+// feature that made it: a face keeps its maker for as long as it stays on the same surface (a hole cut into
+// it, or a longer board, does not change who made it), and when the maker is deleted or suppressed the
+// reference is reported as lost instead of jumping to a neighbour.
+
+const EPS = 1e-4;
+
+/** Two faces lie on the same surface (the same plane, the same cylinder). */
+export function sameSurface(a: FaceSig, b: FaceSig): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind === 'plane') return dot(a.n, b.n) > 1 - 1e-7 && Math.abs(dot(sub(b.p, a.p), a.n)) < EPS;
+  if (a.kind === 'cylinder') {
+    if (Math.abs(dot(a.n, b.n)) < 1 - 1e-7 || Math.abs((a.r ?? 0) - (b.r ?? 0)) > EPS) return false;
+    const d = sub(b.p, a.p);
+    return len(sub(d, scale(a.n, dot(d, a.n)))) < EPS;
+  }
+  return dist(a.p, b.p) < EPS;
+}
+
+/** Two edges lie on the same line, or are the same curve. */
+export function sameCurve(a: EdgeSig, b: EdgeSig): boolean {
+  if (a.kind !== b.kind) return false;
+  if (a.kind !== 'line') return edgeScore(a, b) < 1e-3;
+  const d = sub(a.b, a.a);
+  const l = len(d);
+  if (l < 1e-9) return false;
+  const u = scale(d, 1 / l);
+  const off = (p: Vec3) => {
+    const v = sub(p, a.a);
+    return len(sub(v, scale(u, dot(v, u))));
+  };
+  if (off(b.a) > EPS || off(b.b) > EPS) return false;
+  // On the same line and touching or overlapping, not just in line with each other across a gap.
+  const t = [dot(sub(b.a, a.a), u), dot(sub(b.b, a.a), u)];
+  return Math.max(...t) > -EPS && Math.min(...t) < l + EPS;
+}
+
+export interface Makers {
+  faces: FaceSig[];
+  edges: EdgeSig[];
+}
+
+/**
+ * Write on every face and edge of the body after a feature who made it: what lay on the same surface
+ * before keeps its maker, the rest was made by this feature.
+ */
+export function stampMakers(before: Makers | null, now: Makers, id: Id): void {
+  for (const f of now.faces) {
+    let from: FaceSig | null = null;
+    let near = Infinity;
+    for (const o of before?.faces ?? []) {
+      if (!o.by || !sameSurface(o, f)) continue;
+      const d = dist(o.p, f.p);
+      if (d < near) {
+        near = d;
+        from = o;
+      }
+    }
+    f.by = from?.by ?? id;
+  }
+  for (const e of now.edges) {
+    let from: EdgeSig | null = null;
+    let near = Infinity;
+    for (const o of before?.edges ?? []) {
+      if (!o.by || !sameCurve(o, e)) continue;
+      const d = dist(o.m, e.m);
+      if (d < near) {
+        near = d;
+        from = o;
+      }
+    }
+    e.by = from?.by ?? id;
+  }
+}
+
+function matchMade<S extends { by?: Id }>(items: { sig: S }[], sig: S, score: (a: S, b: S) => number, alive?: ReadonlySet<Id>): number {
+  if (sig.by) {
+    // What the same feature made comes first.
+    const own = bestMatch(items, (t) => (t.sig.by === sig.by ? score(sig, t.sig) : Infinity));
+    if (own >= 0) return own;
+    // Its maker is no longer part of the model: the face or edge is gone.
+    if (alive && !alive.has(sig.by)) return -1;
+  }
+  return bestMatch(items, (t) => score(sig, t.sig));
+}
+
+/**
+ * The face a remembered one points at now, or -1 when it is gone. `alive` lists the features that are
+ * built: a face whose maker is not among them is gone, whatever else lies near.
+ */
+export function matchFace(faces: { sig: FaceSig }[], sig: FaceSig, alive?: ReadonlySet<Id>): number {
+  return matchMade(faces, sig, faceScore, alive);
+}
+
+export function matchEdge(edges: { sig: EdgeSig }[], sig: EdgeSig, alive?: ReadonlySet<Id>): number {
+  return matchMade(edges, sig, edgeScore, alive);
 }

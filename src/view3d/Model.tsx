@@ -78,7 +78,7 @@ function TexturedMesh({ sp, clip }: { sp: ShownPart; clip?: THREE.Plane[] }) {
   const key = `${appearanceKey(sp.look)}/${sp.color}/${sp.faceLooks.map((f) => appearanceKey(f.app)).join(',')}/${sp.defaults ? 'room' : ''}/${sp.skip?.key ?? ''}`;
   const { geo, mats } = useMemo(() => {
     // A room's own floor and trim looks sit under whatever was painted on single faces.
-    const byFace = new Map([...(sp.defaults ?? []), ...matchFaces(sp.built.faces, sp.faceLooks)]);
+    const byFace = new Map([...(sp.defaults ?? []), ...matchFaces(sp.built.faces, sp.faceLooks, sp.built.alive)]);
     const looks: (Appearance | undefined)[] = [sp.look];
     const keys = [appearanceKey(sp.look)];
     const faceLook = new Map<number, number>();

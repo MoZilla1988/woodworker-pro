@@ -77,6 +77,8 @@ export interface FaceSig {
   n: Vec3;
   /** Cylinder radius. */
   r?: number;
+  /** The feature that made the face. When that feature is deleted or suppressed the face is gone, not "the nearest one left". */
+  by?: Id;
 }
 
 export interface EdgeSig {
@@ -85,6 +87,8 @@ export interface EdgeSig {
   b: Vec3;
   /** Middle of the edge. */
   m: Vec3;
+  /** The feature that made the edge (see FaceSig.by). */
+  by?: Id;
 }
 
 export type GeoRef =

@@ -14,7 +14,7 @@ import {
   type PartDoc,
   type Project,
 } from './doc';
-import { bestMatch, edgeScore, faceScore, STD_FRAMES } from './frames';
+import { matchEdge, matchFace, STD_FRAMES } from './frames';
 import { MATE_SPECS, mateComponents } from './mateSpecs';
 import { add, cross, dot, len, normalize, qAboutAxisToward, qFromUnitVectors, qMul, qNormalize, qRotate, scale, sub, type Quat, type Vec3 } from './quat';
 
@@ -115,7 +115,7 @@ export function localGeo(built: BuiltPart | null, ref: GeoRef): Geo | null {
   }
   if (!built) return null;
   if (ref.t === 'face') {
-    const i = bestMatch(built.faces, (f) => faceScore(ref.sig, f.sig));
+    const i = matchFace(built.faces, ref.sig, built.alive);
     if (i < 0) return null;
     const f = built.faces[i];
     if (f.sig.kind === 'plane') return { t: 'plane', p: f.sig.p, n: f.sig.n };
@@ -123,7 +123,7 @@ export function localGeo(built: BuiltPart | null, ref: GeoRef): Geo | null {
     return { t: 'point', p: f.sig.p };
   }
   if (ref.t === 'edge') {
-    const i = bestMatch(built.edges, (e) => edgeScore(ref.sig, e.sig));
+    const i = matchEdge(built.edges, ref.sig, built.alive);
     if (i < 0) return null;
     const e = built.edges[i];
     if (e.circle) return { t: 'line', p: e.circle.c, d: e.circle.n, r: e.circle.r };
@@ -512,7 +512,7 @@ function middleOf(g1: Geo, g2: Geo | null): { mid: Geo; span: number } {
  */
 export function oppositeFace(built: BuiltPart | null, ref: GeoRef): GeoRef | null {
   if (!built || ref.t !== 'face') return null;
-  const i = bestMatch(built.faces, (f) => faceScore(ref.sig, f.sig));
+  const i = matchFace(built.faces, ref.sig, built.alive);
   const from = i < 0 ? null : built.faces[i].sig;
   if (from?.kind !== 'plane') return null;
   let best: (typeof built.faces)[number]['sig'] | null = null;
