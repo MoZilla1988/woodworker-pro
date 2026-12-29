@@ -29,6 +29,8 @@ export interface Profiles {
 }
 
 const TAU = Math.PI * 2;
+/** Line ends closer than this (mm) are the same corner. */
+const JOIN = 1e-5;
 
 /** Middle point of the arc from a to b, counter-clockwise about c. */
 export function arcMidpoint(c: P2, a: P2, b: P2): P2 {
@@ -194,6 +196,34 @@ export function sketchProfiles(points: SkPoint[], entities: SkEntity[], only?: I
         break;
       }
     }
+  }
+  // Ends that lie on the same spot are one corner, whether the lines share the point or two points were
+  // brought together (a Coincident relation, a snap, an imported outline).
+  const corner = new Map<Id, Id>();
+  const cells = new Map<string, Id[]>();
+  for (const p of pieces)
+    for (const id of [p.a, p.b]) {
+      if (corner.has(id)) continue;
+      const [x, y] = P(id);
+      const cx = Math.round(x / JOIN);
+      const cy = Math.round(y / JOIN);
+      let found: Id | undefined;
+      for (let dx = -1; dx <= 1 && !found; dx++)
+        for (let dy = -1; dy <= 1 && !found; dy++)
+          found = (cells.get(`${cx + dx},${cy + dy}`) ?? []).find((o) => Math.hypot(P(o)[0] - x, P(o)[1] - y) <= JOIN);
+      corner.set(id, found ?? id);
+      if (!found) cells.set(`${cx},${cy}`, [...(cells.get(`${cx},${cy}`) ?? []), id]);
+    }
+  for (let i = pieces.length - 1; i >= 0; i--) {
+    const p = pieces[i];
+    const a = corner.get(p.a) ?? p.a;
+    const b = corner.get(p.b) ?? p.b;
+    if (a === p.a && b === p.b) continue;
+    // The joined ends meet exactly, so the kernel can make one wire of them.
+    const seg = p.seg;
+    if (seg.type === 'line' || seg.type === 'arc') pieces[i] = { seg: { ...seg, a: P(a), b: P(b) }, a, b };
+    else if (seg.type === 'spline') pieces[i] = { seg: { ...seg, pts: [P(a), ...seg.pts.slice(1, -1), P(b)] }, a, b };
+    if (seg.type === 'line' && a === b) pieces.splice(i, 1);
   }
   // Chain pieces through shared end points.
   const at = new Map<Id, number[]>();

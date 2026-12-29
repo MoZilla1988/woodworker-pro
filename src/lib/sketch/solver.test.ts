@@ -117,6 +117,37 @@ describe('profiles', () => {
     expect(p.open[0].segs).toHaveLength(2);
   });
 
+  it('four separate lines whose ends lie on each other are one closed outline', () => {
+    // Drawn one by one without sharing points, as after a Coincident relation or an import.
+    let sk = sk0();
+    const c = [
+      [0, 0],
+      [80, 0],
+      [80, 50],
+      [0, 50],
+    ];
+    for (let i = 0; i < 4; i++) [sk] = addLine(sk, { x: c[i][0], y: c[i][1] }, { x: c[(i + 1) % 4][0], y: c[(i + 1) % 4][1] }, { infer: false });
+    expect(new Set(sk.entities.flatMap((e) => (e.type === 'line' ? [e.a, e.b] : []))).size).toBe(8);
+    const p = sketchProfiles(sk.points, sk.entities);
+    expect(p.open).toHaveLength(0);
+    expect(p.regions).toHaveLength(1);
+    expect(Math.abs(polygonArea(loopPoints(p.regions[0].outer)))).toBeCloseTo(4000, 6);
+  });
+
+  it('two points made coincident close the outline once solved', () => {
+    let sk = sk0();
+    let a: string, b: string;
+    [sk, a] = addLine(sk, { x: 0, y: 0 }, { x: 80, y: 0 }, { infer: false });
+    [sk] = addLine(sk, { x: 80, y: 0, id: (sk.entities.find((e) => e.id === a) as { b: string }).b }, { x: 40, y: 60 }, { infer: false });
+    const top = (sk.entities[sk.entities.length - 1] as { b: string }).b;
+    [sk, b] = addLine(sk, { x: 0, y: 0, id: (sk.entities.find((e) => e.id === a) as { a: string }).a }, { x: 30, y: 50 }, { infer: false });
+    const loose = (sk.entities.find((e) => e.id === b) as { b: string }).b;
+    expect(sketchProfiles(sk.points, sk.entities).regions).toHaveLength(0);
+    sk = addRelation(sk, 'coincident', [top, loose]);
+    const s = solved(sk);
+    expect(sketchProfiles(s.points, s.entities).regions).toHaveLength(1);
+  });
+
   it('a slot is one closed outline and solves', () => {
     const [sk] = addSlot(sk0(), { x: 0, y: 0 }, { x: 50, y: 0 }, 20);
     const s = solved(sk);
