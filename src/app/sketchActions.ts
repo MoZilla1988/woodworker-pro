@@ -3,9 +3,9 @@
 
 import type { Id, RelationType, SketchFeature, SkEntity } from '../lib/doc';
 import { to2 } from '../lib/frames';
-import { addCircle, addLine, addRelation, deleteItems, mirrorEntities, offsetEntities, setConstruction, type OffsetOptions } from '../lib/sketch/edit';
+import { addArc, addCircle, addLine, addRelation, deleteItems, mirrorEntities, offsetEntities, setConstruction, type OffsetOptions } from '../lib/sketch/edit';
 import { currentSketch, planeFromSelection, setSketch, startSketch } from './actions';
-import { referenceOutline, snapTargets } from '../lib/sketch/modelSnap';
+import { arcEnds, referenceOutline, snapTargets } from '../lib/sketch/modelSnap';
 import { getBuiltWith } from './built';
 import { getState, setState, toast, workPart } from './store';
 
@@ -277,6 +277,16 @@ export function convertEntities(quiet = false): Id[] {
     } else if (e.circle && Math.hypot(e.sig.a[0] - e.sig.b[0], e.sig.a[1] - e.sig.b[1], e.sig.a[2] - e.sig.b[2]) < 1e-6) {
       const c = to2(f, e.circle.c);
       [next, id] = addCircle(next, { x: c[0], y: c[1] }, e.circle.r);
+    } else if (e.circle) {
+      // Part of a circle (a rounded corner, an arch): an arc that shares its ends with the lines it meets.
+      const c = to2(f, e.circle.c);
+      const [a, b] = arcEnds(c, to2(f, e.sig.a), to2(f, e.sig.b), to2(f, e.sig.m));
+      [next, id] = addArc(next, { x: c[0], y: c[1] }, { x: a[0], y: a[1], id: corner.get(key(a)) }, { x: b[0], y: b[1], id: corner.get(key(b)) });
+      const arc = next.entities.find((x) => x.id === id);
+      if (arc?.type === 'arc') {
+        corner.set(key(a), arc.a);
+        corner.set(key(b), arc.b);
+      }
     }
     if (id) {
       const eid = id;

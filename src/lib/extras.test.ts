@@ -167,7 +167,7 @@ describe('drawings', () => {
     ]);
     const prims = dimPrims(dims[0], [10, 10], [85, 10], 'mm');
     expect(prims.some((p) => p.t === 'text' && p.text === '300')).toBe(true);
-    expect(dimPrims({ ...dims[0], ref: true }, [10, 10], [85, 10], 'in').some((p) => p.t === 'text' && p.text === '(11 13/16")')).toBe(true);
+    expect(dimPrims({ ...dims[0], ref: true }, [10, 10], [85, 10], 'in').some((p) => p.t === 'text' && p.text === '(~11 13/16")')).toBe(true);
   });
 
   it('brings the part\'s own dimensions into views where they lie flat', () => {

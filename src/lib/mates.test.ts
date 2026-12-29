@@ -1,7 +1,7 @@
 // The Advanced and Mechanical mates on real solids: Width, Symmetric, Lock, limits, Profile Center,
 // Hinge, Slot and the motion mates (Gear, Rack Pinion, Screw, Linear Coupler).
 import { beforeAll, describe, expect, it } from 'vitest';
-import { arrangeWidthPicks, mateEndGeo, mateLabel, mateName, oppositeFace, solveAssembly, widthFaceLookingAway, type GetBuilt } from './assembly';
+import { arrangeWidthPicks, assemblyDeps, mateEndGeo, mateLabel, mateName, oppositeFace, solveAssembly, widthFaceLookingAway, type GetBuilt } from './assembly';
 import { buildPart, type BuiltPart } from './build';
 import { newAssembly, newPart, newProject, type AssemblyDoc, type Component, type EdgeSig, type FaceSig, type Feature, type GeoRef, type Mate, type MateEnd, type PartDoc, type Project } from './doc';
 import { checkPick, endsFromPicks, MATE_GROUPS, MATE_SPECS, picksOf } from './mateSpecs';
@@ -467,5 +467,40 @@ describe('mate catalogue', () => {
     expect(mateName(asm, 'width')).toBe('Width1');
     expect(mateName(asm, 'limitDistance')).toBe('LimitDistance1');
     expect(mateName(asm, 'coincident')).toBe('Coincident1');
+  });
+});
+
+describe('settling long chains and loops', () => {
+  it('a row of twelve blocks listed back to front settles in one solve', () => {
+    const project = newProject();
+    const b = block(project, 'Block', 50, 30, 20);
+    const n = 12;
+    const comps: Component[] = [];
+    const mates: Mate[] = [];
+    for (let i = 0; i < n; i++) comps.push(comp(`c${i}`, b, [i === 0 ? 0 : 500 + i * 37, i * 11, i * 7], i === 0));
+    for (let i = 1; i < n; i++) mates.push({ id: `m${i}`, name: `Coincident${i}`, type: 'coincident', a: onFace(`c${i}`, face(b, [-1, 0, 0])), b: onFace(`c${i - 1}`, face(b, [1, 0, 0])) });
+    // The last block in the row comes first in the tree: each one waits on the one after it.
+    const asm = asmOf(project, [...comps].reverse(), mates);
+    const out = solveAssembly(project, asm, getBuilt);
+    expect(Object.values(out.status).every((s) => s === 'ok')).toBe(true);
+    const x = (id: string) => out.components.find((c) => c.id === id)!.pos[0];
+    for (let i = 1; i < n; i++) expect(x(`c${i}`)).toBeCloseTo(50 * i, 5);
+  });
+
+  it('lists what an assembly depends on, through sub-assemblies', () => {
+    const project = newProject();
+    const a = block(project, 'A', 50, 30, 20);
+    const b = block(project, 'B', 50, 30, 20);
+    const other = block(project, 'Other', 10, 10, 10);
+    const sub = asmOf(project, [comp('s1', b)], []);
+    project.docs.push(sub);
+    const top = asmOf(project, [comp('t1', a), { ...comp('t2', a), ref: sub.id }], []);
+    project.docs.push(top);
+    const deps = assemblyDeps(project, top);
+    expect(deps).toContain(top);
+    expect(deps).toContain(sub);
+    expect(deps).toContain(a);
+    expect(deps).toContain(b);
+    expect(deps).not.toContain(other);
   });
 });

@@ -1,6 +1,7 @@
 // Trim Entities: remove the piece of a line, circle or arc that was clicked,
 // back to where it crosses the rest of the sketch (like SolidWorks' trim to
-// closest). A piece that crosses nothing is deleted whole.
+// closest). A piece that crosses nothing is deleted whole. Ellipses and
+// splines cut lines, circles and arcs too (they are not trimmed themselves).
 
 import { newId, type Id, type SkEntity, type SketchFeature, type SkPoint } from '../doc';
 import { addRelation, deleteItems, entityPoints, ORIGIN } from './edit';
@@ -34,6 +35,99 @@ function geoOf(sk: Sk, e: SkEntity): Geo | null {
     return { k: 'round', c, r: Math.hypot(a[0] - c[0], a[1] - c[1]), a0, sweep };
   }
   return null;
+}
+
+/** An ellipse or a spline as something to cut against: a point for every t from 0 to 1. */
+interface Curve {
+  at: (t: number) => P2;
+  /** How many steps to look for crossings in. */
+  steps: number;
+}
+
+function curveOf(sk: Sk, e: SkEntity): Curve | null {
+  const P = (id: Id): P2 => {
+    const p = sk.points.find((q) => q.id === id) as SkPoint;
+    return [p.x, p.y];
+  };
+  if (e.type === 'ellipse') {
+    const c = P(e.c);
+    const cr = Math.cos(e.rot);
+    const sr = Math.sin(e.rot);
+    return {
+      steps: 720,
+      at: (t) => {
+        const x = e.rx * Math.cos(TAU * t);
+        const y = e.ry * Math.sin(TAU * t);
+        return [c[0] + x * cr - y * sr, c[1] + x * sr + y * cr];
+      },
+    };
+  }
+  if (e.type === 'spline') {
+    const pts = e.pts.map(P);
+    const n = pts.length;
+    if (n < 2) return null;
+    const closed = !!e.closed && n >= 3;
+    const spans = closed ? n : n - 1;
+    const get = (i: number): P2 => (closed ? pts[((i % n) + n) % n] : pts[Math.max(0, Math.min(n - 1, i))]);
+    return {
+      steps: spans * 64,
+      at: (t) => {
+        const u = Math.min(spans, Math.max(0, t * spans));
+        const i = Math.min(spans - 1, Math.floor(u));
+        const s = u - i;
+        if (n < 3) return [pts[0][0] + (pts[1][0] - pts[0][0]) * s, pts[0][1] + (pts[1][1] - pts[0][1]) * s];
+        // The same curve through the points that is drawn and built (see splinePoints).
+        const p0 = get(i - 1);
+        const p1 = get(i);
+        const p2 = get(i + 1);
+        const p3 = get(i + 2);
+        const s2 = s * s;
+        const s3 = s2 * s;
+        const f = (k: 0 | 1) => 0.5 * (2 * p1[k] + (-p0[k] + p2[k]) * s + (2 * p0[k] - 5 * p1[k] + 4 * p2[k] - p3[k]) * s2 + (-p0[k] + 3 * p1[k] - 3 * p2[k] + p3[k]) * s3);
+        return [f(0), f(1)];
+      },
+    };
+  }
+  return null;
+}
+
+/** Points where the full line or circle of a piece crosses an ellipse or a spline. */
+function meetCurve(g: Geo, h: Curve): P2[] {
+  // How far a point is off the piece's line or circle; it changes sign at a crossing.
+  let off: (p: P2) => number;
+  if (g.k === 'seg') {
+    const dx = g.b[0] - g.a[0];
+    const dy = g.b[1] - g.a[1];
+    const l = Math.hypot(dx, dy);
+    if (l < 1e-12) return [];
+    off = (p) => ((p[0] - g.a[0]) * dy - (p[1] - g.a[1]) * dx) / l;
+  } else off = (p) => Math.hypot(p[0] - g.c[0], p[1] - g.c[1]) - g.r;
+  const out: P2[] = [];
+  let t0 = 0;
+  let f0 = off(h.at(0));
+  for (let i = 1; i <= h.steps; i++) {
+    const t1 = i / h.steps;
+    const f1 = off(h.at(t1));
+    if (f0 === 0) out.push(h.at(t0));
+    else if (f0 * f1 < 0) {
+      let lo = t0;
+      let hi = t1;
+      let flo = f0;
+      for (let k = 0; k < 60; k++) {
+        const mid = (lo + hi) / 2;
+        const fm = off(h.at(mid));
+        if (flo * fm <= 0) hi = mid;
+        else {
+          lo = mid;
+          flo = fm;
+        }
+      }
+      out.push(h.at((lo + hi) / 2));
+    }
+    t0 = t1;
+    f0 = f1;
+  }
+  return out;
 }
 
 /** Is the point (known to be on the geometry's line or circle) within its extent? */
@@ -162,9 +256,10 @@ export function trimEntity(sk0: Sk, id: Id, at: P2): Sk {
   for (const other of sk0.entities) {
     if (other.id === id) continue;
     const h = geoOf(sk0, other);
-    if (!h) continue;
-    for (const p of meet(g, h)) {
-      if (!within(g, p) || !within(h, p)) continue;
+    const curve = h ? null : curveOf(sk0, other);
+    if (!h && !curve) continue;
+    for (const p of h ? meet(g, h) : meetCurve(g, curve!)) {
+      if (!within(g, p) || (h && !within(h, p))) continue;
       const t = paramOf(g, p);
       // Crossings at the very ends of a line or arc are not cuts.
       if (!full && (t <= tol * 10 || t >= end - tol * 10)) continue;
@@ -189,6 +284,8 @@ export function trimEntity(sk0: Sk, id: Id, at: P2): Sk {
   const tie = (pid: Id, by: Id) => {
     const cutter = sk.entities.find((x) => x.id === by);
     if (cutter && entityPoints(cutter).includes(pid)) return;
+    // There is no "on the curve" relation for ellipses and splines: the end is left where it was cut.
+    if (cutter?.type === 'ellipse' || cutter?.type === 'spline') return;
     sk = addRelation(sk, 'coincident', [pid, by]);
   };
   const replace = (e: SkEntity) => {

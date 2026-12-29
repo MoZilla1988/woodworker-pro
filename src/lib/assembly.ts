@@ -13,8 +13,9 @@ import {
   type MateType,
   type PartDoc,
   type Project,
+  type Doc,
 } from './doc';
-import { bestMatch, edgeScore, faceScore, STD_FRAMES } from './frames';
+import { matchEdge, matchFace, STD_FRAMES } from './frames';
 import { MATE_SPECS, mateComponents } from './mateSpecs';
 import { add, cross, dot, len, normalize, qAboutAxisToward, qFromUnitVectors, qMul, qNormalize, qRotate, scale, sub, type Quat, type Vec3 } from './quat';
 
@@ -115,7 +116,7 @@ export function localGeo(built: BuiltPart | null, ref: GeoRef): Geo | null {
   }
   if (!built) return null;
   if (ref.t === 'face') {
-    const i = bestMatch(built.faces, (f) => faceScore(ref.sig, f.sig));
+    const i = matchFace(built.faces, ref.sig, built.alive);
     if (i < 0) return null;
     const f = built.faces[i];
     if (f.sig.kind === 'plane') return { t: 'plane', p: f.sig.p, n: f.sig.n };
@@ -123,7 +124,7 @@ export function localGeo(built: BuiltPart | null, ref: GeoRef): Geo | null {
     return { t: 'point', p: f.sig.p };
   }
   if (ref.t === 'edge') {
-    const i = bestMatch(built.edges, (e) => edgeScore(ref.sig, e.sig));
+    const i = matchEdge(built.edges, ref.sig, built.alive);
     if (i < 0) return null;
     const e = built.edges[i];
     if (e.circle) return { t: 'line', p: e.circle.c, d: e.circle.n, r: e.circle.r };
@@ -512,7 +513,7 @@ function middleOf(g1: Geo, g2: Geo | null): { mid: Geo; span: number } {
  */
 export function oppositeFace(built: BuiltPart | null, ref: GeoRef): GeoRef | null {
   if (!built || ref.t !== 'face') return null;
-  const i = bestMatch(built.faces, (f) => faceScore(ref.sig, f.sig));
+  const i = matchFace(built.faces, ref.sig, built.alive);
   const from = i < 0 ? null : built.faces[i].sig;
   if (from?.kind !== 'plane') return null;
   let best: (typeof built.faces)[number]['sig'] | null = null;
@@ -836,13 +837,68 @@ export interface SolveOutcome {
  * mate, so a component with few mates keeps its remaining freedom.
  * `driver` is the component being dragged: it is solved last, so the ones mated to it follow it.
  */
+const MAX_PASSES = 60;
+
+/**
+ * The order to place components in: outward from the fixed ones along the mates, so each component is
+ * placed after the one it is mated to. A dragged component goes last, so what is mated to it follows.
+ */
+function solveOrder(asm: AssemblyDoc, live: Mate[], fixed: Set<Id>, driver?: Id): Component[] {
+  const next = new Map<Id, Id[]>();
+  for (const m of live) {
+    const ids = mateComponents(m);
+    for (const a of ids) for (const b of ids) if (a !== b) next.set(a, [...(next.get(a) ?? []), b]);
+  }
+  const seen = new Set<Id>();
+  const out: Id[] = [];
+  const spread = (from: Id[]) => {
+    const queue = [...from];
+    for (const id of from) seen.add(id);
+    while (queue.length) {
+      const id = queue.shift()!;
+      out.push(id);
+      for (const o of next.get(id) ?? [])
+        if (!seen.has(o)) {
+          seen.add(o);
+          queue.push(o);
+        }
+    }
+  };
+  spread(asm.components.filter((c) => fixed.has(c.id)).map((c) => c.id));
+  // Groups with nothing fixed in them: in tree order.
+  for (const c of asm.components) if (!seen.has(c.id)) spread([c.id]);
+  const byId = new Map(asm.components.map((c) => [c.id, c]));
+  const order = out.flatMap((id) => (byId.has(id) ? [byId.get(id)!] : []));
+  return driver ? [...order.filter((c) => c.id !== driver), ...order.filter((c) => c.id === driver)] : order;
+}
+
+/** Every document an assembly's mates and joints are worked out from: itself, its parts and its sub-assemblies, all the way down. */
+export function assemblyDeps(project: Project, asm: AssemblyDoc): Doc[] {
+  const out: Doc[] = [];
+  const seen = new Set<Id>();
+  const visit = (d: Doc | undefined) => {
+    if (!d || seen.has(d.id)) return;
+    seen.add(d.id);
+    out.push(d);
+    if (d.kind === 'assembly') for (const c of d.components) visit(findDoc(project, c.ref));
+  };
+  visit(asm);
+  return out;
+}
+
 export function solveAssembly(project: Project, asm: AssemblyDoc, getBuilt: GetBuilt, driver?: Id): SolveOutcome {
   const poses = new Map<Id, Pose>(asm.components.map((c) => [c.id, { pos: c.pos, quat: c.quat }]));
   const live = asm.mates.filter((m) => !m.suppressed);
   const fixed = new Set(asm.components.filter((c) => c.fixed).map((c) => c.id));
   const geo = (end: MateEnd) => mateEndGeo(project, asm, end, getBuilt, poses);
-  const order = driver ? [...asm.components.filter((c) => c.id !== driver), ...asm.components.filter((c) => c.id === driver)] : asm.components;
-  for (let pass = 0; pass < 6; pass++) {
+  const order = solveOrder(asm, live, fixed, driver);
+  // Each pass puts every component where its own mates want it, given where the others are now. Chains
+  // settle in a pass or two in this order; closed loops (a frame, a drawer between two sides) need more,
+  // so it goes on until nothing moves. Mates that fight each other never settle: that is given up on
+  // once the passes stop getting anywhere.
+  let last = Infinity;
+  let stuck = 0;
+  for (let pass = 0; pass < MAX_PASSES; pass++) {
     let moved = 0;
     for (const c of order) {
       if (fixed.has(c.id) || c.suppressed) continue;
@@ -949,6 +1005,9 @@ export function solveAssembly(project: Project, asm: AssemblyDoc, getBuilt: GetB
       moved += len(sub(u.pose.pos, before.pos)) + len(sub(u.pose.quat.slice(0, 3) as Vec3, before.quat.slice(0, 3) as Vec3)) * 100;
     }
     if (moved < 1e-7) break;
+    stuck = moved > last * 0.98 ? stuck + 1 : 0;
+    if (stuck >= 4) break;
+    last = moved;
   }
   const status: Record<Id, MateStatus> = {};
   for (const m of asm.mates) {

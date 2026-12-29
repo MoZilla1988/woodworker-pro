@@ -8,7 +8,7 @@
 // changing how something looks never rebuilds its solid.
 
 import type { AssemblyDoc, Component, Doc, FaceSig, Id, Project } from './doc';
-import { faceScore } from './frames';
+import { faceScore, matchFace } from './frames';
 
 export type TextureKind = 'oak' | 'walnut' | 'fine' | 'pine' | 'plywood' | 'paintedPly' | 'brushed' | 'drywall' | 'granite' | 'blackGranite';
 
@@ -198,19 +198,11 @@ export function applyAppearance(p: Project, doc: Doc, scope: AppearanceScope, pi
 }
 
 /** Which appearance each face of a built part gets from the face list: face index -> appearance. */
-export function matchFaces(faces: { sig: FaceSig }[], list: FaceAppearance[]): Map<number, Appearance> {
+export function matchFaces(faces: { sig: FaceSig }[], list: FaceAppearance[], alive?: ReadonlySet<Id>): Map<number, Appearance> {
   const out = new Map<number, Appearance>();
   for (const fa of list) {
-    let best = -1;
-    let bestScore = Infinity;
-    faces.forEach((f, i) => {
-      const s = faceScore(fa.sig, f.sig);
-      if (s < bestScore) {
-        bestScore = s;
-        best = i;
-      }
-    });
-    if (best >= 0 && Number.isFinite(bestScore)) out.set(best, fa.app);
+    const best = matchFace(faces, fa.sig, alive);
+    if (best >= 0) out.set(best, fa.app);
   }
   return out;
 }

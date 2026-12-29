@@ -75,17 +75,28 @@ function fraction(num: string, den: string): number | null {
   return parseInt(num, 10) / d;
 }
 
+/** A shown inch size further than this from the real one is marked as rounded (0.001" is about 1/40 mm). */
+const ROUNDED_OVER = 0.001;
+
 /**
  * Format millimetres for display.
- * Inches are rounded to the nearest 1/`denominator` and shown as a reduced
- * fraction, e.g. 23 1/2". Millimetres are rounded to 0.1 mm.
+ * Inches show as a reduced fraction, to the nearest 1/`denominator`: 23 1/2". A size that is a clean 64th
+ * shows as that 64th, and a size that is not a clean fraction at all is marked "~" (18 mm reads ~23/32"),
+ * so a rounded size never passes for the real one on a cut list or a drawing.
+ * Millimetres show to 0.01 mm.
  */
 export function formatLength(mm: number, unit: UnitSystem, denominator = 32): string {
   if (unit === 'mm') {
-    const r = Math.round(mm * 10) / 10;
-    return `${Number.isInteger(r) ? r.toFixed(0) : r.toFixed(1)} mm`;
+    const r = Math.round(mm * 100) / 100;
+    return `${String(Object.is(r, -0) ? 0 : r)} mm`;
   }
   const inches = mm / MM_PER_INCH;
+  const off = (den: number) => Math.abs(Math.abs(inches) - Math.round(Math.abs(inches) * den) / den);
+  let rounded = off(denominator) > ROUNDED_OVER;
+  if (rounded && denominator < 64 && off(64) <= ROUNDED_OVER) {
+    denominator = 64;
+    rounded = false;
+  }
   const negative = inches < 0;
   let ticks = Math.round(Math.abs(inches) * denominator);
   const whole = Math.floor(ticks / denominator);
@@ -96,15 +107,15 @@ export function formatLength(mm: number, unit: UnitSystem, denominator = 32): st
     num /= 2;
     den /= 2;
   }
-  const sign = negative && (whole > 0 || num > 0) ? '-' : '';
+  const sign = `${rounded ? '~' : ''}${negative && (whole > 0 || num > 0) ? '-' : ''}`;
   if (num === 0) return `${sign}${whole}"`;
   if (whole === 0) return `${sign}${num}/${den}"`;
   return `${sign}${whole} ${num}/${den}"`;
 }
 
-/** Plain value for an editable text box (no unit mark for the active unit). */
+/** Plain value for an editable text box (no unit mark for the active unit): always the real size, never a rounded one. */
 export function formatForInput(mm: number, unit: UnitSystem): string {
-  return formatLength(mm, unit).replace(/ mm$/, '').replace(/"$/, '');
+  return formatExact(mm, unit);
 }
 
 /**

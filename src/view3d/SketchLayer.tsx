@@ -33,7 +33,7 @@ import {
   ORIGIN,
   type PtIn,
 } from '../lib/sketch/edit';
-import { referenceOutline, referenceSnap, snapTargets, snapToModel, type ModelSnap } from '../lib/sketch/modelSnap';
+import { arcTargetPoints, referenceOutline, referenceSnap, snapTargets, snapToModel, type ModelSnap } from '../lib/sketch/modelSnap';
 import { segPoints, sketchProfiles, type P2 } from '../lib/sketch/profiles';
 import { addPolygon, chamferCorner, filletCorner } from '../lib/sketch/corner';
 import { setDimension, solveSketch, type SolveResult } from '../lib/sketch/solver';
@@ -803,7 +803,7 @@ export function SketchLayer({ api, shown, item, handlers, unit }: Props) {
       )}
       {cursor?.model && (
         <Line
-          points={(cursor.model.target.type === 'line' ? [cursor.model.target.a, cursor.model.target.b] : circlePts(cursor.model.target.c, cursor.model.target.r)).map(P3)}
+          points={(cursor.model.target.type === 'line' ? [cursor.model.target.a, cursor.model.target.b] : cursor.model.target.type === 'arc' ? arcTargetPoints(cursor.model.target) : circlePts(cursor.model.target.c, cursor.model.target.r)).map(P3)}
           color="#e08a00"
           lineWidth={3}
           {...lineProps}

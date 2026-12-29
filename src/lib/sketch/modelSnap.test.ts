@@ -85,3 +85,42 @@ describe('snapping a sketch to the model', () => {
     expect(added(offsetEntities(o.sk, [lines[0].id], 10, { chain: false, toward: [50, 30] }))).toHaveLength(1);
   });
 });
+
+describe('curved edges', () => {
+  // The same board with its top right corner rounded at 10.
+  const k = 10 * Math.SQRT1_2;
+  const round: ModelEdge[] = [
+    line([0, 0, 0], [100, 0, 0]),
+    line([100, 0, 0], [100, 50, 0]),
+    // Given end to start, as the kernel may list it: the arc still runs the right way round.
+    { sig: { kind: 'circle', a: [90, 60, 0], b: [100, 50, 0], m: [90 + k, 50 + k, 0] }, circle: { c: [90, 50, 0], n: [0, 0, 1], r: 10 } },
+    line([90, 60, 0], [0, 60, 0]),
+    line([0, 60, 0], [0, 0, 0]),
+  ];
+  const targets = snapTargets(frame, round);
+
+  it('offers a rounded corner as an arc and catches its ends, middle, centre and the curve', () => {
+    const arc = targets.find((t) => t.type === 'arc');
+    expect(arc).toMatchObject({ a: [100, 50], b: [90, 60], r: 10 });
+    expect(snapToModel([99, 51], targets, 3, 2)).toMatchObject({ x: 100, y: 50 });
+    expect(snapToModel([91, 49], targets, 3, 2)).toMatchObject({ x: 90, y: 50, at: 'centre' });
+    expect(snapToModel([90 + k + 0.5, 50 + k + 0.5], targets, 3, 2)).toMatchObject({ at: 'mid' });
+    const on = snapToModel([99.5, 53.5], targets, 0.5, 2)!;
+    expect(on.at).toBe('on');
+    expect(Math.hypot(on.x - 90, on.y - 50)).toBeCloseTo(10, 9);
+    // The rest of the circle is not there to be caught.
+    expect(snapToModel([82, 44], targets, 1, 1)).toBeNull();
+  });
+
+  it('brings the whole outline in as one closed loop, arc included', () => {
+    const { sk, ids } = referenceOutline(sketch(), targets);
+    expect(ids).toHaveLength(5);
+    expect(sk.entities.filter((e) => e.type === 'arc')).toHaveLength(1);
+    const live = sk.entities.map((e) => ({ ...e, refOnly: false }));
+    const prof = sketchProfiles(sk.points, live);
+    expect(prof.regions).toHaveLength(1);
+    expect(prof.open).toHaveLength(0);
+    // 100 x 60 less the corner square plus the quarter disc.
+    expect(Math.abs(polygonArea(loopPoints(prof.regions[0].outer)))).toBeCloseTo(6000 - 100 + (Math.PI * 100) / 4, 0);
+  });
+});
