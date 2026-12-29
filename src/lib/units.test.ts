@@ -48,13 +48,25 @@ describe('formatLength', () => {
     expect(formatLength(0, 'in')).toBe('0"');
   });
 
-  it('rounds to the nearest 1/32"', () => {
-    expect(formatLength(18, 'in')).toBe('23/32"'); // 18 mm = 0.7087"
+  it('marks a size that is not a clean fraction as rounded', () => {
+    expect(formatLength(18, 'in')).toBe('~23/32"'); // 18 mm = 0.7087"
+    expect(formatLength(19, 'in')).toBe('~3/4"');
+    expect(formatLength(-18, 'in')).toBe('~-23/32"');
+    expect(formatLength(19.05, 'in')).toBe('3/4"');
+    // A hair off from the solver is not "rounded".
+    expect(formatLength(19.05 + 1e-6, 'in')).toBe('3/4"');
   });
 
-  it('shows mm to 0.1', () => {
-    expect(formatLength(19.05, 'mm')).toBe('19.1 mm');
+  it('shows a clean 64th as a 64th', () => {
+    expect(formatLength((15 / 64) * IN, 'in')).toBe('15/64"');
+    expect(formatLength((2 + 1 / 64) * IN, 'in')).toBe('2 1/64"');
+  });
+
+  it('shows mm to 0.01', () => {
+    expect(formatLength(19.05, 'mm')).toBe('19.05 mm');
     expect(formatLength(600, 'mm')).toBe('600 mm');
+    expect(formatLength(12.5, 'mm')).toBe('12.5 mm');
+    expect(formatLength(0.79375, 'mm')).toBe('0.79 mm');
   });
 
   it('round-trips through parse', () => {
